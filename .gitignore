@@ -1,0 +1,20 @@
+# Rust build outputs
+/compiler/target/
+/target/
+Cargo.lock
+
+# C runtime & bundle build artifacts
+/runtime/build/
+/build/
+*.o
+*.a
+*.so
+*.dylib
+*.out
+*.albundle/
+.agentlang-tmp/
+
+# OS / editor artifacts
+.DS_Store
+*~
+*.swp
