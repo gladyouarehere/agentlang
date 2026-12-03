@@ -808,7 +808,7 @@ while (host->running) {
 
 ### 7.3 Atomic Swap State Machine
 
-A `patch` request carries `so_path`, `ir_hash`, `base_ir_hash`, `probation_ticks` (default 1), `deadline_ms` (default 200), `snapshot` (`full` | `none`, default `full`), optional `grant` list, and `note`. `probation_ticks` may be 0 (used by lineage replay, §7.8). The request is queued; at the next update point the cell thread copies the binary into the process's private generation directory (§7.9) and runs:
+A `patch` request carries `so_path`, `ir_hash`, `base_ir_hash`, `probation_ticks` (default 1, may be 0), `deadline_ms` (default 200), `snapshot` (`full` | `none`, default `full`), optional `grant` list, and `note`. The request is queued; at the next update point the cell thread copies the binary into the process's private generation directory (§7.9) and runs:
 
 1. **Load & ABI gate.** `dlopen` the private copy; resolve `al_cell_describe`; require `abi_version`, `descriptor_size`, and `cell_name` to match; require the loaded descriptor's `ir_hash` to equal the request's `ir_hash` (the loaded image is the one that was submitted, not a stale one).
 2. **Lineage, import & capability gates.** Require `request.base_ir_hash == active->ir_hash` **and** `new->base_ir_hash == active->ir_hash` (`E_PATCH_STALE_BASE`). Require a migration whenever the root state hash changes. Whenever `new->migrate` is present, including a same-schema repair, require `new->migrate_from_hash == active->state_type_hash`. A code-only descriptor has both migration fields null. An inconsistent descriptor fails with `E_STATE_HASH_MISMATCH` before candidate allocation. Resolve every import against the platform table by name and canonical signature (`E_IMPORT_UNAVAILABLE`), and require every import capability and every declared cap to be granted (`E_CAP_NOT_GRANTED`).
@@ -819,7 +819,7 @@ A `patch` request carries `so_path`, `ir_hash`, `base_ir_hash`, `probation_ticks
 4. **Pre-commit invariant gate.** `new->check_invariants` on the candidate, under the guard. A violation rejects the patch (`E_INVARIANT_VIOLATION` with the invariant's text) before any new `step` has run.
 5. **Activate & probation.** Make `new` active under the next generation number. Run `probation_ticks` steps, each under the guard with `deadline_ms`, each followed by `check_invariants`.
 6. **Outcome.**
-   - *Success — commit:* the previous generation enters the history ring as `superseded` together with its snapshot; with a store, the generation is made durable (§7.8). The reply's `result` is `{"old_gen", "new_gen", "migrated", "probation_ticks"}`.
+   - *Success — commit:* after all vetoes pass, publish the candidate and any new grants together. With a store, §7.8 is the final commit decision, before publication or reply; keep the old code, state and grants available until then. The previous generation enters the history ring as `superseded` together with its snapshot. The reply's `result` is `{"old_gen", "new_gen", "migrated", "probation_ticks"}`.
    - *Failure* (trap, timeout, invariant): restore the previous generation on its pre-patch state, discard any superseded candidate state, record the attempt as `rolled_back` with the fault, unload the candidate. The reply is an error (`E_PROBATION_TRAP`, `E_PROBATION_TIMEOUT`, `E_INVARIANT_VIOLATION`) whose `details` contain `"rolled_back": true` and the fault record. The generation number of a failed attempt stays used: numbers are never reused.
 
 A patch refused by gates 1–4 never became active: it gets no generation number, its error `details` contain `"rolled_back": false`, and it is recorded in the history as `rejected`. A trap raised while evaluating an invariant counts as a violation of that invariant, with the trap in `details`.
@@ -867,6 +867,7 @@ This is the equivalent of landing in the Lisp debugger with the image intact. Po
   - **`mode: code`** (default) — reactivate an earlier generation's code on the **current** state. Requires equal `state_type_hash` (`E_ROLLBACK_NEEDS_MIGRATION` otherwise: write a forward patch that restores the old code with a `migrate`, or use snapshot mode). Runs through the same invariant gate and probation as a patch, with the same `probation_ticks` and `deadline_ms` parameters and defaults. When no generation is named, the target is the most recently superseded generation in the ring whose `ir_hash` differs from the active one (`E_ROLLBACK_UNAVAILABLE` if there is none, or if a named generation or its snapshot is no longer retained).
   - **`mode: snapshot`** — restore an earlier generation's code **and** its retained snapshot. This discards every state change since that snapshot and must be requested explicitly; the reply reports `discarded_ticks`.
 - Automatic rollback after a failed probation restores the pre-patch state for every admitted request (§7.3).
+- A rollback's **parent** is the active commit it supersedes; its **target** supplies an older artifact, not a parent or a reverse migration. Code rollback never calls the target's `migrate`, even if the artifact contains one. A snapshot rollback restores the snapshot's tick along with its state; neither mode rewinds the generation allocator or revokes grants.
 
 ### 7.7 Allocation Domains
 
@@ -879,29 +880,36 @@ Every allocation made on behalf of a cell (arena buffers, the state block) is ch
 
 ### 7.8 Durable Generation Store & Checkpoints
 
-The layout below is the revision 2 proposal. Two decisions remain open before implementation. Same-program repair migrations need distinct durable identities and snapshot rollbacks need an explicit recovery transition. Checkpoints need a byte format that omits process addresses and unused storage. The store and host tickets depend on resolving these cases. [Transition identity and crash recovery](.tickets/tk-246e7e.md) · [Checkpoint encoding](.tickets/tk-2f79e7.md)
-
-Without durability every patch dies with the process. The proposed store layout is:
+**Three identities.** `ir_hash` names the running *program*, not its migration. `artifact_id` is the full lowercase SHA-256 of the bytes of the private, loaded `cell.so` (§7.9), not the client's filename or the compiler's `bundle_hash` (§6). A `commit_id` is the `seq` of a committed generation record, unique within this single-writer store. Its `parent_commit` is the previous active commit (`null` only at creation). Two commits can run the same artifact; two artifacts can have identical program and base hashes.
 
 ```text
-$XDG_STATE_HOME/agentlang/cells/<cell_name>/        (default ~/.local/state/agentlang/…)
-├── HEAD                         # ir_hash of the latest committed generation (atomic rename)
-├── journal.ndjson               # append-only: start, patch, rollback, exec, fault, checkpoint, grant
-├── gen/<ir_hash>/
-│   ├── ir.json, source.al       # written from the strings embedded in the binary
-│   └── from-<base_ir_hash[0..16] | root>/   # one per lineage edge that reached this program
-│       ├── manifest.json        # the embedded manifest
-│       └── cell.so
-├── lock                         # held by the one host that owns this store
-└── checkpoints/<seq>-<state_type_hash>.alstate
+$XDG_STATE_HOME/agentlang/cells/<cell_name>/        (or --store DIR)
+├── lock                         # exclusive for the host's lifetime; E_STORE_LOCKED
+├── journal.ndjson               # authority: ordered, newline-terminated records
+├── HEAD                         # cache: latest commit_id, decimal + newline
+├── artifacts/<artifact_id>/     # immutable cell.so and embedded manifest.json, ir.json, source.al
+└── checkpoints/<seq>.alstate    # referenced by a journal record, never selected by filename alone
 ```
 
-- Committing a generation (after probation) stores the generation, appends to the journal, and advances `HEAD` — in that order, each step durable — before the reply is sent. The host stores what it has: the binary it loaded and the files it can write from the binary's embedded strings; `generated.c` stays in the client's bundle directory. The same program reached from two different bases has two `from-…` entries, because their migration code differs. A failed patch is journaled as `rolled_back`.
-- A store belongs to one cell lineage and one running host at a time (`lock`; a second host fails with `E_STORE_LOCKED`). The default location is keyed by cell name; `--store DIR` selects another one, which is how two processes with the same cell name coexist. Starting a *file or bundle* with a non-empty store is allowed only if its `ir_hash` equals `HEAD` (`E_STORE_MISMATCH` otherwise); starting with only a cell name runs `HEAD`.
-- A **checkpoint** is a binary image of the state written by the reflective walker: header (magic, format version, target, `ir_hash`, `state_type_hash`), the state block, then each arena's buffers. Arena pointers are rebuilt on load. Checkpoints are written on clean shutdown (before `destroy` runs), on request, and every `N` ticks with `--checkpoint-every N`.
-- `agentlang run <cell> --store` starts the generation at `HEAD`; `--restore` loads the latest checkpoint. If the checkpoint is from an older schema, the host replays the journal's lineage: it loads each later generation in turn and runs its `migrate` until it reaches `HEAD` (**lineage replay**). If a link is missing, start-up fails with `E_CHECKPOINT_LINEAGE_BROKEN` rather than guessing.
-- Because state contains no pointers other than arena buffers, checkpointing is total: no type can opt out in v0.1.
-- The same mechanism will upgrade the host itself (v0.2): checkpoint, `exec` the new host binary, restore.
+**Publication.** At an update point, stage and sync all referenced files, rename them into place and sync their directories (including newly created parent entries). Verify existing artifacts byte-for-byte before reuse; never replace a referenced object. Append the complete journal record plus newline to the existing durable journal, then `fsync` it. This is the commit point; replace `HEAD` via synced temp file, rename and directory sync as a cache update. A reply is never sent before the journal sync. The same prefix rule applies to checkpoints and other events. The single writer repairs an unterminated tail under the lock before appending again; malformed *terminated* records, non-increasing sequence numbers and broken parentage are errors, never a second history.
+
+| Crash or I/O failure boundary | Recovery and live outcome |
+|---|---|
+| Before or during artifact/checkpoint write, rename or directory sync; objects complete but journal untouched | Previous commit. Ignore unreferenced files. A known pre-append failure vetoes publication (`E_STORE_WRITE`); the old state and grants survive. |
+| Incomplete last journal line | Ignore its unterminated bytes; previous complete record wins. A complete invalid line is `E_STORE_CORRUPT`, not a torn tail. |
+| Complete line written, before journal sync returns, or append/sync reports an uncertain result | No success or definite rollback reply. Stop the store writer and service without further mutations; reopen exclusively and sync the surviving valid prefix. The new commit wins **iff** its complete valid line survived; otherwise the parent wins. Never retry the repair on the client's behalf. |
+| Journal synced, before/during `HEAD` write, rename or directory sync, including failed cache sync | New commit, even if `HEAD` is absent, old or torn. Rebuild the cache from the journal; no veto or rollback after commit. |
+| After `HEAD` sync; reply lost | New commit exactly once. Inspect journal-backed `history` before retrying: a same-program repair can still pass the base-hash gate a second time. |
+
+**Records and counters.** A generation commit records `gen`, parent, artifact, program and state hashes, transition (`start`, `patch`, `rollback-code`, `rollback-snapshot`), rollback target commit when applicable, resulting tick, full granted set and any checkpoint reference. Store-backed activation durably reserves the generation number before use; even a failed probation or crash consumes it. Reservations do not advance the active commit. Resume numbering above all surviving reservations/generations and `seq` above all surviving records. Rejected, rolled-back, fault and `exec` records are history, not commits. Only committed grants carry forward. Restart uses the stored grants; an explicit launch grant set that differs is `E_STORE_MISMATCH`, not a silent authority change.
+
+**State anchors.** A checkpoint records its exact `commit_id`, generation, program and state hashes and tick; the journal binds it to its immutable file. The pointer-free payload format is a separate [checkpoint encoding decision](.tickets/tk-2f79e7.md). Write one on request, every `--checkpoint-every N` ticks, and before `destroy` on clean shutdown. Also bind a **result checkpoint** in the commit record for the root and every snapshot rollback. A patch or code rollback needs one if any mutating invocation or state replacement occurred since the parent commit (including an ordinary step, `exec`, reinitialization, or a trap on live state), or if it ran any probation steps. Taking an optional checkpoint does not clear this condition. Thus recovery from an older valid checkpoint never runs a migration on an approximation of its actual input. Retain the anchors and artifacts needed on every path from a retained checkpoint to the active commit; retention of optional checkpoints cannot remove a required discontinuity.
+
+**Restart.** With a file/bundle and a non-empty store, require its program hash to match the active record (`E_STORE_MISMATCH`) and use the *stored artifact*. With just a cell name use the stored artifact directly. `--restore` selects the newest valid published checkpoint on the parent chain, then visits each child commit in order, even when hashes agree. Load its exact private artifact, verify digest, descriptor, recorded grants and imports. Install a bound result checkpoint when present; otherwise a patch passes the original lineage/source-type gates and runs its pure migration (if any) once under the guard, or carries the state across unchanged. Code rollback carries state across equal schemas; snapshot rollback requires its bound state, never an inverse migration. Validate state, invariants and counters before publishing the recovered head. A broken link, missing artifact or unrecoverable required anchor fails startup (`E_CHECKPOINT_LINEAGE_BROKEN`); a bad optional checkpoint may fall back to an older valid one. Replay never submits a live request, reserves a generation, repeats probation or effects, or appends a historical event.
+
+Ordinary steps and `exec` after the last recoverable state are **not** replayed: restore its tick and report the skipped `exec` records, not a fabricated live tick. Without `--restore`, run `init` on the active code and publish a fresh checkpoint on that same commit (tick 0) before accepting work. A live `--on-fault restore` checkpoint fallback is likewise a new state anchor, not a rewrite of history.
+
+**Recovery examples** (zero probation ticks). Start at generation 1, program P, checkpoint `count=2`. A P→P repair `+1` commits generation 2; a distinct P→P artifact `×2` commits generation 3. From that checkpoint follow the two parent links: `2 → 3 → 6`, stop at generation 3 despite three equal program hashes. Restarting again gives 6, not 12. For A→B→A the last A has B as parent, even if its artifact equals the first A. A code rollback to A on a compatible state keeps the current value; a snapshot rollback from B to an older A schema loads the recorded A snapshot under a **new** commit and generation. Neither rollback executes A's original incoming migration.
 
 ### 7.9 Code Loading Rules
 
@@ -947,7 +955,7 @@ Requests are limited to 1 MiB. All methods except `ping` and `interrupt` are exe
 | `resume` | Leave the parked state after re-checking invariants, or the paused state. |
 | `pause`, `tick` | §7.5: stop stepping; run `count` steps while paused. |
 | `interrupt` | Request `TRAP_INTERRUPT` at the next safepoint; answered by the RPC thread. |
-| `history` | Ordered generation history (§7.6). |
+| `history` | Ordered generation history (§7.6); with a store, committed entries include `commit_id`, `parent_commit` and `artifact_id` across restarts (§7.8). |
 | `eval`, `exec` | §8.6. |
 | `checkpoint` | Write a checkpoint now (§7.8). |
 | `shutdown` | Graceful stop, in this order: stop ticking; write the final checkpoint when a store is configured; run `destroy` under the guard if the cell is running (skipped for a parked cell, whose state may be mid-update); answer requests still queued with `E_SHUTTING_DOWN`; remove socket and sidecar. `SIGTERM` and `SIGINT` do the same. |
@@ -961,7 +969,7 @@ Parameters (defaults in parentheses), results, and method-specific errors:
 | `source` | `format` (`"al"`) | `format`, `text`, `ir_hash` | |
 | `state` | `path` (`""` = root), `offset` (0), `limit` (64), `depth` (unlimited) | `type`, `type_hash`, `value`, `truncated`, `total` (arrays and arenas) | `E_PATH_INVALID`, `E_PATH_NONE` |
 | `patch` | `so_path`, `ir_hash`, `base_ir_hash`, `probation_ticks` (1), `deadline_ms` (200), `snapshot` (`"full"`), `grant` (`[]`), `note` (`""`) | `old_gen`, `new_gen`, `migrated`, `probation_ticks` | gates: `E_LOAD_FAILED`, `E_ABI_MISMATCH`, `E_CELL_MISMATCH`, `E_BUNDLE_MISMATCH`, `E_PATCH_STALE_BASE`, `E_STATE_HASH_MISMATCH`, `E_IMPORT_UNAVAILABLE`, `E_CAP_NOT_GRANTED`; then `E_MIGRATION_TRAP`, `E_MIGRATION_TIMEOUT`, `E_INVARIANT_VIOLATION`, `E_PROBATION_TRAP`, `E_PROBATION_TIMEOUT`, `E_STORE_WRITE` |
-| `rollback` | `generation` (see §7.6), `mode` (`"code"`), `probation_ticks` (1), `deadline_ms` (200) | `old_gen`, `new_gen`, `mode`, `discarded_ticks` (snapshot mode) | `E_ROLLBACK_NEEDS_MIGRATION`, `E_ROLLBACK_UNAVAILABLE`, and the probation errors of `patch` |
+| `rollback` | `generation` (see §7.6), `mode` (`"code"`), `probation_ticks` (1), `deadline_ms` (200) | `old_gen`, `new_gen`, `mode`, `discarded_ticks` (snapshot mode) | `E_ROLLBACK_NEEDS_MIGRATION`, `E_ROLLBACK_UNAVAILABLE`, `E_STORE_WRITE`, and the probation errors of `patch` |
 | `resume` | — | `status` | `E_NOT_PARKED` (the cell is running), `E_INVARIANT_VIOLATION` |
 | `pause` | — | `status`, `tick` | |
 | `tick` | `count` (1) | `ticks_run`, `tick`, `status` | `E_NOT_PAUSED`; a fault during a step parks the cell and is returned as `E_STEP_TRAP` / `E_STEP_TIMEOUT` with `details.fault` |
@@ -1222,3 +1230,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A26 | Scope handle preservation to the migrated arena (§4.9) and external effects to provider semantics (§7.3). | A fresh arena has its own slot history. Restoring memory cannot retract a published log line. |
 | A27 | Require zero probation ticks for a code-only swap without a snapshot (§7.3) and atomic cancellation of timed-out queued requests (§8.2). | A failed patch could otherwise leave mutations visible, and retrying an `exec` after a busy reply could apply it twice. |
 | A28 | Bound checked native frames and native calls separately; reserve both frames of an entry transition on the actual cell stack (§§5.1, 6, 7.1, 7.4). | A callee-entry comparison alone is too late to protect its prologue. The guarded-thread experiment in [tk-db5d5d](.tickets/tk-db5d5d.md) measures the compiler-dependent difference and exercises synchronous recovery; the per-build bounds, not the measurements, establish safety. |
+| A29 | Separate program, binary artifact and committed occurrence; make the synced journal authoritative and anchor non-replayable state changes (§§7.3, 7.6–7.8, 8.2). | Repair bodies are absent from `ir_hash`; two P→P repairs and cross-schema snapshot rollback cannot be recovered by looking up a hash pair. |
