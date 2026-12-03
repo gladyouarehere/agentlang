@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{ProgramIr, canonical, parse_json, qname, signature};
 
-const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 1;
 
 /// Live Schema IDL (§6). Finalization supplies program facts; the bundle builder
 /// fills `target` and `trap_site_count` before embedding it. After hashing the

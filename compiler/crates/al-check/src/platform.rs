@@ -1,0 +1,217 @@
+use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path, sync::OnceLock};
+
+use al_ir::{ABI_VERSION, signature};
+use al_syntax::{Diagnostic, Extern, Mode, Param, Primitive, QName, Signature, Span, Token, TokenKind, Type, TypeKind, lex};
+use serde::{Deserialize, de::value::{Error, StrDeserializer}};
+use serde_json::json;
+
+use crate::error;
+
+const CALLING_CONVENTION: &str = "C";
+const BASE: &[u8] = include_bytes!("../../../../runtime/platform/base.alplatform.json");
+
+#[derive(Debug)]
+pub struct Platform {
+    caps: BTreeSet<String>,
+    imports: BTreeMap<String, Import>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Catalog {
+    platform: String,
+    abi_version: u32,
+    caps: Vec<CatalogCap>,
+    imports: Vec<CatalogImport>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogCap {
+    name: String,
+    #[serde(rename = "doc")]
+    _doc: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogImport {
+    name: String,
+    sig: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    cap: Option<String>,
+    params: Vec<CatalogParam>,
+    ret: String,
+    #[serde(rename = "doc")]
+    _doc: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogParam {
+    mode: String,
+    #[serde(rename = "type")]
+    ty: String,
+}
+
+#[derive(Debug)]
+struct Import {
+    sig: String,
+    cap: Option<String>,
+    params: Vec<(Mode, TypeKind)>,
+    ret: Option<TypeKind>,
+}
+
+impl Platform {
+    pub fn base() -> &'static Self {
+        static PLATFORM: OnceLock<Platform> = OnceLock::new();
+        PLATFORM.get_or_init(|| Self::parse(BASE).expect("invalid embedded platform catalog"))
+    }
+
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let with_path = |err| format!("{}: {err}", path.display());
+        let bytes = fs::read(path).map_err(|err| with_path(err.to_string()))?;
+        Self::parse(&bytes).map_err(with_path)
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let catalog: Catalog = serde_json::from_slice(bytes).map_err(|err| err.to_string())?;
+        if catalog.abi_version != ABI_VERSION {
+            return Err(format!("unsupported platform ABI version {} (expected {ABI_VERSION})", catalog.abi_version));
+        }
+        if catalog.platform.trim().is_empty() {
+            return Err("platform name must not be empty".into());
+        }
+        let mut caps = BTreeSet::new();
+        for cap in catalog.caps {
+            if !identifier(&cap.name) {
+                return Err(format!("invalid capability name {:?}", cap.name));
+            }
+            if caps.contains(&cap.name) {
+                return Err(format!("duplicate capability {}", cap.name));
+            }
+            caps.insert(cap.name);
+        }
+        let mut imports = BTreeMap::new();
+        for import in catalog.imports {
+            let (name, import) = import.validate(&caps)?;
+            if imports.contains_key(&name) {
+                return Err(format!("duplicate import {name}"));
+            }
+            imports.insert(name, import);
+        }
+        Ok(Self { caps, imports })
+    }
+
+    pub(crate) fn has_cap(&self, name: &str) -> bool {
+        self.caps.contains(name)
+    }
+
+    pub(crate) fn check_extern(&self, ext: &Extern, name_span: &Span, out: &mut Vec<Diagnostic>) {
+        let name = &ext.signature.name.name;
+        let Some(expected) = self.imports.get(name) else {
+            let mut row = vec![0; name.len() + 1];
+            let mut nearest: Vec<_> = self.imports.keys().map(|candidate| (distance(name, candidate, &mut row), candidate)).collect();
+            nearest.sort_unstable();
+            let suggestions: Vec<_> = nearest.into_iter().take(3).map(|(_, candidate)| candidate).collect();
+            out.push(error("E_EXTERN_UNKNOWN", name_span, format!("platform does not provide import {name}"),
+                json!({"name": name, "suggestions": suggestions})));
+            return;
+        };
+        let found = signature(&ext.signature);
+        if ext.abi == CALLING_CONVENTION && found == expected.sig {
+            return;
+        }
+        let caps = ext.signature.caps.as_deref().unwrap_or_default();
+        let caps_match = caps == expected.cap.as_slice();
+        // If only the capabilities differ, don't report a calling-signature error.
+        if ext.abi != CALLING_CONVENTION || !expected.matches_shape(&ext.signature) {
+            let message = if ext.abi != CALLING_CONVENTION {
+                format!("import {name} must use the {CALLING_CONVENTION:?} ABI, not {:?}", ext.abi)
+            } else {
+                format!("signature of import {name} does not match the platform")
+            };
+            out.push(error("E_EXTERN_SIG_MISMATCH", name_span, message, json!({
+                "name": name, "expected": expected.sig, "found": found,
+                "expected_abi": CALLING_CONVENTION, "found_abi": ext.abi,
+            })));
+        }
+        if !caps_match {
+            out.push(error("E_EXTERN_CAP_MISMATCH", name_span, format!("capabilities of import {name} do not match the platform"),
+                json!({"name": name, "expected": expected.cap.as_slice(), "found": caps})));
+        }
+    }
+}
+
+impl CatalogImport {
+    fn validate(self, caps: &BTreeSet<String>) -> Result<(String, Import), String> {
+        let Self { name, sig, cap, params, ret, .. } = self;
+        if !identifier(&name) {
+            return Err(format!("invalid import name {name:?}"));
+        }
+        if let Some(cap) = &cap {
+            if !caps.contains(cap) {
+                return Err(format!("import {name} references undeclared capability {cap:?}"));
+            }
+        }
+        // The canonical signature renderer needs types, not source locations.
+        let ty = |kind| Type { kind, span: Span { file: String::new(), start: 0, end: 0,
+            line: 1, col: 1, end_line: 1, end_col: 1 }, focus: None, cap_locations: None, trivia: Default::default() };
+        let mut canonical = Signature { name: QName { name, member: None }, params: Vec::with_capacity(params.len()),
+            caps: cap.as_ref().map(|cap| vec![cap.clone()]), ret: None };
+        for p in &params {
+            let invalid = || format!("invalid parameter of import {}: {} {} (expected a by-value scalar or in str)",
+                canonical.name.name, p.mode, p.ty);
+            let (mode, kind) = match (p.mode.as_str(), p.ty.as_str()) {
+                ("in", "str") => (Mode::In, TypeKind::Str),
+                ("value", scalar) => (Mode::Value, primitive(scalar).ok_or_else(invalid)?),
+                _ => return Err(invalid()),
+            };
+            canonical.params.push(Param { mode, ty: ty(kind), name: String::new() });
+        }
+        if ret != "void" {
+            canonical.ret = Some(ty(primitive(&ret).ok_or_else(|| format!("invalid return type {ret:?} of import {}", canonical.name.name))?));
+        }
+        let expected = signature(&canonical);
+        if sig != expected {
+            return Err(format!("invalid signature of import {}: expected {expected:?}, found {sig:?}", canonical.name.name));
+        }
+        Ok((canonical.name.name, Import { sig, cap,
+            params: canonical.params.into_iter().map(|p| (p.mode, p.ty.kind)).collect(),
+            ret: canonical.ret.map(|ret| ret.kind),
+        }))
+    }
+}
+
+impl Import {
+    fn matches_shape(&self, sig: &Signature) -> bool {
+        sig.name.member.is_none()
+            && self.ret.as_ref() == sig.ret.as_ref().map(|ty| &ty.kind)
+            && self.params.len() == sig.params.len()
+            && self.params.iter().zip(&sig.params).all(|((mode, ty), p)| *mode == p.mode && *ty == p.ty.kind)
+    }
+}
+
+fn identifier(name: &str) -> bool {
+    matches!(lex(name, "").0.as_slice(), [Token { kind: TokenKind::Ident(ident), .. }, _] if ident == name)
+}
+
+fn primitive(ty: &str) -> Option<TypeKind> {
+    Primitive::deserialize(StrDeserializer::<Error>::new(ty)).ok().map(TypeKind::Primitive)
+}
+
+fn distance(name: &str, candidate: &str, row: &mut [usize]) -> usize {
+    for (col, value) in row.iter_mut().enumerate() {
+        *value = col;
+    }
+    for (i, b) in candidate.bytes().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, a) in name.bytes().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + (a != b) as usize).min(1 + row[j].min(above));
+            diagonal = above;
+        }
+    }
+    row[name.len()]
+}

@@ -97,7 +97,7 @@ Each row names a representative oracle or the first external test that can obser
 | `E_EMPTY_STRUCT` | [`check/fail/empty-struct.al`](check/fail/empty-struct.al) |
 | `E_EVAL_RESULT_NOT_COPY` | **External:** `al-check/tests/unit_checks.rs` (`tk-3398c4`). eval returns a live arena → reject owned result |
 | `E_EXTERN_CAP_MISMATCH` | [`check/fail/extern-wrong-capability.al`](check/fail/extern-wrong-capability.al) |
-| `E_EXTERN_SIG_MISMATCH` | [`check/fail/extern-wrong-signature.al`](check/fail/extern-wrong-signature.al) |
+| `E_EXTERN_SIG_MISMATCH` | [`check/fail/extern-wrong-signature.al`](check/fail/extern-wrong-signature.al), [`check/fail/extern-non-c-abi.al`](check/fail/extern-non-c-abi.al) |
 | `E_EXTERN_UNKNOWN` | [`check/fail/unknown-extern.al`](check/fail/unknown-extern.al) |
 | `E_FILE_KIND` | [`syntax/fail/patch_then_program.al`](syntax/fail/patch_then_program.al), [`syntax/fail/program_then_patch.al`](syntax/fail/program_then_patch.al) |
 | `E_FRAME_TOO_LARGE` | [`check/fail/frame-exceeds-64-kib.al`](check/fail/frame-exceeds-64-kib.al), [`check/fail/total-frame-exceeds-64-kib.al`](check/fail/total-frame-exceeds-64-kib.al) |
@@ -205,7 +205,6 @@ These fixtures are intentionally not pass/fail oracles until the indicated rule 
 - [`run/arena_json_slot_count.al`](run/arena_json_slot_count.al) — Is Arena JSON slots the arena high watermark or its allocated capacity?
 - [`run/cast_float_integer_fractional_boundary.al`](run/cast_float_integer_fractional_boundary.al) — Is float-to-int range checked before or after truncation for 255.75 and -0.75 cast to u8?
 - [`run/handles_initial_slot_bound.al`](run/handles_initial_slot_bound.al) — Is the initial handles() slot bound the arena high watermark or its allocated capacity?
-- [`syntax/fail/invalid_ffi_abi.al`](syntax/fail/invalid_ffi_abi.al) — Which phase and diagnostic reject a non-C extern ABI string?
 - [`syntax/fail/trailing_decimal_point.al`](syntax/fail/trailing_decimal_point.al) — Should `1.` report E_LEX_BAD_NUMBER, or a parser error for a field access missing its identifier?
 - [`syntax/pass/float_exponent_notation.al`](syntax/pass/float_exponent_notation.al) — Are uppercase E and explicit plus signs permitted in exponents?
 - [`syntax/pass/float_separator.al`](syntax/pass/float_separator.al) — Are digit separators permitted within float integer, fractional, and exponent digit runs?

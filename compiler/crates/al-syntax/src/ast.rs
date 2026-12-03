@@ -23,8 +23,18 @@ pub struct Node<T> {
     /// Declaration name or array count, when a diagnostic must identify that token.
     #[serde(skip)]
     pub focus: Option<Box<Span>>,
+    /// Source-only edit anchors on function signatures and cell capability lists.
+    #[serde(skip)]
+    pub cap_locations: Option<Box<CapLocations>>,
     #[serde(default, skip_serializing_if = "Trivia::is_empty")]
     pub trivia: Trivia,
+}
+
+#[derive(Debug, Clone)]
+pub struct CapLocations {
+    pub names: Vec<Span>,
+    /// After `[` in a clause, or after `)` when a function has no clause.
+    pub insert: Span,
 }
 
 fn wire_span() -> Span {
@@ -41,7 +51,7 @@ impl<T: Eq> Eq for Node<T> {}
 
 impl<T> Node<T> {
     pub(crate) fn new(kind: T, span: Span) -> Self {
-        Self { kind, span, focus: None, trivia: Trivia::default() }
+        Self { kind, span, focus: None, cap_locations: None, trivia: Trivia::default() }
     }
 
     pub fn diagnostic_span(&self) -> &Span { self.focus.as_deref().unwrap_or(&self.span) }

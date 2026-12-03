@@ -13,6 +13,7 @@ pub use layout::{FieldLayout, TypeLayout, TypeTable, intern_type, layouts};
 pub use lower::{FrameSlot, lower, qname, signature, type_name};
 pub use manifest::*;
 pub use migrate::{MigrateFn, lower_migrate};
+pub use walk::{visit_block_exprs, visit_exprs};
 use al_syntax::{Diagnostic, FileKind, ItemKind, Program, Span, SpanMap, diag::{DiagCodeInfo, Severity}};
 use std::{collections::BTreeMap, fmt::Write};
 

@@ -161,7 +161,7 @@ impl<'s> Parser<'s> {
     fn finish_node<T>(&mut self, mut start: NodeStart, kind: T, end: Vec<Comment>) -> Node<T> {
         start.leading.extend(self.loose.drain(start.loose..));
         let trailing = self.trailing(self.last.end_line);
-        Node { kind, span: start.span.through(&self.last), focus: None, trivia: Trivia { leading: start.leading, trailing, end } }
+        Node { kind, span: start.span.through(&self.last), focus: None, cap_locations: None, trivia: Trivia { leading: start.leading, trailing, end } }
     }
 
     fn comma_node<T>(&mut self, start: NodeStart, kind: T) -> (Node<T>, bool) {
@@ -169,7 +169,7 @@ impl<'s> Parser<'s> {
         let trailing = self.trailing(span.end_line);
         let comma = self.eat(K::Comma);
         let trailing = trailing.or_else(|| self.trailing(self.last.end_line));
-        (Node { kind, span, focus: None, trivia: Trivia { leading: start.leading, trailing, end: Vec::new() } }, comma)
+        (Node { kind, span, focus: None, cap_locations: None, trivia: Trivia { leading: start.leading, trailing, end: Vec::new() } }, comma)
     }
 
     fn ident(&mut self) -> Parsed<String> {
@@ -258,6 +258,7 @@ impl<'s> Parser<'s> {
     fn item(&mut self) -> Parsed<Item> {
         let start = self.start_node();
         let focus = self.declaration_focus();
+        let mut cap_locations = None;
         let (kind, end) = match self.peek() {
             K::Struct => { let (decl, end) = self.struct_decl()?; (ItemKind::Struct(decl), end) }
             K::Enum => { let (decl, end) = self.enum_decl()?; (ItemKind::Enum(decl), end) }
@@ -269,20 +270,26 @@ impl<'s> Parser<'s> {
                 while !self.at(&K::RBrace) {
                     if self.at(&K::Eof) || self.item_start() { return self.unexpected(&["}"]); }
                     let start = self.start_node();
-                    match self.cell_member() {
-                        Ok(kind) => members.push(self.finish_node(start, kind, Vec::new())),
+                    let mut locations = None;
+                    match self.cell_member(&mut locations) {
+                        Ok(kind) => {
+                            let mut member = self.finish_node(start, kind, Vec::new());
+                            member.cap_locations = locations;
+                            members.push(member);
+                        }
                         Err(()) => self.sync_stmt(),
                     }
                 }
                 let end = self.close_brace()?;
                 (ItemKind::Cell { name, members }, end)
             }
-            K::Fn => (ItemKind::Function(self.function()?), Vec::new()),
-            K::Extern => (ItemKind::Extern(self.external()?), Vec::new()),
+            K::Fn => (ItemKind::Function(self.function(&mut cap_locations)?), Vec::new()),
+            K::Extern => (ItemKind::Extern(self.external(&mut cap_locations)?), Vec::new()),
             _ => return self.unexpected(&["struct", "enum", "cell", "fn", "extern", "patch"]),
         };
         let mut node = self.finish_node(start, kind, end);
         node.focus = focus;
+        node.cap_locations = cap_locations;
         Ok(node)
     }
 
@@ -327,7 +334,7 @@ impl<'s> Parser<'s> {
         Ok((EnumDecl { name, variants }, end))
     }
 
-    fn cell_member(&mut self) -> Parsed<CellMemberKind> {
+    fn cell_member(&mut self, locations: &mut Option<Box<CapLocations>>) -> Parsed<CellMemberKind> {
         if !(self.word("state") || self.word("caps") || self.word("invariant")) {
             return self.unexpected(&["state", "caps", "invariant"]);
         }
@@ -335,7 +342,7 @@ impl<'s> Parser<'s> {
         self.expect(K::Colon, ":")?;
         let kind = match word.as_str() {
             "state" => CellMemberKind::State(self.ident()?),
-            "caps" => CellMemberKind::Caps(self.cap_list()?),
+            "caps" => CellMemberKind::Caps(self.cap_list(locations)?),
             _ => CellMemberKind::Invariant(*self.expression()?),
         };
         let span = self.span().clone();
@@ -348,35 +355,47 @@ impl<'s> Parser<'s> {
         Ok(kind)
     }
 
-    fn cap_list(&mut self) -> Parsed<Vec<String>> {
+    fn cap_list(&mut self, locations: &mut Option<Box<CapLocations>>) -> Parsed<Vec<String>> {
         self.expect(K::LBracket, "[")?;
-        let caps = self.list(K::RBracket, Self::ident)?;
+        let mut loc = CapLocations { insert: self.last.at_end(), names: Vec::new() };
+        let caps = self.list(K::RBracket, |p| {
+            let name = p.ident()?;
+            loc.names.push(p.last.clone());
+            Ok(name)
+        })?;
         self.expect(K::RBracket, "]")?;
+        *locations = Some(Box::new(loc));
         Ok(caps)
     }
 
-    fn function(&mut self) -> Parsed<Function> {
-        let signature = self.signature(true)?;
+    fn function(&mut self, locations: &mut Option<Box<CapLocations>>) -> Parsed<Function> {
+        let signature = self.signature(true, locations)?;
         let body = self.block(1)?;
         Ok(Function { signature, body })
     }
 
-    fn external(&mut self) -> Parsed<Extern> {
+    fn external(&mut self, locations: &mut Option<Box<CapLocations>>) -> Parsed<Extern> {
         self.expect(K::Extern, "extern")?;
         let abi = self.string();
         if abi.is_err() && !(self.eat(K::Invalid) && self.at(&K::Fn)) { return Err(()); }
-        let signature = self.signature(false)?;
+        let signature = self.signature(false, locations)?;
         self.expect(K::Semicolon, ";")?;
         Ok(Extern { abi: abi?, signature })
     }
 
-    fn signature(&mut self, qualified: bool) -> Parsed<Signature> {
+    fn signature(&mut self, qualified: bool, locations: &mut Option<Box<CapLocations>>) -> Parsed<Signature> {
         self.expect(K::Fn, "fn")?;
         let name = self.qname(qualified)?;
         self.expect(K::LParen, "(")?;
         let params = self.list(K::RParen, Self::param)?;
         self.expect(K::RParen, ")")?;
-        let caps = if self.word("caps") { self.bump(); Some(self.cap_list()?) } else { None };
+        let caps = if self.word("caps") {
+            self.bump();
+            Some(self.cap_list(locations)?)
+        } else {
+            *locations = Some(Box::new(CapLocations { names: Vec::new(), insert: self.last.at_end() }));
+            None
+        };
         let ret = if self.eat(K::Arrow) {
             if self.eat(K::Void) { None } else { Some(*self.ty(1)?) }
         } else if self.at(&K::Invalid) {
@@ -427,11 +446,12 @@ impl<'s> Parser<'s> {
     fn patch_item(&mut self) -> Parsed<PatchItem> {
         let start = self.start_node();
         let focus = self.declaration_focus();
+        let mut cap_locations = None;
         let (kind, end) = match self.peek() {
             K::Struct => { let (decl, end) = self.struct_decl()?; (PatchItemKind::Struct(decl), end) }
             K::Enum => { let (decl, end) = self.enum_decl()?; (PatchItemKind::Enum(decl), end) }
-            K::Fn => (PatchItemKind::Function(self.function()?), Vec::new()),
-            K::Extern => (PatchItemKind::Extern(self.external()?), Vec::new()),
+            K::Fn => (PatchItemKind::Function(self.function(&mut cap_locations)?), Vec::new()),
+            K::Extern => (PatchItemKind::Extern(self.external(&mut cap_locations)?), Vec::new()),
             K::Migrate => {
                 self.bump();
                 let old = NamedType { name: self.ident()?, hash: Some(self.hash()?) };
@@ -444,10 +464,11 @@ impl<'s> Parser<'s> {
                 (PatchItemKind::Migrate { old, new, binding, body }, Vec::new())
             }
             _ if self.word("remove") => (PatchItemKind::Remove(self.removal()?), Vec::new()),
-            _ => (PatchItemKind::Member(self.cell_member()?), Vec::new()),
+            _ => (PatchItemKind::Member(self.cell_member(&mut cap_locations)?), Vec::new()),
         };
         let mut node = self.finish_node(start, kind, end);
         node.focus = focus;
+        node.cap_locations = cap_locations;
         Ok(node)
     }
 

@@ -14,6 +14,15 @@ pub(crate) fn expressions(ast: &Program, mut f: impl FnMut(&al_syntax::Expr)) {
     program(ast, &mut |event| if let Expr(e) = event { f(e) });
 }
 
+/// Visit expression nodes in the same preorder as the IR's expression type slots.
+pub fn visit_block_exprs(b: &Block, mut visit: impl FnMut(&al_syntax::Expr)) {
+    block(b, &mut |event| if let Expr(e) = event { visit(e) });
+}
+
+pub fn visit_exprs(e: &al_syntax::Expr, mut visit: impl FnMut(&al_syntax::Expr)) {
+    expr(e, &mut |event| if let Expr(e) = event { visit(e) });
+}
+
 pub(crate) fn program<'a>(ast: &'a Program, f: Visit<'a, '_>) {
     match &ast.kind {
         FileKind::Program(items) => for item in items {
