@@ -1,0 +1,22 @@
+[workspace]
+members = [
+    "crates/al-syntax",
+    "crates/al-ir",
+    "crates/al-check",
+    "crates/al-codegen-c",
+    "crates/al-cli",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+al-syntax = { path = "crates/al-syntax" }
+al-ir = { path = "crates/al-ir" }
+al-check = { path = "crates/al-check" }
+al-codegen-c = { path = "crates/al-codegen-c" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

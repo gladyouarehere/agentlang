@@ -6,7 +6,7 @@
 
 The long-term goal is an **agentic operating system**: one in which the compositor, the desktop, system services, and eventually kernel subsystems are living cells, so that "change my system so that …" is a verified live patch rather than a script that edits configuration files and restarts things.
 
-> **Status:** design canon (revision 2) and implementation backlog. No compiler or runtime code exists yet; see the roadmap below.
+> **Status:** The build scaffold is in place. Run `make` to build the Rust CLI and C17 runtime archive, `make test` for the workspace and ABI tests, and `make asan` for the sanitizer build. The CLI currently returns `E_USAGE`; it cannot compile or run the examples below yet.
 
 ---
 

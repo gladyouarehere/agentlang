@@ -1,0 +1,16 @@
+[package]
+name = "al-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "agentlang"
+path = "src/main.rs"
+
+[dependencies]
+al-syntax.workspace = true
+al-ir.workspace = true
+al-check.workspace = true
+al-codegen-c.workspace = true
+serde.workspace = true
+serde_json.workspace = true
