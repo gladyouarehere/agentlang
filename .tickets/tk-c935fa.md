@@ -5,7 +5,7 @@ status: open
 priority: high
 title: [P5] al-codegen-c: migration lowering & patch bundles
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T05:30:23Z
+updated_at: 2026-12-03T16:35:49Z
 created_by: design-review
 tags: phase-5, compiler, codegen, migration
 ---
@@ -35,6 +35,7 @@ Extend `al-codegen-c` to patch bundles: lower a `MigrationPlan` (`DESIGN.md` §4
 5. **Bundle.** Built through the same builder as ``tk-b077e4``; `bundle_hash` (hash of `generated.c`) names the binary, so two patches that produce the same program through different migrations never collide.
 
 ## Acceptance Criteria
+- Trap on a later occupied element after earlier elements were converted. Assert original values, holes, generations, free-list allocation order and current code. Retry with a valid migration and compare the entire logical result with a fresh successful run.
 - The mini harness gains a patch mode built on the in-process host API (`al_host_create`, `al_host_request` with a `patch` request, then a `state` request), so gates, migration, invariant check, probation, and rollback are the real ones, not a re-implementation. With it: the `DESIGN.md` §4.6 example migrates `{count: 420, step_size: 1}` to `{count: 420, step_size: 1, multiplier: 2}`.
 - Particle simulation: after freeing some particles and allocating others, a patch that adds two fields to `Particle` migrates the arena; every handle stored in the state (including one inside an `Option`) still refers to the same particle, the free list yields the same next handles as before the migration, and the old state is bit-for-bit unchanged afterwards.
 - Enum migration by name (variant added in the middle), an explicit migration for a removed variant, a renamed field, a retargeted `Arena<A>` → `Arena<B>`, and a same-hash repair migration each produce the expected state.
@@ -52,3 +53,4 @@ Split from the code generator ticket so the core can be built in parallel with t
 - 2026-12-03T05:07:02Z [design-review] updated
 - 2026-12-03T05:30:23Z [design-review] updated
 - 2026-12-03T05:30:23Z [design-review] note: Updated after the ticket-vs-design audit: dependencies, file ownership and cross-ticket interfaces made explicit (see DESIGN.md section 11, A23).
+- 2026-12-03T16:35:49Z [codex] updated

@@ -5,7 +5,7 @@ status: open
 priority: high
 title: [P6] al-cli: unified agentlang CLI - JSON envelope, live control plane, source, verify & patch
 created_at: 2026-12-02T23:24:27Z
-updated_at: 2026-12-03T05:30:23Z
+updated_at: 2026-12-03T16:35:49Z
 created_by: architect
 tags: cli, rpc, ux, phase-6
 ---
@@ -47,6 +47,7 @@ Implement the `agentlang` binary (`al-cli`) per `DESIGN.md` §8.3: the single to
 7. **Hash convenience without weakening the anchor.** When `verify` / `patch` fail with `E_PATCH_STALE_BASE` or `E_PATCH_HASH_MISMATCH`, the diagnostic carries the correct hash as a fix. The CLI never rewrites a patch's hashes on its own.
 
 ## Acceptance Criteria
+- Exercise stdout/stderr separation for --json with cell logging and a failed native build. Check process cleanup after a failed launch and that a disconnected client reports transport failure without claiming the server reverted a committed action.
 - Integration tests run every subcommand listed above against real bundles and real host processes, with `--json`, on success and failure paths; each asserts that stdout is exactly one parseable JSON object in the envelope and that the exit code is the specified one.
 - `source` round trip reproduces `ir_hash` for the counter example and after a migrating patch.
 - Target resolution: ambiguous name, unknown name, dead pid with stale sidecar (reaped).
@@ -69,3 +70,4 @@ New commands (`source`, `explain`, `resume`, `interrupt`), a fixed JSON envelope
 - 2026-12-03T05:26:12Z [design-review] note: Updated after the consistency audit of DESIGN.md (see DESIGN.md section 11, A23).
 - 2026-12-03T05:30:23Z [design-review] updated
 - 2026-12-03T05:30:23Z [design-review] note: Updated after the ticket-vs-design audit: dependencies, file ownership and cross-ticket interfaces made explicit (see DESIGN.md section 11, A23).
+- 2026-12-03T16:35:49Z [codex] updated

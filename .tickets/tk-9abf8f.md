@@ -5,7 +5,7 @@ status: open
 priority: high
 title: [P7] Durable generation store, state checkpoints & lineage replay
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T16:17:54Z
+updated_at: 2026-12-03T16:35:49Z
 created_by: design-review
 tags: durability, store, checkpoint, runtime, phase-7
 ---
@@ -43,6 +43,7 @@ Make living programs durable per `DESIGN.md` §7.8: a per-cell generation store 
 7. **Failure policy:** a store write error during a commit fails the *patch* (rolled back, `E_STORE_WRITE`) rather than leaving a generation that would be lost on restart.
 
 ## Acceptance Criteria
+- Turn the crash-boundary table from tk-246e7e into repeatable fault-injection tests at each durable commit stage, including a lost reply. Restart twice after each cut, assert the specified complete lineage, checkpoint state, grants and counters, and continue with one successful new commit. Cover same-hash repairs (+1 then ×2), A→B→A, snapshot rollback across a schema change, and the canonical byte fixtures and invalid-input cases from tk-2f79e7.
 - `test_store.c`: journal append and re-read; torn-tail tolerance; corrupt-line detection; checkpoint round trip for a state with nested structs, arrays, options, and two arenas with free slots (restored state is equal under the reflective dump, and the next allocations return the same handles); every header and checksum corruption is rejected; retention of `K` checkpoints; second writer is locked out.
 - E2E (`tests/e2e/store/`):
   1. Run with `--store`, apply a code patch and a migrating patch, `stop`; `run --store --restore` continues at the same generation, `ir_hash`, tick count, and state.
@@ -66,3 +67,4 @@ Revision 1 had no persistence: the bundle on disk stayed at version 1 while the 
 - 2026-12-03T05:30:23Z [design-review] note: Updated after the ticket-vs-design audit: dependencies, file ownership and cross-ticket interfaces made explicit (see DESIGN.md section 11, A23).
 - 2026-12-03T05:30:23Z [design-review] updated
 - 2026-12-03T16:17:54Z [codex] updated
+- 2026-12-03T16:35:49Z [codex] updated

@@ -5,7 +5,7 @@ status: open
 priority: medium
 title: [P8] Benchmark suite: steady-state overhead, patch latency & snapshot cost
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T16:20:26Z
+updated_at: 2026-12-03T16:35:49Z
 created_by: design-review
 tags: phase-8, bench, performance
 ---
@@ -39,6 +39,7 @@ Measure what the design claims and what it costs: the steady-state overhead of t
    - Budgets (targets, not gates): steady-state ≤ 1.5× the C reference on every workload; guard cost ≤ 50 ns; code-only patch submit-to-commit ≤ 5 ms excluding the C compiler; pause ≤ one tick period for states up to 1 MiB.
 
 ## Acceptance Criteria
+- Validate that each timed workload reaches the same specified result as its reference before interpreting timing results. Check all workload rows and units in JSON output, including the longest tick gap across migration; timing budgets stay measurements per the existing quick-mode policy.
 - `make bench` runs all benchmarks and prints the table; `bench/run.sh --json` emits valid JSON.
 - `bench/RESULTS.md` contains measured numbers for every item above from a named machine, each compared with its budget.
 - The quick mode runs in `make test` and fails only on errors, never on timing.
@@ -56,3 +57,4 @@ Revision 2 added run-time checks that revision 1 did not have (`DESIGN.md` §11 
 - 2026-12-03T05:30:23Z [design-review] updated
 - 2026-12-03T05:30:23Z [design-review] note: Updated after the ticket-vs-design audit: dependencies, file ownership and cross-ticket interfaces made explicit (see DESIGN.md section 11, A23).
 - 2026-12-03T16:20:26Z [codex] updated
+- 2026-12-03T16:35:49Z [codex] updated

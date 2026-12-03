@@ -5,7 +5,7 @@ status: open
 priority: low
 title: [v0.2] Multi-cell systems: interfaces, in-state mailboxes & atomic patch sets
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T05:07:02Z
+updated_at: 2026-12-03T16:37:04Z
 created_by: design-review
 tags: v0.2, multi-cell, design
 ---
@@ -31,9 +31,12 @@ Lift the one-cell-per-process limit: several cells in one host, communicating th
 - Supervision trees in the Erlang sense: which cell is told when another parks?
 
 ## Acceptance Sketch
+- After the design amendment, include these tests: With two mailboxes holding pending messages, fail the second migration or joint probation. Assert both active versions, message contents/order and delivery counts after rollback. Exercise the selected full-mailbox policy.
+
 A two-cell demo (simulation + renderer stub) where the message type between them gains a field: the patch set migrates both cells and the queued messages atomically; a deliberately faulty half of the set rolls back both.
 
 ## Log
 - 2026-12-03T01:37:23Z [design-review] created
 - 2026-12-03T01:47:05Z [design-review] updated
 - 2026-12-03T05:07:02Z [design-review] updated
+- 2026-12-03T16:37:04Z [codex] updated

@@ -5,7 +5,7 @@ status: open
 priority: critical
 title: [P3] al-check: types, ownership, second-class borrows, capabilities & platform check
 created_at: 2026-12-02T23:23:48Z
-updated_at: 2026-12-03T16:20:26Z
+updated_at: 2026-12-03T16:35:49Z
 created_by: architect
 tags: phase-3, compiler, typecheck, borrowcheck, capabilities
 ---
@@ -48,6 +48,7 @@ Implement the static verifier (`al-check`) for complete programs: every rule of 
 7. **Conformance harness (`tests/conformance.rs`):** run every file under `tests/conformance/syntax/` and `tests/conformance/check/` and compare codes and positions with the annotations. A parser defect found this way is fixed in `al-syntax` as a declared shared touch (note it in a ticket comment). Where a case and `DESIGN.md` disagree, fix the case and note it in a ticket comment; where `DESIGN.md` is ambiguous, escalate with a comment instead of choosing silently.
 
 ## Acceptance Criteria
+- Pair move/borrow conflicts with a minimal accepted neighbor, including nested moves during argument evaluation (§5.3 A24), loop exits and branch joins. Verify forbidden writes in eval/invariant/migration contexts through helpers as well as direct assignments, and ensure the diagnostic points at the offending access.
 - Positive tests: `counter.al`; a cell with `Arena<T>` / `Handle<T>` / `Option<T>` using every built-in; disjoint-field `inout` calls; `for` and `match` in all forms; externs matching the base platform; owned locals with `move` and `swap`.
 - Negative tests assert the exact code, span start, and (where specified) fix for every code listed above.
 - A program with five independent errors reports five diagnostics.
@@ -67,3 +68,4 @@ The language of revision 1 could not be checked as written: expressions were und
 - 2026-12-03T05:30:23Z [design-review] updated
 - 2026-12-03T05:30:23Z [design-review] note: Updated after the ticket-vs-design audit: dependencies, file ownership and cross-ticket interfaces made explicit (see DESIGN.md section 11, A23).
 - 2026-12-03T16:20:26Z [codex] note: §5.3 A24: reject overlap of a borrowed argument with move anywhere in the same argument evaluation, including nested moves. Allow a completed scalar read before ownership transfer.
+- 2026-12-03T16:35:49Z [codex] updated

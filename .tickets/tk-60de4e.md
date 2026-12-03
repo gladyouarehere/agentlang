@@ -5,7 +5,7 @@ status: open
 priority: low
 title: [v0.2] MCP server exposing the control plane to agent harnesses
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T05:07:02Z
+updated_at: 2026-12-03T16:37:04Z
 created_by: design-review
 tags: v0.2, agents, mcp
 ---
@@ -25,9 +25,12 @@ Expose the control plane as an **MCP server** (`agentlang mcp`), so any MCP-capa
 6. Implemented in Rust inside `al-cli` (no new runtime dependency); hand-written JSON-RPC over the existing `serde_json` is sufficient.
 
 ## Acceptance Sketch
+- After the design amendment, include these tests: For each exposed tool compare response/error and state effects with its CLI counterpart. Reconnect after an interrupted request, verify stale-base rejection and exercise subscriptions with two distinct cell targets.
+
 An MCP client lists running cells, reads the source resource, calls `apply`, receives a "parked" notification after injecting a fault, and repairs it — without any shell access.
 
 ## Log
 - 2026-12-03T01:37:23Z [design-review] created
 - 2026-12-03T01:47:05Z [design-review] updated
 - 2026-12-03T05:07:02Z [design-review] updated
+- 2026-12-03T16:37:04Z [codex] updated

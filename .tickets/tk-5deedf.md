@@ -5,7 +5,7 @@ status: open
 priority: high
 title: [P1] runtime: trap guard, safepoints, deadline watchdog & signal backstop (guard.c)
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T05:26:12Z
+updated_at: 2026-12-03T16:35:49Z
 created_by: design-review
 tags: phase-1, runtime, c17, faults, watchdog
 ---
@@ -60,6 +60,7 @@ Implement the fault guard of `DESIGN.md` §7.4: the mechanism that turns every f
 6. **Hygiene:** needs `_XOPEN_SOURCE 700` (for `sigaltstack`, `SA_ONSTACK`); warning-free under the strict flags with gcc and clang; clean under ASan + UBSan.
 
 ## Acceptance Criteria
+- Use synchronization between guard invocations to test deadline/interrupt requests at disarm and next-arm boundaries. A stale request for one invocation must never interrupt the next. Exercise both normal return and trap, then run another healthy guarded call.
 `test_guard.c` proves, in the normal build and under ASan + UBSan, with gcc and clang:
 - a normal return yields `AL_GUARD_OK`;
 - `al_guard_trap` with each trap code yields that code and site;
@@ -83,3 +84,4 @@ Split out of ``tk-2c263f``, and redesigned (`DESIGN.md` §11 A2, A3, A4). The or
 - 2026-12-03T01:47:05Z [design-review] updated
 - 2026-12-03T05:26:12Z [design-review] updated
 - 2026-12-03T05:26:12Z [design-review] note: Updated after the consistency audit of DESIGN.md (see DESIGN.md section 11, A23).
+- 2026-12-03T16:35:49Z [codex] updated

@@ -5,7 +5,7 @@ status: open
 priority: low
 title: [v0.2] Language: payload-carrying enums & full pattern matching
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T05:07:02Z
+updated_at: 2026-12-03T16:37:04Z
 created_by: design-review
 tags: v0.2, language, design
 ---
@@ -25,9 +25,12 @@ Algebraic data types: enums whose variants carry payloads, and full pattern matc
 6. **Hashing:** variant names, payload field names, and types, in declaration order.
 
 ## Acceptance Sketch
+- After the design amendment, include these tests: Cover each payload layout and match arm, missing cases after adding a variant, owned payload lifetime, and migration of live values of every old variant. Compare reflection and checkpoint round trips.
+
 A message-processing cell uses a payload enum; a live patch adds a variant and a payload field to another variant, with a derived migration for stored values, and the checker points to every non-exhaustive `match` in inherited code.
 
 ## Log
 - 2026-12-03T01:37:23Z [design-review] created
 - 2026-12-03T01:47:05Z [design-review] updated
 - 2026-12-03T05:07:02Z [design-review] updated
+- 2026-12-03T16:37:04Z [codex] updated
