@@ -18,7 +18,7 @@ The long-term goal is an **agentic operating system**: one in which the composit
 4. **The process is its own source of truth.** A running cell carries its canonical IR, its source (comments included), and a **Live Schema IDL** with content hashes, sizes, and offsets of every type. `agentlang source <cell>` returns the code that is actually running.
 5. **Typed live evaluation.** `eval` runs a type-checked, pure expression against live state; `exec` runs a verified one-shot transaction that is undone if it traps or breaks an invariant.
 6. **Typed, non-destructive state migration.** Changing a live type requires a `migrate` that is checked against the exact running `type_hash`. It reads the old state and builds the new one; the untouched old state is the rollback snapshot. Unchanged fields are derived (`..old`), including the elements of arenas, with handles preserved.
-7. **Patches cannot be lost or misapplied.** Each patch names the `base` hash of the program it was written against; a stale patch is rejected instead of overwriting someone else's change. Every committed generation is journaled in a durable store, and a restart resumes the latest one from a checkpoint.
+7. **Patches cannot be lost or misapplied.** Each patch names the `base` hash of the program it was written against; a stale patch is rejected instead of overwriting someone else's change. With a store configured, the host journals committed generations. A restart can restore a checkpoint. Recovery across repeated repairs and snapshot rollbacks is an open design item below.
 8. **No ambient authority.** A cell reaches native code only through capabilities resolved by the host. A patch cannot bind arbitrary C symbols or widen its capabilities without an explicit grant.
 
 ---
@@ -116,7 +116,11 @@ agenticket stats --json
 agenticket list --available --json
 ```
 
-Tickets within a phase have disjoint file ownership and can be built in parallel. Each ticket's `## Dependencies` section is authoritative.
+Three design decisions affect the v0.1 implementation sequence. The stack contract precedes the P0 ABI. Durable transition identity feeds the host commit interface. Checkpoint encoding feeds the store. Each ticket contains a concrete failure case and acceptance criteria. [Native stack bounds](.tickets/tk-db5d5d.md) · [Durable transitions](.tickets/tk-246e7e.md) · [Checkpoint format](.tickets/tk-2f79e7.md)
+
+The prototype accepts native bundles from a trusted local client. The supervisor milestone moves verification to the operator’s side of that boundary. The first desktop demonstration should keep a window open across a successful layout migration and recover from a failed update with input still working. [Trust model](DESIGN.md#85-trust-model-platform-manifest--capability-grants) · [Desktop provider ticket](.tickets/tk-955a52.md)
+
+Tickets within a phase can be built in parallel when their prerequisites are complete. Each ticket's `## Dependencies` section is authoritative.
 
 | Phase | Ticket | Scope |
 |---|---|---|

@@ -5,7 +5,7 @@ status: open
 priority: critical
 title: [P3] al-check: types, ownership, second-class borrows, capabilities & platform check
 created_at: 2026-12-02T23:23:48Z
-updated_at: 2026-12-03T05:30:23Z
+updated_at: 2026-12-03T16:20:26Z
 created_by: architect
 tags: phase-3, compiler, typecheck, borrowcheck, capabilities
 ---
@@ -66,3 +66,4 @@ The language of revision 1 could not be checked as written: expressions were und
 - 2026-12-03T05:26:12Z [design-review] note: Updated after the consistency audit of DESIGN.md (see DESIGN.md section 11, A23).
 - 2026-12-03T05:30:23Z [design-review] updated
 - 2026-12-03T05:30:23Z [design-review] note: Updated after the ticket-vs-design audit: dependencies, file ownership and cross-ticket interfaces made explicit (see DESIGN.md section 11, A23).
+- 2026-12-03T16:20:26Z [codex] note: §5.3 A24: reject overlap of a borrowed argument with move anywhere in the same argument evaluation, including nested moves. Allow a completed scalar read before ownership transfer.

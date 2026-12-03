@@ -5,7 +5,7 @@ status: open
 priority: high
 title: [P7] Durable generation store, state checkpoints & lineage replay
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T05:30:23Z
+updated_at: 2026-12-03T16:17:54Z
 created_by: design-review
 tags: durability, store, checkpoint, runtime, phase-7
 ---
@@ -14,6 +14,7 @@ tags: durability, store, checkpoint, runtime, phase-7
 Make living programs durable per `DESIGN.md` §7.8: a per-cell generation store with an append-only journal, binary state checkpoints written by the reflective walker, restart from the latest committed generation, and **lineage replay** when the checkpoint is older than the code. Without this every live patch dies with the process, and "the running system is the source of truth" is false after the first reboot.
 
 ## Dependencies
+- tk-2f79e7 (design contract consumed here).
 - ``tk-be4cdb`` (`[P6]` CLI; implies host and RPC).
 - May run in parallel with ``tk-3398c4`` and ``tk-f05768``.
 
@@ -64,3 +65,4 @@ Revision 1 had no persistence: the bundle on disk stayed at version 1 while the 
 - 2026-12-03T05:30:23Z [design-review] updated
 - 2026-12-03T05:30:23Z [design-review] note: Updated after the ticket-vs-design audit: dependencies, file ownership and cross-ticket interfaces made explicit (see DESIGN.md section 11, A23).
 - 2026-12-03T05:30:23Z [design-review] updated
+- 2026-12-03T16:17:54Z [codex] updated

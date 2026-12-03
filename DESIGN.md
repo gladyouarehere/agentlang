@@ -250,7 +250,7 @@ Every parameter declares its mode, and **every call site repeats it**, so aliasi
    }
    ```
    - `base #<hash>` is mandatory: the `ir_hash` (prefix) of the program the patch was written against. The patch applies only if that is still the running program (`E_PATCH_STALE_BASE`).
-   - A definition with an existing name replaces it; a new name is added; `remove` deletes. `state:` changes the root state type, `caps:` replaces the requested ceiling. If the patch contains at least one `invariant`, its invariants replace the whole invariant list; otherwise invariants are inherited.
+   - A definition with an existing name replaces it; a new name is added; `remove` deletes. `state:` changes the root state type, `caps:` replaces the requested ceiling. If the patch contains at least one `invariant`, its invariants replace the whole invariant list; otherwise invariants are inherited. The patch item `remove invariants;` explicitly replaces the list with the empty list. It must occur at most once and cannot accompany an `invariant:` item in the same patch (`E_PATCH_INVARIANT_LIST`).
    - The result of merging the patch into its base is a complete program that is checked in full (§5.6).
 6. **`migrate`** — only inside a `patch`; see §4.9.
 
@@ -267,7 +267,7 @@ To stop a `step` that does not return, the host raises `TRAP_INTERRUPT` / `TRAP_
 #### Lexical structure
 - Source is UTF-8. Identifiers: `[A-Za-z_][A-Za-z0-9_]*`, except the single character `_`, which is its own token (the wildcard pattern) and never an identifier.
 - Reserved words: `struct enum cell fn extern patch migrate in inout move let mut if else while for match return break continue assert true false cast truncate Some None void update_point`, plus all primitive type names and `Arena Handle Option str`.
-- Contextual words — special only in the positions the grammar gives them, ordinary identifiers everywhere else (so a field may be called `state` or `base`): `state caps invariant base remove handles`. Built-in function names (§4.7) and `handles` cannot be used for user functions (`E_RESERVED_NAME`).
+- Contextual words — special only in the positions the grammar gives them, ordinary identifiers everywhere else (so a field may be called `state` or `base`): `state caps invariant invariants base remove handles`. Built-in function names (§4.7) and `handles` cannot be used for user functions (`E_RESERVED_NAME`).
 - In a type, `>>` closes two angle brackets (`Option<Handle<Node>>`): the parser splits the token when it expects `>`.
 - Integer literals: decimal `42`, hex `0x2A`, binary `0b101010`, `_` separators allowed, optional type suffix (`42u8`). Float literals: `1.0`, `1e-3`, `2.5e10`, optional suffix (`1.5f32`). A float literal has a `.` followed by at least one digit, or an exponent — so `0..10` is two integers and a range, and `1.` is not a literal.
 - String literals: `"..."` with escapes `\n \t \r \\ \" \0 \xNN \u{H…}`.
@@ -302,7 +302,7 @@ patch_decl     := "patch" IDENT "base" HASH "{" patch_item* "}" ;
 patch_item     := struct_decl | enum_decl | fn_decl | extern_decl
                 | migrate_decl | cell_member | remove_item ;
 migrate_decl   := "migrate" IDENT HASH "->" IDENT "(" IDENT ")" block ;
-remove_item    := "remove" ("fn" qname | "struct" IDENT | "enum" IDENT | "extern" IDENT) ";" ;
+remove_item    := "remove" ("fn" qname | "struct" IDENT | "enum" IDENT | "extern" IDENT | "invariants") ";" ;
 
 type           := PRIM | "str" | IDENT HASH?
                 | "[" type ";" INT "]"
@@ -519,7 +519,7 @@ migrate Particle#a1b2c3d4 -> Particle (old) {
 5. Structs with the same name and the same set of field names — fieldwise, by name.
 6. Otherwise `E_MIGRATE_UNDERIVABLE` (for the root state type: `E_PATCH_MISSING_MIGRATE`). In particular, a struct that gains, loses, or retypes a field needs an explicit `migrate`: the compiler never invents a default and never converts between scalar types implicitly.
 
-Because arena migration preserves `(index, gen)`, **every `Handle` stored anywhere in state stays valid across a live upgrade.**
+For a derived arena conversion, each live handle keeps its index and generation in the corresponding migrated arena. A user migration that replaces an arena with a fresh one is responsible for replacing or clearing the handles that refer to it (§4.1).
 
 **Dynamic semantics.** The composed root migration runs once, at the update point, under the host's guard and deadline, reading the old state and writing a freshly allocated new state. It can trap; then the patch is rejected and the old generation continues with its state untouched. If a patch contains no `migrate` block and the root state `type_hash` is unchanged, the swap is *code-only* and the state is used in place. A `migrate` block whose source type does not occur in the old state is `W_MIGRATE_UNUSED`.
 
@@ -545,6 +545,7 @@ The verifier (`al-check`) enforces the following before code generation. Every v
 1. **Non-escaping (`E_BORROW_ESCAPE`).** `in` and `inout` are parameter modes, not types. They cannot appear in fields, elements, payloads, or return types. Borrows are created only by `in` / `inout` arguments and by place expressions, and end when the call or statement ends.
 2. **Disjoint-path exclusivity (`E_ALIAS_CONFLICT`).** In a call, an `inout` argument's access path must not overlap the access path of any other `in` or `inout` argument. A path is a root binding plus projections. Two paths overlap when one is a prefix of the other; an index projection (array index or arena handle) overlaps every other index projection on the same container. So `f(inout s.left, inout s.right)` is accepted, and `f(inout s, in s.left)`, `f(inout a[i], inout a[j])`, and `f(inout s.ents[h], in s.ents)` are rejected. By-value arguments are copied during argument evaluation and do not conflict.
    **Nested calls.** The argument expressions of a call — including the index expressions inside its `in` / `inout` places — must not contain a call (user function or built-in) that takes an `inout` argument whose path overlaps the path of any `in` or `inout` argument of the enclosing call. So `f(inout s.ents[h], arena_free(inout s.ents, h))` and `f(in s.total, bump(inout s))` are rejected (`E_ALIAS_CONFLICT`); bind the inner result with `let` first. Without this rule the inner call could free or reallocate what the outer call has borrowed.
+   **Moves during argument evaluation.** A `move` anywhere in the argument expressions also conflicts with a pending `in` or `inout` place rooted in the moved binding (`E_ALIAS_CONFLICT`). Apply the check to the entire argument list before lowering, in either argument order. For example, `consume(in a, move a)` would resolve its first argument after ownership of the arena had already transferred. An earlier by-value scalar copy such as `consume_len(arena_len(in a), move a)` is valid because the nested borrow ends when `arena_len` returns.
 3. **Immutability (`E_MUTATE_IN`).** No write and no `inout` borrow through an `in` parameter, an immutable `let`, a by-value parameter, `old`, or `state` in invariants and `eval` units (in an `exec` unit `state` is an `inout` binding).
 4. **Quiescence.** Guaranteed structurally by §4.4: no construct lets a borrow outlive the entry-point invocation that created it.
 
@@ -807,18 +808,20 @@ while (host->running) {
 A `patch` request carries `so_path`, `ir_hash`, `base_ir_hash`, `probation_ticks` (default 1), `deadline_ms` (default 200), `snapshot` (`full` | `none`, default `full`), optional `grant` list, and `note`. `probation_ticks` may be 0 (used by lineage replay, §7.8). The request is queued; at the next update point the cell thread copies the binary into the process's private generation directory (§7.9) and runs:
 
 1. **Load & ABI gate.** `dlopen` the private copy; resolve `al_cell_describe`; require `abi_version`, `descriptor_size`, and `cell_name` to match; require the loaded descriptor's `ir_hash` to equal the request's `ir_hash` (the loaded image is the one that was submitted, not a stale one).
-2. **Lineage, import & capability gates.** Require `request.base_ir_hash == active->ir_hash` **and** `new->base_ir_hash == active->ir_hash` (`E_PATCH_STALE_BASE`). If `new->state_type_hash != active->state_type_hash`, require `new->migrate` and `new->migrate_from_hash == active->state_type_hash`. Resolve every import against the platform table by name and canonical signature (`E_IMPORT_UNAVAILABLE`), and require every import capability and every declared cap to be granted (`E_CAP_NOT_GRANTED`).
+2. **Lineage, import & capability gates.** Require `request.base_ir_hash == active->ir_hash` **and** `new->base_ir_hash == active->ir_hash` (`E_PATCH_STALE_BASE`). Require a migration whenever the root state hash changes. Whenever `new->migrate` is present, including a same-schema repair, require `new->migrate_from_hash == active->state_type_hash`. A code-only descriptor has both migration fields null. An inconsistent descriptor fails with `E_STATE_HASH_MISMATCH` before candidate allocation. Resolve every import against the platform table by name and canonical signature (`E_IMPORT_UNAVAILABLE`), and require every import capability and every declared cap to be granted (`E_CAP_NOT_GRANTED`).
 3. **Candidate state.**
    - *Migrating swap* (`new->migrate != NULL`): create a new allocation domain and run `new->migrate(ctx, old_state, new_state)` under the guard with `deadline_ms`. The old state is read-only and **is the rollback snapshot**; nothing is cloned.
-   - *Code-only swap*: with `snapshot: full`, clone the live state into a new domain (reflective clone); the candidate is the live state in place. With `snapshot: none`, nothing is cloned.
+   - *Code-only swap*: with `snapshot: full`, clone the live state into a new domain (reflective clone); the candidate is the live state in place. A code-only request with `snapshot: none` requires `probation_ticks: 0`. Reject any positive count with `E_BAD_REQUEST` before activation. With zero ticks both the candidate and the previous generation use the unchanged live state.
    - A trap or timeout here rejects the patch (`E_MIGRATION_TRAP`, `E_MIGRATION_TIMEOUT`); the active generation is untouched.
 4. **Pre-commit invariant gate.** `new->check_invariants` on the candidate, under the guard. A violation rejects the patch (`E_INVARIANT_VIOLATION` with the invariant's text) before any new `step` has run.
 5. **Activate & probation.** Make `new` active under the next generation number. Run `probation_ticks` steps, each under the guard with `deadline_ms`, each followed by `check_invariants`.
 6. **Outcome.**
    - *Success — commit:* the previous generation enters the history ring as `superseded` together with its snapshot; with a store, the generation is made durable (§7.8). The reply's `result` is `{"old_gen", "new_gen", "migrated", "probation_ticks"}`.
-   - *Failure* (trap, timeout, invariant): restore the previous generation and the snapshot, discard the candidate's domain, record the attempt as `rolled_back` with the fault, unload the candidate. The reply is an error (`E_PROBATION_TRAP`, `E_PROBATION_TIMEOUT`, `E_INVARIANT_VIOLATION`) whose `details` contain `"rolled_back": true` and the fault record. The generation number of a failed attempt stays used: numbers are never reused. With `snapshot: none` on a code-only swap, only the code is reverted; the previous generation's invariants are then checked and the cell is parked if they fail.
+   - *Failure* (trap, timeout, invariant): restore the previous generation on its pre-patch state, discard any superseded candidate state, record the attempt as `rolled_back` with the fault, unload the candidate. The reply is an error (`E_PROBATION_TRAP`, `E_PROBATION_TIMEOUT`, `E_INVARIANT_VIOLATION`) whose `details` contain `"rolled_back": true` and the fault record. The generation number of a failed attempt stays used: numbers are never reused.
 
 A patch refused by gates 1–4 never became active: it gets no generation number, its error `details` contain `"rolled_back": false`, and it is recorded in the history as `rejected`. A trap raised while evaluating an invariant counts as a violation of that invariant, with the trap in `details`.
+
+Rollback restores cell-owned state when a snapshot exists. The v0.1 log imports write immediately. A log line issued during probation or an `exec` remains observable if the operation later fails. The same boundary applies to manual snapshot rollback.
 
 A parked cell (§7.5) can be patched; a successful patch resumes it.
 
@@ -830,7 +833,7 @@ A parked cell (§7.5) can be patched; a successful patch resumes it.
 
 *Safepoints.* Generated code polls `ctx->poll` at every loop back-edge and at every function entry (one relaxed atomic load and a predicted-not-taken branch). Both are needed: loop-free code can still run practically forever through branching recursion (`f(n) = f(n-1) + f(n-1)`) without ever exhausting the stack. With both, the work between two polls is bounded by the size of a function body. To stop a running entry, the host sets a flag: the watchdog thread sets `AL_POLL_DEADLINE` when a guarded call exceeds its deadline; the RPC thread sets `AL_POLL_INTERRUPT` on an `interrupt` request. The next safepoint raises the trap. The flag is cleared whenever a guarded call starts, and `interrupt` is a no-op when no guarded call is running, so a request can never hit a later, unrelated invocation. This is cooperative, so it is exact and safe. (Wasmtime's epoch interruption and Go's original preemption are the same technique; strip-mining polls out of tight counted loops, and folding the entry poll into the stack-limit comparison as Go does, are later optimizations.)
 
-*Stack.* Every function entry compares the frame address with `ctx->stack_limit` and raises `TRAP_STACK_OVERFLOW` when it is below the limit.
+*Stack.* The native frame bound and required reserve are open ABI decisions ([design ticket](.tickets/tk-db5d5d.md)). The required observable behavior is a synchronous stack trap. Every function entry compares the frame address with `ctx->stack_limit` and raises `TRAP_STACK_OVERFLOW` when it is below the limit.
 
 **Tier 2 — signal backstop (best effort, tainted).** `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`, and `SIGABRT` cannot be caused by verified code. They indicate a bug in a native provider, in the code generator, or in the runtime. The host installs handlers (`SA_SIGINFO | SA_ONSTACK`) on an alternate signal stack and, if a guard is armed on that thread, `siglongjmp`s out and treats the event like a trap. Because the guard is armed without saving the signal mask, the host restores the thread's mask explicitly after landing; otherwise the signal would stay blocked and a second fault would kill the process. It then marks the process **`tainted`**, reports it in every `inspect`, and recommends a restart. If a deadline expires and no safepoint is reached within a grace period (the entry is stuck inside native code), the watchdog interrupts the thread with a dedicated signal (`SIGUSR2` by default) through the same path. Leaving a signal handler that interrupted arbitrary code is undefined by POSIX; this tier exists to keep the conversation with the agent alive, not as a guarantee.
 
@@ -856,7 +859,7 @@ This is the equivalent of landing in the Lisp debugger with the image intact. Po
 - `rollback` has two modes, and the default must not lose data:
   - **`mode: code`** (default) — reactivate an earlier generation's code on the **current** state. Requires equal `state_type_hash` (`E_ROLLBACK_NEEDS_MIGRATION` otherwise: write a forward patch that restores the old code with a `migrate`, or use snapshot mode). Runs through the same invariant gate and probation as a patch, with the same `probation_ticks` and `deadline_ms` parameters and defaults. When no generation is named, the target is the most recently superseded generation in the ring whose `ir_hash` differs from the active one (`E_ROLLBACK_UNAVAILABLE` if there is none, or if a named generation or its snapshot is no longer retained).
   - **`mode: snapshot`** — restore an earlier generation's code **and** its retained snapshot. This discards every state change since that snapshot and must be requested explicitly; the reply reports `discarded_ticks`.
-- Automatic rollback after a failed probation restores the snapshot whenever one exists — always for migrating patches, and for code-only patches unless they were submitted with `snapshot: none` (§7.3): the window is short, and the state may have been modified by faulty code.
+- Automatic rollback after a failed probation restores the pre-patch state for every admitted request (§7.3).
 
 ### 7.7 Allocation Domains
 
@@ -869,7 +872,9 @@ Every allocation made on behalf of a cell (arena buffers, the state block) is ch
 
 ### 7.8 Durable Generation Store & Checkpoints
 
-Without durability every patch dies with the process. The store makes the running system reproducible:
+The layout below is the revision 2 proposal. Two decisions remain open before implementation. Same-program repair migrations need distinct durable identities and snapshot rollbacks need an explicit recovery transition. Checkpoints need a byte format that omits process addresses and unused storage. The store and host tickets depend on resolving these cases. [Transition identity and crash recovery](.tickets/tk-246e7e.md) · [Checkpoint encoding](.tickets/tk-2f79e7.md)
+
+Without durability every patch dies with the process. The proposed store layout is:
 
 ```text
 $XDG_STATE_HOME/agentlang/cells/<cell_name>/        (default ~/.local/state/agentlang/…)
@@ -922,7 +927,7 @@ One JSON object per line.
 - Request: `{"v": 1, "id": "req-1", "method": "<method>", "params": { ... }}`
 - Response: `{"v": 1, "id": "req-1", "ok": true, "result": { ... }}` or `{"v": 1, "id": "req-1", "ok": false, "error": { "code": "E_…", "message": "…", "details": { ... } }}`
 
-Requests are limited to 1 MiB. All methods except `ping` and `interrupt` are executed by the cell thread at an update point, which makes them mutually atomic. If the cell does not reach an update point within the request timeout (host flag `--request-timeout-ms`, default 5000; a request may override it with a top-level `"timeout_ms"`), the reply is `E_CELL_BUSY` (use `interrupt`).
+Requests are limited to 1 MiB. All methods except `ping` and `interrupt` are executed by the cell thread at an update point, which makes them mutually atomic. If the cell does not reach an update point within the request timeout (host flag `--request-timeout-ms`, default 5000; a request may override it with a top-level `"timeout_ms"`), the reply is `E_CELL_BUSY` (use `interrupt`). Timeout and execution compete for ownership of the queued request. When timeout wins, the cell thread skips the request. When the cell thread wins, the reply reports the eventual outcome. `E_CELL_BUSY` guarantees the request made no change.
 
 | Method | Purpose |
 |--------|---------|
@@ -1033,6 +1038,7 @@ Positions are 1-based; columns count Unicode scalar values. Trap names appear in
 | Ownership | `E_MOVE_REQUIRED` (an `Owned` place used as a value without `move`) |
 | Mutability | `E_MUTATE_IN` covers every write or `inout` borrow through something immutable, including assignment to an immutable `let` |
 | Units and tools | `E_UNIT_STALE_BASE`, `E_EVAL_RESULT_NOT_COPY`, `E_CALL_ARG`, `E_CALL_ARG_UNSUPPORTED`, `E_APPLY_BASE_REQUIRED`, `E_APPLY_MIGRATE_FILE`, `E_CC_FAILED`, `E_INTERNAL`, `E_USAGE` |
+| Patch invariant list | `E_PATCH_INVARIANT_LIST` (repeated clear or clear mixed with replacement predicates) |
 | Warnings | `W_UNUSED_VARIABLE`, `W_UNUSED_PARAM`, `W_CAP_UNUSED`, `W_MIGRATE_UNUSED` |
 
 Runtime error codes are listed per method in §8.2. A ticket that needs a code not listed here or elsewhere in this document adds it to this table in the same change.
@@ -1204,3 +1210,7 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A21 | **Cell members and patch items share one syntax (`;`-terminated)** (§4.5). | Copying an invariant between a cell and a patch produced a syntax error. |
 | A22 | **Roadmap extended with the supervisor, multi-cell constraints, resource handles, and replay** (§10). | The path from the prototype to an agentic operating system was not laid out. |
 | A23 | **Corrections from an independent consistency audit of revision 2**: nested-call exclusivity and late resolution of borrowed places (§4.7, §5.3); function entry is a safepoint (§7.4); a repair `migrate` for a nested type is always reached (§4.9); explicit signal-mask restore after a tier-2 landing (§7.4); post-trap reclamation (§7.7); store layout per lineage edge (§7.8); per-method parameters, results, and error codes (§8.2); host command line (§8.3); `exec` results and the `call` rules (§8.6); `pause` / `tick` (§7.5); the diagnostic code registry (§8.4); injective name mangling and the bitwise and truncation helpers (§6, §7.1). | A call nested in an argument could free or reallocate a place the enclosing call had borrowed. Loop-free branching recursion never reached a safepoint. A same-hash root type made the derivation skip nested repair blocks. The remaining items were contradictions or gaps that parallel implementers would have resolved differently. |
+| A24 | Check moves against pending borrowed arguments (§5.3) and check the migration source hash for every migration (§7.3). | Late place resolution must still find an owned, live binding. Same-schema repair invokes the same native migration hook as layout conversion. |
+| A25 | Define explicit invariant-list removal in patches (§4.3–4.5). | Omitting invariants inherits the list, which made removal of the final invariant by `apply` impossible. |
+| A26 | Scope handle preservation to the migrated arena (§4.9) and external effects to provider semantics (§7.3). | A fresh arena has its own slot history. Restoring memory cannot retract a published log line. |
+| A27 | Require zero probation ticks for a code-only swap without a snapshot (§7.3) and atomic cancellation of timed-out queued requests (§8.2). | A failed patch could otherwise leave mutations visible, and retrying an `exec` after a busy reply could apply it twice. |
