@@ -5,7 +5,7 @@ status: open
 priority: high
 title: [P5] al-codegen-c: migration lowering & patch bundles
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T16:35:49Z
+updated_at: 2026-12-03T19:52:34Z
 created_by: design-review
 tags: phase-5, compiler, codegen, migration
 ---
@@ -54,3 +54,4 @@ Split from the code generator ticket so the core can be built in parallel with t
 - 2026-12-03T05:30:23Z [design-review] updated
 - 2026-12-03T05:30:23Z [design-review] note: Updated after the ticket-vs-design audit: dependencies, file ownership and cross-ticket interfaces made explicit (see DESIGN.md section 11, A23).
 - 2026-12-03T16:35:49Z [codex] updated
+- 2026-12-03T19:52:34Z [codex-plan] note: Acceptance: qualify generated migrate wrappers for A28 in the shipped profile. Check canonical worked example at zero and one probation tick (420 -> 422 only with a tick; no reply before commit). Exercise differing full old/new type hashes sharing a displayed prefix in the naming component; old layout references must be unambiguous. For two same-element arenas with identical live handle bits, conversion must preserve each migrated arena’s own values, not impose cross-arena provenance.

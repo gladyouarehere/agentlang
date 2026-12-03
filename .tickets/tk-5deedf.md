@@ -5,7 +5,7 @@ status: open
 priority: high
 title: [P1] runtime: trap guard, safepoints, deadline watchdog & signal backstop (guard.c)
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T18:37:08Z
+updated_at: 2026-12-03T19:52:34Z
 created_by: design-review
 tags: phase-1, runtime, c17, faults, watchdog
 ---
@@ -86,3 +86,4 @@ Split out of ``tk-2c263f``, and redesigned (`DESIGN.md` §11 A2, A3, A4). The or
 - 2026-12-03T05:26:12Z [design-review] note: Updated after the consistency audit of DESIGN.md (see DESIGN.md section 11, A23).
 - 2026-12-03T16:35:49Z [codex] updated
 - 2026-12-03T18:37:08Z [codex] updated
+- 2026-12-03T19:52:34Z [codex-plan] note: Acceptance (stack.host-profile): include the actual linked providers, libc and dispatch/trap paths in the H qualification report; pin compiler, runtime and sanitizer profile. A guarded sentinel call after a near-limit synchronous trap checks recovery but is not a proof of native stack bounds.
