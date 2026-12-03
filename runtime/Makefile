@@ -16,6 +16,7 @@ rt_sources := $(filter-out src/main.c,$(wildcard src/*.c))
 rt_objects := $(patsubst %.c,$(BUILD)/%.o,$(rt_sources))
 archive := $(BUILD)/libagentlang_rt.a
 host := $(if $(wildcard src/main.c),$(BUILD)/agentlang-host)
+fixture_host := $(BUILD)/tests/fixture-host
 tool_sources := $(wildcard tools/*.c)
 tools := $(patsubst %.c,$(BUILD)/%,$(tool_sources))
 test_sources := $(wildcard tests/test_*.c)
@@ -23,11 +24,12 @@ tests := $(patsubst %.c,$(BUILD)/%,$(test_sources))
 fixtures := $(patsubst %.c,$(BUILD)/%.so,$(wildcard tests/fixtures/*.c))
 objects := $(rt_objects) $(host:$(BUILD)/agentlang-host=$(BUILD)/src/main.o) \
            $(patsubst %.c,$(BUILD)/%.o,$(tool_sources) $(test_sources))
+objects += $(BUILD)/qualification/profile.o $(BUILD)/tests/fixture-main.o
 
 .PHONY: all test asan check-compilers clean
 all: $(archive) $(host) $(tools)
 
-test: all $(tests) $(fixtures)
+test: all $(tests) $(fixtures) $(fixture_host)
 	@set -e; \
 	export AGENTLANG_BUILD_DIR='$(abspath $(BUILD))' AGENTLANG_HOST='$(abspath $(host))'; \
 	for test in $(tests); do echo "$$test"; "$$test"; done
@@ -58,8 +60,16 @@ $(BUILD)/%.o: %.c Makefile
 	$(CC) $(CPPFLAGS) -Iinclude $(CFLAGS) $(strict_cflags) -pthread $(SANITIZE) -MMD -MP -c $< -o $@
 
 ifneq ($(host),)
-$(host): $(BUILD)/src/main.o $(archive)
-	$(CC) $(LDFLAGS) $(SANITIZE) -o $@ $^ $(LDLIBS) $(runtime_libs)
+$(host): $(BUILD)/src/main.o $(archive) $(BUILD)/qualification/profile.o
+	$(CC) $(LDFLAGS) $(SANITIZE) -Wl,-z,now -o $@ $^ $(LDLIBS) $(runtime_libs)
+
+# Native fixture integration tests are not evidence for a shipped profile.
+$(BUILD)/tests/fixture-main.o: src/main.c Makefile
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) -Iinclude $(CFLAGS) $(strict_cflags) -pthread $(SANITIZE) -DAL_NATIVE_FIXTURE_HOST -MMD -MP -c $< -o $@
+
+$(fixture_host): $(BUILD)/tests/fixture-main.o $(archive)
+	$(CC) $(LDFLAGS) $(SANITIZE) -Wl,-z,now -o $@ $^ $(LDLIBS) $(runtime_libs)
 endif
 
 ifneq ($(strip $(tools) $(tests)),)
