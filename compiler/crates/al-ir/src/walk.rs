@@ -1,0 +1,96 @@
+use al_syntax::{Block, CellMemberKind, Else, ExprKind, FileKind, ForIter, ItemKind, NamedType,
+    PatchItemKind, Pattern, Program, Signature, Span, Stmt, StmtKind};
+
+pub(crate) enum Event<'a> {
+    Function(&'a Signature), EndFunction,
+    Expr(&'a al_syntax::Expr), Type(&'a al_syntax::Type), Old(&'a NamedType, &'a Span),
+    Local(Option<&'a al_syntax::Type>), Range, Handle, Payload(usize),
+}
+use Event::*;
+
+type Visit<'a, 'b> = &'b mut dyn FnMut(Event<'a>);
+
+pub(crate) fn expressions(ast: &Program, mut f: impl FnMut(&al_syntax::Expr)) {
+    program(ast, &mut |event| if let Expr(e) = event { f(e) });
+}
+
+pub(crate) fn program<'a>(ast: &'a Program, f: Visit<'a, '_>) {
+    match &ast.kind {
+        FileKind::Program(items) => for item in items {
+            match &item.kind {
+                ItemKind::Function(fun) => function(fun, f),
+                ItemKind::Cell { members, .. } => for member in members { cell(&member.kind, f); },
+                _ => {}
+            }
+        },
+        FileKind::Patch(patch) => for item in &patch.kind.items {
+            match &item.kind {
+                PatchItemKind::Function(fun) => function(fun, f),
+                PatchItemKind::Member(member) => cell(member, f),
+                PatchItemKind::Migrate { body, .. } => block(body, f),
+                _ => {}
+            }
+        },
+    }
+}
+
+fn function<'a>(fun: &'a al_syntax::Function, f: Visit<'a, '_>) {
+    f(Function(&fun.signature));
+    block(&fun.body, f);
+    f(EndFunction);
+}
+
+fn cell<'a>(member: &'a CellMemberKind, f: Visit<'a, '_>) {
+    if let CellMemberKind::Invariant(e) = member { expr(e, f); }
+}
+
+pub(crate) fn block<'a>(b: &'a Block, f: Visit<'a, '_>) {
+    for s in &b.kind { stmt(s, f); }
+}
+
+fn stmt<'a>(s: &'a Stmt, f: Visit<'a, '_>) {
+    use StmtKind as S;
+    match &s.kind {
+        S::Let { ty, value, .. } => {
+            if let Some(t) = ty { f(Type(t)); }
+            f(Local(ty.as_deref())); expr(value, f);
+        }
+        S::Assign { place, value, .. } => { expr(place, f); expr(value, f); }
+        S::If { cond, then, otherwise } => {
+            expr(cond, f); block(then, f);
+            match otherwise { Some(Else::If(s)) => stmt(s, f), Some(Else::Block(b)) => block(b, f), None => {} }
+        }
+        S::While { cond, body } => { expr(cond, f); block(body, f); }
+        S::For { iter, body, .. } => {
+            match iter { ForIter::Range(lo, hi) => { f(Range); expr(lo, f); expr(hi, f); }, ForIter::Handles(e) => { f(Handle); expr(e, f); } }
+            block(body, f);
+        }
+        S::Match { value, arms } => {
+            // Some binders take the payload type of this scrutinee, not an arm expression.
+            let payloads = arms.kind.iter().filter(|a| matches!(a.kind.0, Pattern::Some(_))).count();
+            if payloads != 0 { f(Payload(payloads)); }
+            expr(value, f);
+            for arm in &arms.kind {
+                if let Pattern::Variant(t, _) = &arm.kind.0 { f(Old(t, &arm.span)); }
+                block(&arm.kind.1, f);
+            }
+        }
+        S::Return(Some(e)) | S::Assert(e) | S::Call(e) => expr(e, f),
+        S::Break | S::Continue | S::Return(None) => {}
+    }
+}
+
+fn expr<'a>(e: &'a al_syntax::Expr, f: Visit<'a, '_>) {
+    use ExprKind as E;
+    f(Expr(e));
+    match &e.kind {
+        E::Call(_, args) => for a in args { expr(&a.value, f); },
+        E::Struct { fields, .. } => for (_, v) in fields { expr(v, f); },
+        E::Array(items) => for v in items { expr(v, f); },
+        E::Cast { ty, value, .. } => { f(Type(ty)); expr(value, f); }
+        E::Repeat(v, _) | E::Some(v) | E::Migrate(v) | E::Field(v, _) | E::Move(v) | E::Unary(_, v) => expr(v, f),
+        E::Binary(_, l, r) | E::Index(l, r) => { expr(l, f); expr(r, f); }
+        E::Variant(t, _) => f(Old(t, &e.span)),
+        E::Integer(_) | E::Float(_) | E::String(_) | E::Bool(_) | E::Name(_) | E::None => {}
+    }
+}

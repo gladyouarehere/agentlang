@@ -1,21 +1,34 @@
+use serde::{Deserialize, Serialize};
+
 use crate::diag::Span;
 
 /// The two mutually exclusive source-file kinds. `trivia.end` on the file
 /// carries comments that have no following declaration.
 pub type Program = Node<FileKind>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FileKind {
     Program(Vec<Item>),
     Patch(Patch),
 }
 
 /// Equality is structural; locations refer to the spelling that was parsed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Node<T> {
     pub kind: T,
+    #[serde(skip, default = "wire_span")]
     pub span: Span,
+    /// Declaration name or array count, when a diagnostic must identify that token.
+    #[serde(skip)]
+    pub focus: Option<Box<Span>>,
+    #[serde(default, skip_serializing_if = "Trivia::is_empty")]
     pub trivia: Trivia,
+}
+
+fn wire_span() -> Span {
+    Span { file: String::new(), start: 0, end: 0, line: 1, col: 1, end_line: 1, end_col: 1 }
 }
 
 impl<T: PartialEq> PartialEq for Node<T> {
@@ -28,20 +41,30 @@ impl<T: Eq> Eq for Node<T> {}
 
 impl<T> Node<T> {
     pub(crate) fn new(kind: T, span: Span) -> Self {
-        Self { kind, span, trivia: Trivia::default() }
+        Self { kind, span, focus: None, trivia: Trivia::default() }
     }
+
+    pub fn diagnostic_span(&self) -> &Span { self.focus.as_deref().unwrap_or(&self.span) }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Trivia {
     pub leading: Vec<Comment>,
     pub trailing: Option<Comment>,
     pub end: Vec<Comment>,
 }
 
+impl Trivia {
+    fn is_empty(&self) -> bool {
+        self.leading.is_empty() && self.trailing.is_none() && self.end.is_empty()
+    }
+}
+
 /// The exact text after the marker, with documentation explicitly tagged so
 /// trivia retains both its kind and its original order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Comment {
     Line(String),
     Doc(String),
@@ -59,7 +82,8 @@ pub type Stmt = Node<StmtKind>;
 pub type MatchArm = Node<(Pattern, Box<Block>)>;
 pub type Expr = Node<ExprKind>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ItemKind {
     Struct(StructDecl),
     Enum(EnumDecl),
@@ -68,32 +92,37 @@ pub enum ItemKind {
     Extern(Extern),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StructDecl {
     pub name: String,
     pub fields: Vec<Field>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EnumDecl {
     pub name: String,
     pub variants: Vec<Variant>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CellMemberKind {
     State(String),
     Caps(Vec<String>),
     Invariant(Expr),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QName {
     pub name: String,
     pub member: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Signature {
     pub name: QName,
     pub params: Vec<Param>,
@@ -101,19 +130,22 @@ pub struct Signature {
     pub ret: Option<Type>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Function {
     pub signature: Signature,
     pub body: Box<Block>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Extern {
     pub abi: String,
     pub signature: Signature,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Mode {
     Value,
     In,
@@ -121,21 +153,24 @@ pub enum Mode {
     Move,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Param {
     pub mode: Mode,
     pub name: String,
     pub ty: Type,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PatchDecl {
     pub name: String,
     pub base: String,
     pub items: Vec<PatchItem>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum PatchItemKind {
     Struct(StructDecl),
     Enum(EnumDecl),
@@ -146,7 +181,8 @@ pub enum PatchItemKind {
     Remove(Removal),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Removal {
     Function(QName),
     Struct(String),
@@ -155,7 +191,8 @@ pub enum Removal {
     Invariants,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Primitive {
     Bool,
     I8,
@@ -182,14 +219,16 @@ impl Primitive {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NamedType {
     pub name: String,
     /// A lowercase prefix without `#`.
     pub hash: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type_kind", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TypeKind {
     Primitive(Primitive),
     Str,
@@ -200,14 +239,16 @@ pub enum TypeKind {
     Option(Box<Type>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Radix {
     Binary,
     Decimal,
     Hex,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IntegerLiteral {
     /// Normalized digits with neither prefix, suffix nor separators. No size
     /// limit is imposed by syntax; the selected type sets the valid range.
@@ -216,14 +257,16 @@ pub struct IntegerLiteral {
     pub suffix: Option<Primitive>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FloatLiteral {
     /// Normalized decimal without suffix, including a decimal point or exponent.
     pub decimal: String,
     pub suffix: Option<Primitive>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum StmtKind {
     Let { mutable: bool, name: String, ty: Option<Box<Type>>, value: Box<Expr> },
     Assign { place: Box<Expr>, op: AssignOp, value: Box<Expr> },
@@ -238,19 +281,22 @@ pub enum StmtKind {
     Call(Box<Expr>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Else {
     If(Box<Stmt>),
     Block(Box<Block>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ForIter {
     Range(Box<Expr>, Box<Expr>),
     Handles(Box<Expr>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "pattern", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Pattern {
     Variant(NamedType, String),
     Some(String),
@@ -258,20 +304,23 @@ pub enum Pattern {
     Wildcard,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AssignOp {
     Set,
     Compound(BinaryOp),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum UnaryOp {
     Neg,
     Not,
     BitNot,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BinaryOp {
     Or, And, Eq, Ne, Lt, Le, Gt, Ge, BitOr, BitXor, BitAnd, Shl, Shr,
     Add, Sub, Mul, Div, Rem,
@@ -290,7 +339,8 @@ impl BinaryOp {
     pub(crate) fn is_comparison(self) -> bool { self.precedence() == 3 }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "expr", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExprKind {
     Integer(IntegerLiteral),
     Float(FloatLiteral),
@@ -313,7 +363,8 @@ pub enum ExprKind {
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Arg {
     pub mode: Mode,
     pub value: Box<Expr>,

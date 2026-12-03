@@ -161,7 +161,7 @@ impl<'s> Parser<'s> {
     fn finish_node<T>(&mut self, mut start: NodeStart, kind: T, end: Vec<Comment>) -> Node<T> {
         start.leading.extend(self.loose.drain(start.loose..));
         let trailing = self.trailing(self.last.end_line);
-        Node { kind, span: start.span.through(&self.last), trivia: Trivia { leading: start.leading, trailing, end } }
+        Node { kind, span: start.span.through(&self.last), focus: None, trivia: Trivia { leading: start.leading, trailing, end } }
     }
 
     fn comma_node<T>(&mut self, start: NodeStart, kind: T) -> (Node<T>, bool) {
@@ -169,7 +169,7 @@ impl<'s> Parser<'s> {
         let trailing = self.trailing(span.end_line);
         let comma = self.eat(K::Comma);
         let trailing = trailing.or_else(|| self.trailing(self.last.end_line));
-        (Node { kind, span, trivia: Trivia { leading: start.leading, trailing, end: Vec::new() } }, comma)
+        (Node { kind, span, focus: None, trivia: Trivia { leading: start.leading, trailing, end: Vec::new() } }, comma)
     }
 
     fn ident(&mut self) -> Parsed<String> {
@@ -246,8 +246,18 @@ impl<'s> Parser<'s> {
         file
     }
 
+    fn declaration_focus(&self) -> Option<Box<Span>> {
+        let n = match self.peek() {
+            K::Struct | K::Enum | K::Cell | K::Fn | K::Migrate => 1,
+            K::Extern => 3,
+            _ => return None,
+        };
+        Some(Box::new(self.tokens.get(self.idx + n)?.token.span.clone()))
+    }
+
     fn item(&mut self) -> Parsed<Item> {
         let start = self.start_node();
+        let focus = self.declaration_focus();
         let (kind, end) = match self.peek() {
             K::Struct => { let (decl, end) = self.struct_decl()?; (ItemKind::Struct(decl), end) }
             K::Enum => { let (decl, end) = self.enum_decl()?; (ItemKind::Enum(decl), end) }
@@ -271,7 +281,9 @@ impl<'s> Parser<'s> {
             K::Extern => (ItemKind::Extern(self.external()?), Vec::new()),
             _ => return self.unexpected(&["struct", "enum", "cell", "fn", "extern", "patch"]),
         };
-        Ok(self.finish_node(start, kind, end))
+        let mut node = self.finish_node(start, kind, end);
+        node.focus = focus;
+        Ok(node)
     }
 
     fn close_brace(&mut self) -> Parsed<Vec<Comment>> {
@@ -414,6 +426,7 @@ impl<'s> Parser<'s> {
 
     fn patch_item(&mut self) -> Parsed<PatchItem> {
         let start = self.start_node();
+        let focus = self.declaration_focus();
         let (kind, end) = match self.peek() {
             K::Struct => { let (decl, end) = self.struct_decl()?; (PatchItemKind::Struct(decl), end) }
             K::Enum => { let (decl, end) = self.enum_decl()?; (PatchItemKind::Enum(decl), end) }
@@ -433,7 +446,9 @@ impl<'s> Parser<'s> {
             _ if self.word("remove") => (PatchItemKind::Remove(self.removal()?), Vec::new()),
             _ => (PatchItemKind::Member(self.cell_member()?), Vec::new()),
         };
-        Ok(self.finish_node(start, kind, end))
+        let mut node = self.finish_node(start, kind, end);
+        node.focus = focus;
+        Ok(node)
     }
 
     fn removal(&mut self) -> Parsed<Removal> {
@@ -485,8 +500,10 @@ impl<'s> Parser<'s> {
             break Box::new(Node::new(kind, start.through(&self.last)));
         };
         for (start, ctor) in wrappers.into_iter().rev() {
+            let mut focus = None;
             let kind = if ctor == K::LBracket {
                 self.expect(K::Semicolon, ";")?;
+                focus = Some(Box::new(self.span().clone()));
                 let size = self.integer()?;
                 self.expect(K::RBracket, "]")?;
                 TypeKind::Array(ty, size)
@@ -495,6 +512,7 @@ impl<'s> Parser<'s> {
                 match ctor { K::Arena => TypeKind::Arena(ty), K::Handle => TypeKind::Handle(ty), _ => TypeKind::Option(ty) }
             };
             ty = Box::new(Node::new(kind, start.through(&self.last)));
+            ty.focus = focus;
         }
         Ok(ty)
     }
@@ -913,7 +931,9 @@ impl Parser<'_> {
         self.bump();
         let first = self.expr(true, 1, depth + 1)?;
         let mut tree_depth = first.depth;
+        let mut focus = None;
         let kind = if self.eat(K::Semicolon) {
+            focus = Some(Box::new(self.span().clone()));
             ExprKind::Repeat(first.expr, self.integer()?)
         } else {
             let mut elems = vec![*first.expr];
@@ -925,7 +945,9 @@ impl Parser<'_> {
             ExprKind::Array(elems)
         };
         self.expect(K::RBracket, "]")?;
-        self.value(start, kind, tree_depth + 1)
+        let mut value = self.value(start, kind, tree_depth + 1)?;
+        value.expr.focus = focus;
+        Ok(value)
     }
 
     fn named_expr(&mut self, structs: bool, depth: usize) -> Parsed<Value> {
