@@ -1,0 +1,360 @@
+#define _XOPEN_SOURCE 700
+/* agentlang-host: runs one cell behind the control socket (DESIGN.md §7.2, §8.1-8.3). */
+#include "agentlang_host.h"
+#include "agentlang_json.h"
+#include "agentlang_platform.h"
+#include "agentlang_rpc.h"
+
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* One line per extension (tk-3398c4, tk-9abf8f, ...). Unknown flags are offered to
+ * each parse_flag; pre_create runs before al_host_create, post_create after. */
+static const al_host_ext_t *const extensions[] = {
+    NULL,
+};
+
+#define EXIT_USAGE 2
+#define EXIT_START 1
+#define PATH_BYTES 4096
+
+/* agentlang-host <cell.so> [--tick-ms 16] [--dt nominal|measured] [--max-ticks N]
+ *                [--socket-dir DIR] [--grant a,b] [--step-deadline-ms N]
+ *                [--on-fault park|exit|restore] [--check-invariants never|tick|N]
+ *                [--snapshots N] [--mem-limit BYTES] [--request-timeout-ms N] [--paused]
+ * agentlang-host --print-platform */
+
+typedef struct options {
+    const char *cell, *socket_dir;
+    bool print_platform;
+    uint32_t request_timeout_ms;
+    char **grants;
+    uint32_t grant_count;
+    char *grant_buf;
+} options_t;
+
+/* ---- Structured start-up errors (one JSON object on stderr) ---------------- */
+
+static int fail_error(const al_host_error_t *err, int status)
+{
+    al_json_t j = {0};
+    if (al_json_object_begin(&j) && al_json_key(&j, "ok") && al_json_bool(&j, false) &&
+        al_json_key(&j, "error") && al_host_error_write(&j, err) && al_json_object_end(&j) &&
+        al_json_data(&j)) {
+        fprintf(stderr, "%s\n", al_json_data(&j));
+    } else {
+        fprintf(stderr, "{\"ok\":false,\"error\":{\"code\":\"E_OOM\",\"message\":\"cannot report a start-up "
+                        "error\",\"details\":{}}}\n");
+    }
+    al_json_destroy(&j);
+    return status;
+}
+
+static int usage_error(const char *flag, const char *message)
+{
+    al_host_error_t err;
+    al_host_error_init(&err);
+    al_host_error_set(&err, "E_USAGE", "%s", message);
+    if (flag) al_host_error_str(&err, "flag", flag);
+    return fail_error(&err, EXIT_USAGE);
+}
+
+/* ---- --print-platform (same output as runtime/tools/print_platform) -------- */
+
+static bool string_field(al_json_t *json, const char *key, const char *value)
+{
+    return al_json_key(json, key) && al_json_string(json, value);
+}
+
+static bool write_import(al_json_t *json, const al_platform_import_t *import)
+{
+    return al_json_object_begin(json) && string_field(json, "name", import->name) &&
+           string_field(json, "sig", import->sig) && al_json_key(json, "cap") &&
+           (import->cap ? al_json_string(json, import->cap) : al_json_null(json)) &&
+           al_json_key(json, "params") && al_json_array_begin(json) &&
+           (!import->param_mode ||
+            (al_json_object_begin(json) && string_field(json, "mode", import->param_mode) &&
+             string_field(json, "type", import->param_type) && al_json_object_end(json))) &&
+           al_json_array_end(json) && string_field(json, "ret", import->ret) &&
+           string_field(json, "doc", import->doc) && al_json_object_end(json);
+}
+
+static bool write_platform(al_json_t *json)
+{
+    size_t cap_count, import_count;
+    const char *const *caps = al_platform_caps(&cap_count);
+    const al_platform_import_t *imports = al_platform_imports(&import_count);
+    if (!(al_json_object_begin(json) && string_field(json, "platform", "agentlang-host") &&
+          al_json_key(json, "abi_version") && al_json_u64(json, AL_RT_ABI_VERSION) &&
+          al_json_key(json, "caps") && al_json_array_begin(json)))
+        return false;
+    for (size_t i = 0; i < cap_count; ++i)
+        if (!(al_json_object_begin(json) && string_field(json, "name", caps[i]) &&
+              string_field(json, "doc", al_platform_cap_doc(caps[i])) && al_json_object_end(json)))
+            return false;
+    if (!(al_json_array_end(json) && al_json_key(json, "imports") && al_json_array_begin(json))) return false;
+    for (size_t i = 0; i < import_count; ++i)
+        if (!write_import(json, &imports[i])) return false;
+    return al_json_array_end(json) && al_json_object_end(json);
+}
+
+static int print_platform(void)
+{
+    al_json_t json = {0};
+    bool ok = write_platform(&json);
+    if (ok) {
+        size_t len = al_json_size(&json);
+        ok = fwrite(al_json_data(&json), 1, len, stdout) == len && fputc('\n', stdout) != EOF &&
+             fflush(stdout) != EOF;
+    }
+    al_json_destroy(&json);
+    if (ok) return 0;
+    al_host_error_t err;
+    al_host_error_init(&err);
+    al_host_error_set(&err, "E_INTERNAL", "could not write the platform manifest");
+    return fail_error(&err, EXIT_START);
+}
+
+/* ---- Flags ---------------------------------------------------------------------- */
+
+static bool parse_u64(const char *s, uint64_t max, uint64_t *out)
+{
+    if (!s || *s < '0' || *s > '9') return false;
+    errno = 0;
+    char *end;
+    unsigned long long v = strtoull(s, &end, 10);
+    if (errno || *end || v > max) return false;
+    *out = v;
+    return true;
+}
+
+static bool parse_u32(const char *s, uint32_t *out)
+{
+    uint64_t v;
+    if (!parse_u64(s, UINT32_MAX, &v)) return false;
+    *out = (uint32_t)v;
+    return true;
+}
+
+/* --grant a,b: "" grants nothing. */
+static bool split_grants(const char *list, options_t *o)
+{
+    free(o->grant_buf);
+    free(o->grants);
+    o->grants = NULL;
+    o->grant_count = 0;
+    if (!(o->grant_buf = strdup(list))) return false;
+    size_t n = 1;
+    for (const char *p = list; *p; p++) n += *p == ',';
+    if (!(o->grants = calloc(n, sizeof(*o->grants)))) return false;
+    for (char *p = o->grant_buf; *p;) {
+        char *comma = strchr(p, ',');
+        if (comma) *comma = '\0';
+        if (*p) o->grants[o->grant_count++] = p;
+        if (!comma) break;
+        p = comma + 1;
+    }
+    return true;
+}
+
+typedef enum { V_NONE, V_U32, V_U64, V_STR } vkind_t;
+
+static int parse_args(int argc, char **argv, options_t *o, al_host_config_t *cfg)
+{
+    for (int i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+        if (arg[0] != '-' || arg[1] == '\0') {
+            if (o->cell) return usage_error(arg, "exactly one cell .so is expected");
+            o->cell = arg;
+            continue;
+        }
+        const char *value = i + 1 < argc ? argv[i + 1] : NULL;
+        int used = 1; /* arguments consumed: the flag, plus its value when 2 */
+        uint64_t u;
+        if (strcmp(arg, "--print-platform") == 0) {
+            o->print_platform = true;
+        } else if (strcmp(arg, "--paused") == 0) {
+            cfg->start_paused = true;
+        } else if (strcmp(arg, "--tick-ms") == 0) {
+            if (!parse_u32(value, &cfg->tick_ms) || cfg->tick_ms == 0)
+                return usage_error(arg, "--tick-ms needs a positive integer");
+            used = 2;
+        } else if (strcmp(arg, "--dt") == 0) {
+            if (value && strcmp(value, "nominal") == 0) cfg->dt_mode = AL_DT_NOMINAL;
+            else if (value && strcmp(value, "measured") == 0) cfg->dt_mode = AL_DT_MEASURED;
+            else return usage_error(arg, "--dt needs nominal or measured");
+            used = 2;
+        } else if (strcmp(arg, "--max-ticks") == 0) {
+            if (!parse_u64(value, UINT64_MAX, &cfg->max_ticks))
+                return usage_error(arg, "--max-ticks needs a non-negative integer (0: unlimited)");
+            used = 2;
+        } else if (strcmp(arg, "--socket-dir") == 0) {
+            if (!value || !*value) return usage_error(arg, "--socket-dir needs a directory");
+            o->socket_dir = value;
+            used = 2;
+        } else if (strcmp(arg, "--grant") == 0) {
+            if (!value) return usage_error(arg, "--grant needs a comma-separated list of capabilities");
+            if (!split_grants(value, o)) return usage_error(arg, "out of memory");
+            cfg->grants = (const char *const *)o->grants;
+            cfg->grant_count = o->grant_count;
+            cfg->grants_set = true;
+            used = 2;
+        } else if (strcmp(arg, "--step-deadline-ms") == 0) {
+            if (!parse_u32(value, &cfg->step_deadline_ms))
+                return usage_error(arg, "--step-deadline-ms needs a non-negative integer (0: off)");
+            used = 2;
+        } else if (strcmp(arg, "--on-fault") == 0) {
+            if (value && strcmp(value, "park") == 0) cfg->on_fault = AL_ON_FAULT_PARK;
+            else if (value && strcmp(value, "exit") == 0) cfg->on_fault = AL_ON_FAULT_EXIT;
+            else if (value && strcmp(value, "restore") == 0) cfg->on_fault = AL_ON_FAULT_RESTORE;
+            else return usage_error(arg, "--on-fault needs park, exit or restore");
+            used = 2;
+        } else if (strcmp(arg, "--check-invariants") == 0) {
+            if (value && strcmp(value, "never") == 0) cfg->check_invariants = 0;
+            else if (value && strcmp(value, "tick") == 0) cfg->check_invariants = 1;
+            else if (!parse_u32(value, &cfg->check_invariants) || cfg->check_invariants == 0)
+                return usage_error(arg, "--check-invariants needs never, tick or a positive integer");
+            used = 2;
+        } else if (strcmp(arg, "--snapshots") == 0) {
+            if (!parse_u32(value, &cfg->snapshots)) return usage_error(arg, "--snapshots needs a non-negative integer");
+            used = 2;
+        } else if (strcmp(arg, "--mem-limit") == 0) {
+            if (!parse_u64(value, SIZE_MAX, &u)) return usage_error(arg, "--mem-limit needs a byte count (0: unlimited)");
+            cfg->mem_limit = (size_t)u;
+            used = 2;
+        } else if (strcmp(arg, "--request-timeout-ms") == 0) {
+            if (!parse_u32(value, &o->request_timeout_ms))
+                return usage_error(arg, "--request-timeout-ms needs a non-negative integer (0: no limit)");
+            used = 2;
+        } else {
+            int taken = 0;
+            for (size_t e = 0; extensions[e] && !taken; e++) {
+                if (!extensions[e]->parse_flag) continue;
+                taken = extensions[e]->parse_flag(arg, value);
+                if (taken < 0) return usage_error(arg, extensions[e]->usage ? extensions[e]->usage : "invalid value");
+            }
+            if (!taken) return usage_error(arg, "unknown flag");
+            if (taken == 2 && !value) return usage_error(arg, "the flag needs a value");
+            used = taken;
+        }
+        i += used - 1;
+    }
+    return 0;
+}
+
+/* ---- Cell thread ------------------------------------------------------------------ */
+
+typedef struct run {
+    al_host_config_t cfg;
+    const options_t *opts;
+    const char *dir, *gen_dir, *project_dir;
+    int status;
+} run_t;
+
+static void *cell_main(void *arg)
+{
+    run_t *run = arg;
+    al_json_t err_json = {0};
+    al_host_t *host = al_host_create(&run->cfg, &err_json);
+    if (!host) {
+        fprintf(stderr, "%s\n", al_json_data(&err_json) ? al_json_data(&err_json)
+                                                         : "{\"ok\":false,\"error\":{\"code\":\"E_INIT_FAILED\","
+                                                           "\"message\":\"cannot create the host\",\"details\":{}}}");
+        al_json_destroy(&err_json);
+        run->status = EXIT_START;
+        return NULL;
+    }
+    al_json_destroy(&err_json);
+    al_host_error_t err;
+    al_host_error_init(&err);
+    for (size_t e = 0; extensions[e]; e++) {
+        if (extensions[e]->post_create && !extensions[e]->post_create(host, &err)) {
+            if (!err.code) al_host_error_set(&err, "E_INIT_FAILED", "extension %s failed", extensions[e]->name);
+            al_host_destroy(host);
+            run->status = fail_error(&err, EXIT_START);
+            return NULL;
+        }
+    }
+    al_rpc_config_t rcfg = {.dir = run->dir, .request_timeout_ms = run->opts->request_timeout_ms,
+                            .project_dir = run->project_dir, .store_dir = run->cfg.store_dir};
+    al_rpc_t *rpc = al_rpc_start(host, &rcfg, &err);
+    if (!rpc) {
+        al_host_destroy(host);
+        run->status = fail_error(&err, EXIT_START);
+        return NULL;
+    }
+    al_json_t ready = {0};
+    if (al_json_object_begin(&ready) && al_json_key(&ready, "ready") && al_json_bool(&ready, true) &&
+        al_json_key(&ready, "pid") && al_json_u64(&ready, (uint64_t)getpid()) && al_json_key(&ready, "cell_name") &&
+        al_json_string(&ready, al_host_cell_name(host)) && al_json_key(&ready, "socket") &&
+        al_json_string(&ready, al_rpc_socket(rpc)) && al_json_object_end(&ready) && al_json_data(&ready)) {
+        printf("%s\n", al_json_data(&ready));
+        fflush(stdout); /* a closed stdout must not stop the host */
+    }
+    al_json_destroy(&ready);
+    run->status = al_rpc_run(rpc);
+    al_rpc_stop(rpc);
+    al_host_destroy(host);
+    return NULL;
+}
+
+int main(int argc, char **argv)
+{
+    options_t opts = {.request_timeout_ms = AL_RPC_DEFAULT_TIMEOUT_MS};
+    run_t run = {.opts = &opts};
+    al_host_config_init(&run.cfg);
+    int status = parse_args(argc, argv, &opts, &run.cfg);
+    if (status == 0 && opts.print_platform) {
+        status = opts.cell ? usage_error("--print-platform", "--print-platform takes no cell") : print_platform();
+        goto out;
+    }
+    if (status == 0 && !opts.cell) status = usage_error(NULL, "missing <cell.so>");
+    if (status) goto out;
+
+    static char cwd[PATH_BYTES], dir[PATH_BYTES], gen_dir[PATH_BYTES];
+    al_host_error_t err;
+    al_host_error_init(&err);
+    if (!getcwd(cwd, sizeof(cwd))) {
+        al_host_error_set(&err, "E_INIT_FAILED", "cannot read the working directory: %s", strerror(errno));
+        status = fail_error(&err, EXIT_START);
+        goto out;
+    }
+    if (!al_rpc_signals_install()) {
+        al_host_error_set(&err, "E_INIT_FAILED", "cannot install signal handlers");
+        status = fail_error(&err, EXIT_START);
+        goto out;
+    }
+    if (!al_rpc_runtime_dir(opts.socket_dir, dir, sizeof(dir), &err) || !al_rpc_prepare_dir(dir, &err) ||
+        !al_rpc_make_gen_dir(dir, (long)getpid(), gen_dir, sizeof(gen_dir), &err)) {
+        status = fail_error(&err, EXIT_START);
+        goto out;
+    }
+    run.cfg.so_path = opts.cell;
+    run.cfg.gen_dir = gen_dir;
+    run.dir = dir;
+    run.gen_dir = gen_dir;
+    run.project_dir = cwd;
+    for (size_t e = 0; extensions[e]; e++) {
+        if (extensions[e]->pre_create && !extensions[e]->pre_create(&run.cfg, &err)) {
+            if (!err.code) al_host_error_set(&err, "E_INIT_FAILED", "extension %s failed", extensions[e]->name);
+            status = fail_error(&err, EXIT_START);
+            al_rpc_remove_gen_dir(gen_dir);
+            goto out;
+        }
+    }
+    int rc = al_host_run_cell_thread(0, cell_main, &run, NULL);
+    if (rc) {
+        al_host_error_set(&err, "E_INIT_FAILED", "cannot start the cell thread: %s", strerror(rc));
+        run.status = fail_error(&err, EXIT_START);
+    }
+    al_rpc_remove_gen_dir(gen_dir);
+    status = run.status;
+out:
+    free(opts.grants);
+    free(opts.grant_buf);
+    return status;
+}

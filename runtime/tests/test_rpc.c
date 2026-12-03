@@ -1,0 +1,1651 @@
+#define _XOPEN_SOURCE 700
+/* End-to-end tests of agentlang-host (tk-8274c3): real host processes with fixture
+ * cells, real Unix sockets, NDJSON in both directions. Ordering between clients is
+ * established by observations (log markers written by fixtures before they spin,
+ * the queue depth reported by ping), never by sleeping; every wait is bounded. */
+#include "agentlang_json.h"
+#include "agentlang_rpc.h"
+#include "fixtures/cell_fixture.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define IR_A3 H64("a3a3a3a3")      /* rpc_counter_a3: base C1, step adds 3 */
+#define IR_MIGSPIN H64("a1a1a1a1") /* rpc_counter_migspin: migration spins */
+#define IR_P999 H64("a9a9a9a9")    /* rpc_counter_p999: step writes 999 and spins */
+#define IR_SPIN H64("5b5b5b5b")    /* rpc_flock_spin: root, step spins */
+#define IR_FIX H64("5c5b5c5b")     /* rpc_flock_fix: base SPIN, step adds 10 */
+
+#define WAIT_MS 30000 /* bound on every wait; generous for sanitizer builds */
+#define MIB (1024 * 1024)
+
+/* ---- Harness ------------------------------------------------------------------- */
+
+typedef struct host {
+    pid_t pid;
+    int out_fd, err_fd;
+    char *err;
+    size_t err_len, err_cap;
+    char out[4096];
+    size_t out_len;
+    char dir[512], socket[256], gen_dir[600], sidecar[600];
+    bool reaped;
+    int status;
+} host_t;
+
+static const char *build_dir, *host_bin;
+static char tmp_root[256];
+static pid_t children[128];
+static size_t nchildren;
+static host_t *live_hosts[16];
+
+static void kill_children(void)
+{
+    for (size_t i = 0; i < nchildren; i++)
+        if (children[i] > 0) kill(children[i], SIGKILL);
+}
+
+static void dump_hosts(void)
+{
+    for (size_t i = 0; i < sizeof(live_hosts) / sizeof(live_hosts[0]); i++)
+        if (live_hosts[i] && live_hosts[i]->err_len)
+            fprintf(stderr, "---- stderr of host %ld ----\n%.*s\n", (long)live_hosts[i]->pid,
+                    (int)live_hosts[i]->err_len, live_hosts[i]->err);
+}
+
+#define FAIL(...) do { fprintf(stderr, "%s:%d: ", __FILE__, __LINE__); fprintf(stderr, __VA_ARGS__); \
+    fputc('\n', stderr); dump_hosts(); kill_children(); abort(); } while (0)
+#define CHECK(cond) do { if (!(cond)) FAIL("check failed: %s", #cond); } while (0)
+#define EXPECT(r, cond) do { if (!(cond)) FAIL("check failed: %s\nreply: %s", #cond, (r).text ? (r).text : "(none)"); } while (0)
+
+static void on_alarm(int signo)
+{
+    (void)signo;
+    static const char msg[] = "test_rpc: global time limit reached\n";
+    kill_children();
+    (void)!write(2, msg, sizeof(msg) - 1);
+    _exit(1);
+}
+
+static uint64_t now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+}
+
+/* Back-off between polls of a condition; ordering never depends on it. */
+static void pause_ms(unsigned ms)
+{
+    struct timespec t = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000L};
+    while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+}
+
+static const char *fx(const char *name)
+{
+    static char paths[8][1024];
+    static unsigned next;
+    char *p = paths[next++ % 8];
+    snprintf(p, sizeof(paths[0]), "%s/tests/fixtures/%s.so", build_dir, name);
+    return p;
+}
+
+static char *new_dir(const char *prefix)
+{
+    static unsigned counter;
+    char *p = malloc(512);
+    CHECK(p);
+    snprintf(p, 512, "%s/%s%u", tmp_root, prefix, ++counter);
+    CHECK(mkdir(p, 0700) == 0);
+    return p;
+}
+
+static size_t dir_entries(const char *dir)
+{
+    DIR *d = opendir(dir);
+    CHECK(d);
+    size_t n = 0;
+    for (struct dirent *e; (e = readdir(d));)
+        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) n++;
+    closedir(d);
+    return n;
+}
+
+static void rm_tree(const char *path)
+{
+    struct stat st;
+    if (lstat(path, &st) != 0) return;
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d = opendir(path);
+        if (d) {
+            for (struct dirent *e; (e = readdir(d));) {
+                if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+                char sub[1024];
+                snprintf(sub, sizeof(sub), "%s/%s", path, e->d_name);
+                rm_tree(sub);
+            }
+            closedir(d);
+        }
+        rmdir(path);
+    } else {
+        unlink(path);
+    }
+}
+
+static size_t count_of(const char *hay, size_t len, const char *needle)
+{
+    size_t n = 0, m = strlen(needle);
+    for (size_t i = 0; i + m <= len; i++)
+        if (memcmp(hay + i, needle, m) == 0) n++;
+    return n;
+}
+
+static void cloexec(int fd)
+{
+    CHECK(fcntl(fd, F_SETFD, FD_CLOEXEC) == 0);
+}
+
+/* ---- JSON replies ------------------------------------------------------------------ */
+
+typedef struct reply {
+    char *text;
+    al_json_doc_t doc;
+} reply_t;
+
+static reply_t parse_reply(char *text)
+{
+    reply_t r = {.text = text};
+    if (!text) FAIL("no reply (connection closed)");
+    CHECK(!strchr(text, '\n'));
+    al_json_error_t err;
+    if (!al_json_parse(&r.doc, text, strlen(text), &err)) FAIL("invalid JSON reply (%s): %s", err.message, text);
+    return r;
+}
+
+static void drop(reply_t *r)
+{
+    al_json_doc_destroy(&r->doc);
+    free(r->text);
+    r->text = NULL;
+}
+
+/* "a.b[2].c" */
+static const al_json_value_t *jget(const reply_t *r, const char *path)
+{
+    const al_json_value_t *v = al_json_root(&r->doc);
+    const char *p = path;
+    while (v && *p) {
+        size_t n = strcspn(p, ".[");
+        if (n) v = al_json_kind(v) == AL_JSON_OBJECT ? al_json_get_n(&r->doc, v, p, n) : NULL;
+        p += n;
+        while (v && *p == '[') {
+            char *end;
+            unsigned long idx = strtoul(p + 1, &end, 10);
+            CHECK(*end == ']');
+            p = end + 1;
+            const al_json_value_t *c = al_json_kind(v) == AL_JSON_ARRAY ? al_json_first(v) : NULL;
+            for (unsigned long i = 0; c && i < idx; i++) c = al_json_next(v, c);
+            v = c;
+        }
+        if (*p == '.') p++;
+    }
+    return v;
+}
+
+static bool is_str(const reply_t *r, const char *path, const char *want)
+{
+    const char *s = al_json_get_string(&r->doc, jget(r, path), NULL);
+    return s && strcmp(s, want) == 0;
+}
+
+static bool has_str(const reply_t *r, const char *path, const char *part)
+{
+    const char *s = al_json_get_string(&r->doc, jget(r, path), NULL);
+    return s && strstr(s, part);
+}
+
+static bool is_u64(const reply_t *r, const char *path, uint64_t want)
+{
+    uint64_t v;
+    return al_json_get_u64(jget(r, path), &v) && v == want;
+}
+
+static uint64_t u64_of(const reply_t *r, const char *path)
+{
+    uint64_t v;
+    if (!al_json_get_u64(jget(r, path), &v)) FAIL("%s is not an unsigned integer: %s", path, r->text);
+    return v;
+}
+
+static bool is_bool(const reply_t *r, const char *path, bool want)
+{
+    bool v;
+    return al_json_get_bool(jget(r, path), &v) && v == want;
+}
+
+static bool is_null(const reply_t *r, const char *path)
+{
+    return al_json_kind(jget(r, path)) == AL_JSON_NULL;
+}
+
+static bool ok_reply(const reply_t *r)
+{
+    return is_u64(r, "v", 1) && is_bool(r, "ok", true) && jget(r, "result");
+}
+
+static bool err_is(const reply_t *r, const char *code)
+{
+    return is_u64(r, "v", 1) && is_bool(r, "ok", false) && is_str(r, "error.code", code) &&
+           jget(r, "error.message") && jget(r, "error.details");
+}
+
+static size_t array_len(const reply_t *r, const char *path)
+{
+    const al_json_value_t *a = jget(r, path);
+    if (al_json_kind(a) != AL_JSON_ARRAY) FAIL("%s is not an array: %s", path, r->text);
+    size_t n = 0;
+    for (const al_json_value_t *c = al_json_first(a); c; c = al_json_next(a, c)) n++;
+    return n;
+}
+
+/* ---- Host processes ------------------------------------------------------------------ */
+
+static void track(host_t *h, bool add)
+{
+    for (size_t i = 0; i < sizeof(live_hosts) / sizeof(live_hosts[0]); i++) {
+        if (add && !live_hosts[i]) {
+            live_hosts[i] = h;
+            return;
+        }
+        if (!add && live_hosts[i] == h) live_hosts[i] = NULL;
+    }
+}
+
+typedef struct spawn_opts {
+    const char *cell;        /* fixture name, or a path when it contains '/' */
+    const char *dir;         /* --socket-dir, or NULL */
+    size_t sock_len;         /* > 0: a fresh directory making the socket path this long */
+    const char *runtime_env; /* AGENTLANG_RUNTIME_DIR, or NULL to unset it */
+    const char *args[24];
+} spawn_opts_t;
+
+/* <tmp_root>/L<x...>: the socket path <dir>/counter-<pid>.sock gets exactly len bytes. */
+static bool long_dir(char *out, size_t cap, pid_t pid, size_t len)
+{
+    int digits = snprintf(NULL, 0, "%ld", (long)pid);
+    size_t fixed = strlen(tmp_root) + strlen("/L") + strlen("/counter-") + (size_t)digits + strlen(".sock");
+    if (len < fixed || len - fixed >= cap - strlen(tmp_root) - 3 || len - fixed > 200) return false;
+    int n = snprintf(out, cap, "%s/L", tmp_root);
+    for (size_t i = 0; i < len - fixed; i++) out[n + (int)i] = 'x';
+    out[n + (int)(len - fixed)] = '\0';
+    return true;
+}
+
+static void spawn(host_t *h, const spawn_opts_t *o)
+{
+    memset(h, 0, sizeof(*h));
+    int out[2], err[2];
+    CHECK(pipe(out) == 0 && pipe(err) == 0);
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        dup2(out[1], 1);
+        dup2(err[1], 2);
+        close(out[0]);
+        close(out[1]);
+        close(err[0]);
+        close(err[1]);
+        if (o->runtime_env) setenv("AGENTLANG_RUNTIME_DIR", o->runtime_env, 1);
+        else unsetenv("AGENTLANG_RUNTIME_DIR");
+        const char *argv[32];
+        int n = 0;
+        char dir[512];
+        argv[n++] = host_bin;
+        argv[n++] = strchr(o->cell, '/') ? o->cell : fx(o->cell);
+        if (o->sock_len) {
+            if (!long_dir(dir, sizeof(dir), getpid(), o->sock_len) || mkdir(dir, 0700) != 0) _exit(99);
+            argv[n++] = "--socket-dir";
+            argv[n++] = dir;
+        } else if (o->dir) {
+            argv[n++] = "--socket-dir";
+            argv[n++] = o->dir;
+        }
+        for (int i = 0; o->args[i]; i++) argv[n++] = o->args[i];
+        argv[n] = NULL;
+        execv(host_bin, (char *const *)argv);
+        _exit(98);
+    }
+    close(out[1]);
+    close(err[1]);
+    cloexec(out[0]);
+    cloexec(err[0]);
+    h->pid = pid;
+    h->out_fd = out[0];
+    h->err_fd = err[0];
+    CHECK(nchildren < sizeof(children) / sizeof(children[0]));
+    children[nchildren++] = pid;
+    if (o->sock_len) CHECK(long_dir(h->dir, sizeof(h->dir), pid, o->sock_len));
+    else if (o->dir) snprintf(h->dir, sizeof(h->dir), "%s", o->dir);
+    track(h, true);
+}
+
+/* Reads available output; returns false once both pipes are closed. */
+static bool drain(host_t *h, int timeout_ms)
+{
+    struct pollfd p[2] = {{.fd = h->out_fd, .events = POLLIN}, {.fd = h->err_fd, .events = POLLIN}};
+    if (h->out_fd < 0 && h->err_fd < 0) return false;
+    int n = poll(p, 2, timeout_ms);
+    if (n <= 0) return true;
+    for (int i = 0; i < 2; i++) {
+        if (p[i].fd < 0 || !(p[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+        char buf[8192];
+        ssize_t r = read(p[i].fd, buf, sizeof(buf));
+        if (r <= 0) {
+            close(p[i].fd);
+            if (i == 0) h->out_fd = -1;
+            else h->err_fd = -1;
+            continue;
+        }
+        if (i == 0) {
+            size_t room = sizeof(h->out) - 1 - h->out_len;
+            size_t take = (size_t)r < room ? (size_t)r : room;
+            memcpy(h->out + h->out_len, buf, take);
+            h->out_len += take;
+            h->out[h->out_len] = '\0';
+        } else {
+            if (h->err_len + (size_t)r + 1 > h->err_cap) {
+                size_t cap = h->err_cap ? h->err_cap : 8192;
+                while (cap < h->err_len + (size_t)r + 1) cap *= 2;
+                CHECK((h->err = realloc(h->err, cap)));
+                h->err_cap = cap;
+            }
+            memcpy(h->err + h->err_len, buf, (size_t)r);
+            h->err_len += (size_t)r;
+            h->err[h->err_len] = '\0';
+        }
+    }
+    return true;
+}
+
+/* Waits for the ready line; false when the host exits without one. */
+static bool wait_ready(host_t *h)
+{
+    uint64_t deadline = now_ms() + WAIT_MS;
+    while (!memchr(h->out, '\n', h->out_len)) {
+        if (h->out_fd < 0) return false;
+        if (now_ms() > deadline) FAIL("no ready line from host %ld", (long)h->pid);
+        drain(h, 100);
+    }
+    char *line = strndup(h->out, (size_t)((char *)memchr(h->out, '\n', h->out_len) - h->out));
+    reply_t r = parse_reply(line);
+    EXPECT(r, is_bool(&r, "ready", true) && is_u64(&r, "pid", (uint64_t)h->pid));
+    EXPECT(r, is_str(&r, "cell_name", "counter") || is_str(&r, "cell_name", "flock"));
+    const char *sock = al_json_get_string(&r.doc, jget(&r, "socket"), NULL);
+    EXPECT(r, sock && strlen(sock) < sizeof(h->socket));
+    snprintf(h->socket, sizeof(h->socket), "%s", sock);
+    /* Exactly four members, one line. */
+    size_t members = 0;
+    for (const al_json_value_t *c = al_json_first(al_json_root(&r.doc)); c; c = al_json_next(al_json_root(&r.doc), c))
+        members++;
+    EXPECT(r, members == 4);
+    drop(&r);
+    char base[256];
+    snprintf(base, sizeof(base), "%s", h->socket);
+    char *slash = strrchr(base, '/');
+    CHECK(slash);
+    *slash = '\0';
+    if (!h->dir[0]) snprintf(h->dir, sizeof(h->dir), "%s", base);
+    CHECK(strcmp(h->dir, base) == 0);
+    snprintf(h->gen_dir, sizeof(h->gen_dir), "%s/host-%ld.d", base, (long)h->pid);
+    snprintf(h->sidecar, sizeof(h->sidecar), "%.*s.json", (int)(strlen(h->socket) - 5), h->socket);
+    return true;
+}
+
+static void start(host_t *h, const spawn_opts_t *o)
+{
+    spawn(h, o);
+    if (!wait_ready(h)) FAIL("host did not start");
+}
+
+static int wait_exit(host_t *h)
+{
+    uint64_t deadline = now_ms() + WAIT_MS;
+    while (!h->reaped) {
+        int st;
+        pid_t r = waitpid(h->pid, &st, WNOHANG);
+        if (r == h->pid) {
+            h->reaped = true;
+            h->status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+            break;
+        }
+        CHECK(r == 0);
+        if (now_ms() > deadline) FAIL("host %ld did not exit", (long)h->pid);
+        drain(h, 20);
+    }
+    while (drain(h, 1000)) {} /* until both pipes close */
+    for (size_t i = 0; i < nchildren; i++)
+        if (children[i] == h->pid) children[i] = 0;
+    if (h->err_len && (strstr(h->err, "Sanitizer") || strstr(h->err, "runtime error:")))
+        FAIL("sanitizer report from host %ld", (long)h->pid);
+    track(h, false);
+    return h->status;
+}
+
+static void host_free(host_t *h)
+{
+    if (h->out_fd >= 0) close(h->out_fd);
+    if (h->err_fd >= 0) close(h->err_fd);
+    free(h->err);
+    h->err = NULL;
+    h->out_fd = h->err_fd = -1;
+}
+
+static bool exists(const char *path)
+{
+    struct stat st;
+    return lstat(path, &st) == 0;
+}
+
+/* Socket, sidecar and generation directory are gone. */
+static void check_clean(const host_t *h)
+{
+    CHECK(!exists(h->socket));
+    CHECK(!exists(h->sidecar));
+    CHECK(!exists(h->gen_dir));
+}
+
+/* The last line of stderr is the start-up error object. */
+static reply_t startup_error(host_t *h)
+{
+    CHECK(h->err_len);
+    char *end = h->err + h->err_len;
+    while (end > h->err && end[-1] == '\n') end--;
+    char *begin = end;
+    while (begin > h->err && begin[-1] != '\n') begin--;
+    reply_t r = parse_reply(strndup(begin, (size_t)(end - begin)));
+    EXPECT(r, is_bool(&r, "ok", false) && jget(&r, "error.code") && jget(&r, "error.message"));
+    return r;
+}
+
+static bool wait_marker(host_t *h, const char *marker, size_t count)
+{
+    uint64_t deadline = now_ms() + WAIT_MS;
+    char line[64];
+    snprintf(line, sizeof(line), "%s\n", marker);
+    while (count_of(h->err ? h->err : "", h->err_len, line) < count) {
+        if (now_ms() > deadline) FAIL("marker %s not seen", marker);
+        if (!drain(h, 50)) return false;
+    }
+    return true;
+}
+
+static size_t markers(host_t *h, const char *marker)
+{
+    drain(h, 0);
+    char line[64];
+    snprintf(line, sizeof(line), "%s\n", marker);
+    return count_of(h->err ? h->err : "", h->err_len, line);
+}
+
+/* ---- Clients ------------------------------------------------------------------------------ */
+
+typedef struct client {
+    int fd;
+    char *buf;
+    size_t len, cap;
+} client_t;
+
+static client_t cl_open(const char *path)
+{
+    client_t c = {.fd = socket(AF_UNIX, SOCK_STREAM, 0)};
+    CHECK(c.fd >= 0);
+    cloexec(c.fd);
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    CHECK(strlen(path) < sizeof(addr.sun_path));
+    memcpy(addr.sun_path, path, strlen(path) + 1);
+    if (connect(c.fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) FAIL("connect %s: %s", path, strerror(errno));
+    CHECK(fcntl(c.fd, F_SETFL, fcntl(c.fd, F_GETFL) | O_NONBLOCK) == 0);
+    return c;
+}
+
+static void cl_close(client_t *c)
+{
+    if (c->fd >= 0) close(c->fd);
+    free(c->buf);
+    c->fd = -1;
+    c->buf = NULL;
+}
+
+/* False when the server closed the connection before everything was written. */
+static bool cl_send(client_t *c, const char *data, size_t len)
+{
+    uint64_t deadline = now_ms() + WAIT_MS;
+    while (len) {
+        ssize_t n = send(c->fd, data, len, MSG_NOSIGNAL);
+        if (n > 0) {
+            data += n;
+            len -= (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (now_ms() > deadline) FAIL("send timed out");
+            struct pollfd p = {.fd = c->fd, .events = POLLOUT};
+            poll(&p, 1, 100);
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+static void cl_sends(client_t *c, const char *text)
+{
+    CHECK(cl_send(c, text, strlen(text)));
+}
+
+/* Next line (malloc'ed, without newline), or NULL at end of stream. */
+static char *cl_line(client_t *c)
+{
+    uint64_t deadline = now_ms() + WAIT_MS;
+    for (;;) {
+        char *nl = c->len ? memchr(c->buf, '\n', c->len) : NULL;
+        if (nl) {
+            size_t n = (size_t)(nl - c->buf);
+            char *line = strndup(c->buf, n);
+            CHECK(line);
+            memmove(c->buf, nl + 1, c->len - n - 1);
+            c->len -= n + 1;
+            return line;
+        }
+        if (c->len == c->cap) {
+            c->cap = c->cap ? 2 * c->cap : 4096;
+            CHECK((c->buf = realloc(c->buf, c->cap)));
+        }
+        ssize_t r = recv(c->fd, c->buf + c->len, c->cap - c->len, 0);
+        if (r > 0) {
+            c->len += (size_t)r;
+        } else if (r == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+            return NULL;
+        } else {
+            if (now_ms() > deadline) FAIL("no reply within %d ms", WAIT_MS);
+            struct pollfd p = {.fd = c->fd, .events = POLLIN};
+            poll(&p, 1, 100);
+        }
+    }
+}
+
+static reply_t cl_reply(client_t *c)
+{
+    return parse_reply(cl_line(c));
+}
+
+static reply_t cl_call(client_t *c, const char *request)
+{
+    cl_sends(c, request);
+    cl_sends(c, "\n");
+    return cl_reply(c);
+}
+
+static reply_t call(const host_t *h, const char *fmt, ...)
+{
+    char req[4096];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(req, sizeof(req), fmt, ap);
+    va_end(ap);
+    client_t c = cl_open(h->socket);
+    reply_t r = cl_call(&c, req);
+    cl_close(&c);
+    return r;
+}
+
+static void call_ok(const host_t *h, const char *method)
+{
+    reply_t r = call(h, "{\"v\":1,\"id\":\"x\",\"method\":\"%s\"}", method);
+    EXPECT(r, ok_reply(&r));
+    drop(&r);
+}
+
+static void patch_req(char *buf, size_t cap, const char *id, const char *fixture, const char *ir,
+                      const char *base, unsigned probation, unsigned deadline, const char *top)
+{
+    snprintf(buf, cap,
+             "{\"v\":1,\"id\":\"%s\",\"method\":\"patch\"%s,\"params\":{\"so_path\":\"%s\",\"ir_hash\":\"%s\","
+             "\"base_ir_hash\":\"%s\",\"probation_ticks\":%u,\"deadline_ms\":%u}}\n",
+             id, top ? top : "", fx(fixture), ir, base, probation, deadline);
+}
+
+static void wait_ping(const host_t *h, uint64_t queued, uint64_t min_running_ms)
+{
+    uint64_t deadline = now_ms() + WAIT_MS;
+    for (;;) {
+        reply_t r = call(h, "{\"v\":1,\"id\":\"w\",\"method\":\"ping\"}");
+        EXPECT(r, ok_reply(&r));
+        bool done = is_u64(&r, "result.queued", queued) && u64_of(&r, "result.step_running_ms") >= min_running_ms;
+        drop(&r);
+        if (done) return;
+        if (now_ms() > deadline) FAIL("ping never reported queued=%llu running>=%llu",
+                                      (unsigned long long)queued, (unsigned long long)min_running_ms);
+        pause_ms(2);
+    }
+}
+
+static void interrupt_hit(const host_t *h)
+{
+    reply_t r = call(h, "{\"v\":1,\"id\":\"int\",\"method\":\"interrupt\"}");
+    EXPECT(r, ok_reply(&r) && is_bool(&r, "result.interrupted", true));
+    drop(&r);
+}
+
+static int64_t state_count(const host_t *h)
+{
+    reply_t r = call(h, "{\"v\":1,\"id\":\"s\",\"method\":\"state\"}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.type", "CounterState") &&
+                  is_str(&r, "result.type_hash", HS_COUNTER));
+    int64_t v;
+    EXPECT(r, al_json_get_i64(jget(&r, "result.value.count"), &v));
+    drop(&r);
+    return v;
+}
+
+static void tick(const host_t *h, unsigned n)
+{
+    reply_t r = call(h, "{\"v\":1,\"id\":\"t\",\"method\":\"tick\",\"params\":{\"count\":%u}}", n);
+    EXPECT(r, ok_reply(&r) && is_u64(&r, "result.ticks_run", n));
+    drop(&r);
+}
+
+static void expect_hash(const host_t *h, const char *ir, uint64_t gen)
+{
+    reply_t r = call(h, "{\"v\":1,\"id\":\"i\",\"method\":\"inspect\",\"params\":{\"brief\":true}}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.ir_hash", ir) && is_u64(&r, "result.generation", gen));
+    drop(&r);
+}
+
+static void shutdown_host(host_t *h)
+{
+    call_ok(h, "shutdown");
+    CHECK(wait_exit(h) == 0);
+    check_clean(h);
+    host_free(h);
+}
+
+/* A paused counter C1 at count 41 in generation 1; log granted for the fixtures. */
+static void paused41(host_t *h, const char *dir)
+{
+    spawn_opts_t o = {.cell = "cell_counter_v1", .dir = dir, .args = {"--paused", "--grant", "log"}};
+    start(h, &o);
+    tick(h, 41);
+    CHECK(state_count(h) == 41);
+    expect_hash(h, IR_C1, 1);
+}
+
+/* One history entry: gen 0 means null. */
+static void check_entry(const reply_t *r, int i, const char *kind, const char *status, uint64_t gen,
+                        const char *ir, const char *error)
+{
+    char p[64];
+    snprintf(p, sizeof(p), "result.entries[%d].kind", i);
+    EXPECT(*r, is_str(r, p, kind));
+    snprintf(p, sizeof(p), "result.entries[%d].status", i);
+    EXPECT(*r, is_str(r, p, status));
+    snprintf(p, sizeof(p), "result.entries[%d].gen", i);
+    EXPECT(*r, gen ? is_u64(r, p, gen) : is_null(r, p));
+    snprintf(p, sizeof(p), "result.entries[%d].ir_hash", i);
+    EXPECT(*r, is_str(r, p, ir));
+    snprintf(p, sizeof(p), "result.entries[%d].error", i);
+    EXPECT(*r, error ? is_str(r, p, error) : jget(r, p) == NULL);
+}
+
+static reply_t history(const host_t *h)
+{
+    reply_t r = call(h, "{\"v\":1,\"id\":\"h\",\"method\":\"history\"}");
+    EXPECT(r, ok_reply(&r));
+    return r;
+}
+
+/* ---- Unit level: paths, permissions, peer credentials ------------------------------------- */
+
+static const char *detail(const al_host_error_t *e, const char *key)
+{
+    for (uint32_t i = 0; i < e->detail_count; i++)
+        if (strcmp(e->details[i].key, key) == 0) return e->details[i].str;
+    return NULL;
+}
+
+static void test_units(void)
+{
+    /* WIRE-1/2: the deny decision from credential inputs, and SO_PEERCRED itself. */
+    CHECK(al_rpc_peer_allowed(1000, 1000));
+    CHECK(!al_rpc_peer_allowed(1001, 1000));
+    CHECK(!al_rpc_peer_allowed(0, 1000));
+    CHECK(!al_rpc_peer_allowed(1000, 0));
+    int sv[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    uid_t uid = (uid_t)-1;
+    CHECK(al_rpc_peer_uid(sv[0], &uid) && uid == geteuid());
+    close(sv[0]);
+    close(sv[1]);
+    int p[2];
+    CHECK(pipe(p) == 0);
+    CHECK(!al_rpc_peer_uid(p[0], &uid));
+    close(p[0]);
+    close(p[1]);
+
+    /* The final socket path at 107 and 108 bytes. */
+    char dir[200], sock[AL_RPC_PATH_MAX];
+    al_host_error_t err;
+    dir[0] = '/';
+    memset(dir + 1, 'd', 87);
+    dir[88] = '\0';
+    al_host_error_init(&err);
+    CHECK(al_rpc_socket_path(dir, "counter", 12345, sock, &err) && strlen(sock) == 107);
+    dir[88] = 'd';
+    dir[89] = '\0';
+    al_host_error_init(&err);
+    CHECK(!al_rpc_socket_path(dir, "counter", 12345, sock, &err));
+    CHECK(strcmp(err.code, "E_INIT_FAILED") == 0 && strcmp(detail(&err, "reason"), "socket_path_too_long") == 0);
+    CHECK(sock[0] == '\0');
+    al_host_error_init(&err);
+    CHECK(!al_rpc_socket_path("/tmp", "../x", 1, sock, &err));
+
+    /* Directory precedence: --socket-dir, AGENTLANG_RUNTIME_DIR, XDG_RUNTIME_DIR, /tmp. */
+    char *saved_rt = getenv("AGENTLANG_RUNTIME_DIR") ? strdup(getenv("AGENTLANG_RUNTIME_DIR")) : NULL;
+    char *saved_xdg = getenv("XDG_RUNTIME_DIR") ? strdup(getenv("XDG_RUNTIME_DIR")) : NULL;
+    char out[512], want[600], cwd[400];
+    setenv("AGENTLANG_RUNTIME_DIR", "/env/rt", 1);
+    setenv("XDG_RUNTIME_DIR", "/run/user/x", 1);
+    CHECK(al_rpc_runtime_dir("/explicit//", out, sizeof(out), &err) && strcmp(out, "/explicit") == 0);
+    CHECK(al_rpc_runtime_dir(NULL, out, sizeof(out), &err) && strcmp(out, "/env/rt") == 0);
+    unsetenv("AGENTLANG_RUNTIME_DIR");
+    CHECK(al_rpc_runtime_dir(NULL, out, sizeof(out), &err) && strcmp(out, "/run/user/x/agentlang") == 0);
+    unsetenv("XDG_RUNTIME_DIR");
+    snprintf(want, sizeof(want), "/tmp/agentlang-%lu", (unsigned long)getuid());
+    CHECK(al_rpc_runtime_dir(NULL, out, sizeof(out), &err) && strcmp(out, want) == 0);
+    CHECK(getcwd(cwd, sizeof(cwd)));
+    snprintf(want, sizeof(want), "%s/rel", cwd);
+    CHECK(al_rpc_runtime_dir("rel", out, sizeof(out), &err) && strcmp(out, want) == 0);
+    if (saved_rt) setenv("AGENTLANG_RUNTIME_DIR", saved_rt, 1);
+    if (saved_xdg) setenv("XDG_RUNTIME_DIR", saved_xdg, 1);
+    free(saved_rt);
+    free(saved_xdg);
+
+    /* Created 0700; a symlink, a group-readable directory or a file is refused. */
+    char path[600], link_path[600];
+    struct stat st;
+    snprintf(path, sizeof(path), "%s/units", tmp_root);
+    al_host_error_init(&err);
+    CHECK(al_rpc_prepare_dir(path, &err));
+    CHECK(lstat(path, &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & 0777) == 0700);
+    CHECK(al_rpc_prepare_dir(path, &err));
+    snprintf(link_path, sizeof(link_path), "%s/units-link", tmp_root);
+    CHECK(symlink(path, link_path) == 0);
+    al_host_error_init(&err);
+    CHECK(!al_rpc_prepare_dir(link_path, &err) && strcmp(detail(&err, "reason"), "symlink") == 0);
+    CHECK(unlink(link_path) == 0);
+    CHECK(chmod(path, 0750) == 0);
+    al_host_error_init(&err);
+    CHECK(!al_rpc_prepare_dir(path, &err) && strcmp(detail(&err, "reason"), "permissions") == 0);
+    CHECK(chmod(path, 0700) == 0);
+
+    /* Generation directory: created 0700, a stale one is emptied, removal is complete. */
+    char gen[700], file[800];
+    al_host_error_init(&err);
+    CHECK(al_rpc_make_gen_dir(path, 4242, gen, sizeof(gen), &err));
+    CHECK(lstat(gen, &st) == 0 && (st.st_mode & 0777) == 0700);
+    snprintf(file, sizeof(file), "%s/stale.so", gen);
+    FILE *f = fopen(file, "w");
+    CHECK(f && fclose(f) == 0);
+    CHECK(al_rpc_make_gen_dir(path, 4242, gen, sizeof(gen), &err) && dir_entries(gen) == 0);
+    f = fopen(file, "w");
+    CHECK(f && fclose(f) == 0);
+    al_rpc_remove_gen_dir(gen);
+    CHECK(!exists(gen));
+    snprintf(file, sizeof(file), "%s/plain", path);
+    f = fopen(file, "w");
+    CHECK(f && fclose(f) == 0);
+    al_host_error_init(&err);
+    CHECK(!al_rpc_prepare_dir(file, &err) && strcmp(detail(&err, "reason"), "not_directory") == 0);
+    rm_tree(path);
+
+    if (geteuid() != 0)
+        fprintf(stderr, "  rpc: SKIP foreign-uid connection test: switching to a second uid needs root\n");
+    else
+        fprintf(stderr, "  rpc: SKIP foreign-uid connection test: not implemented for root runners\n");
+}
+
+/* ---- AC1/AC2: methods end to end, files and modes ----------------------------------------- */
+
+static void test_end_to_end(void)
+{
+    char *dir = new_dir("e2e");
+    host_t h;
+    spawn_opts_t o = {.cell = "cell_counter_v1", .dir = dir, .args = {"--paused"}};
+    start(&h, &o);
+    struct stat st;
+    CHECK(lstat(dir, &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & 0777) == 0700);
+    CHECK(lstat(h.socket, &st) == 0 && S_ISSOCK(st.st_mode) && (st.st_mode & 0777) == 0600);
+    CHECK(lstat(h.gen_dir, &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & 0777) == 0700);
+    CHECK(lstat(h.sidecar, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 0777) == 0600);
+    CHECK(dir_entries(dir) == 3); /* socket, sidecar, generation directory: no temporary file */
+
+    /* Sidecar: static facts only. */
+    FILE *f = fopen(h.sidecar, "r");
+    CHECK(f);
+    char buf[2048];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    CHECK(n > 0 && buf[n - 1] == '\n');
+    buf[n - 1] = '\0';
+    reply_t s = parse_reply(strdup(buf));
+    char cwd[512];
+    CHECK(getcwd(cwd, sizeof(cwd)));
+    EXPECT(s, is_u64(&s, "pid", (uint64_t)h.pid) && is_str(&s, "cell_name", "counter") &&
+                  is_str(&s, "socket", h.socket) && u64_of(&s, "started_at") > 0 &&
+                  is_str(&s, "project_dir", cwd) && is_null(&s, "store_dir"));
+    size_t members = 0;
+    for (const al_json_value_t *c = al_json_first(al_json_root(&s.doc)); c; c = al_json_next(al_json_root(&s.doc), c))
+        members++;
+    EXPECT(s, members == 6);
+    drop(&s);
+
+    reply_t r = call(&h, "{\"v\":1,\"id\":\"p1\",\"method\":\"ping\"}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "p1") && is_u64(&r, "result.pid", (uint64_t)h.pid) &&
+                  is_str(&r, "result.cell_name", "counter") && is_str(&r, "result.status", "paused") &&
+                  is_u64(&r, "result.step_running_ms", 0) && is_u64(&r, "result.queued", 0));
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"id\":7,\"method\":\"inspect\"}");
+    EXPECT(r, ok_reply(&r) && is_u64(&r, "id", 7) && is_str(&r, "result.status", "paused") &&
+                  is_u64(&r, "result.generation", 1) && is_str(&r, "result.ir_hash", IR_C1) &&
+                  is_u64(&r, "result.tick", 0) && jget(&r, "result.manifest"));
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"method\":\"source\"}");
+    EXPECT(r, ok_reply(&r) && is_null(&r, "id") && is_str(&r, "result.format", "al") &&
+                  has_str(&r, "result.text", "cell counter") && is_str(&r, "result.ir_hash", IR_C1));
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"id\":\"src\",\"method\":\"source\",\"params\":{\"format\":\"ir\"}}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.format", "ir") && has_str(&r, "result.text", "ir_hash"));
+    drop(&r);
+    tick(&h, 41);
+    r = call(&h, "{\"v\":1,\"id\":\"st\",\"method\":\"state\",\"params\":{\"path\":\"count\"}}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.type", "i64") && is_u64(&r, "result.value", 41));
+    drop(&r);
+    CHECK(state_count(&h) == 41);
+
+    char req[2048];
+    patch_req(req, sizeof(req), "pv2", "cell_counter_v2", IR_C2, IR_C1, 1, 200, NULL);
+    req[strlen(req) - 1] = '\0';
+    r = call(&h, "%s", req);
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "pv2") && is_u64(&r, "result.old_gen", 1) &&
+                  is_u64(&r, "result.new_gen", 2) && is_u64(&r, "result.probation_ticks", 1) &&
+                  is_bool(&r, "result.migrated", false));
+    drop(&r);
+    CHECK(state_count(&h) == 43);
+    r = call(&h, "{\"v\":1,\"id\":\"rb\",\"method\":\"rollback\"}");
+    EXPECT(r, ok_reply(&r) && is_u64(&r, "result.old_gen", 2) && is_u64(&r, "result.new_gen", 3) &&
+                  is_str(&r, "result.mode", "code"));
+    drop(&r);
+    expect_hash(&h, IR_C1, 3);
+    CHECK(state_count(&h) == 44);
+    r = history(&h);
+    CHECK(array_len(&r, "result.entries") == 3);
+    check_entry(&r, 0, "start", "superseded", 1, IR_C1, NULL);
+    check_entry(&r, 1, "patch", "superseded", 2, IR_C2, NULL);
+    check_entry(&r, 2, "rollback", "active", 3, IR_C1, NULL);
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"id\":\"res\",\"method\":\"resume\"}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.status", "running"));
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"id\":\"res2\",\"method\":\"resume\"}");
+    EXPECT(r, err_is(&r, "E_NOT_PARKED") && is_str(&r, "id", "res2"));
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"id\":\"pa\",\"method\":\"pause\"}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.status", "paused"));
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"id\":\"bye\",\"method\":\"shutdown\"}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "bye"));
+    drop(&r);
+    CHECK(wait_exit(&h) == 0);
+    check_clean(&h);
+    CHECK(dir_entries(dir) == 0);
+    host_free(&h);
+    rmdir(dir);
+    free(dir);
+}
+
+/* ---- AC3: malformed, oversized, unknown; framing ------------------------------------------- */
+
+static char *padded(const char *head, const char *tail, size_t total)
+{
+    size_t hl = strlen(head), tl = strlen(tail);
+    CHECK(total >= hl + tl);
+    char *s = malloc(total + 2);
+    CHECK(s);
+    memcpy(s, head, hl);
+    memset(s + hl, ' ', total - hl - tl);
+    memcpy(s + total - tl, tail, tl);
+    s[total] = '\n';
+    s[total + 1] = '\0';
+    return s;
+}
+
+static void test_wire(void)
+{
+    char *dir = new_dir("wire");
+    host_t h;
+    spawn_opts_t o = {.cell = "cell_counter_v1", .dir = dir, .args = {"--paused"}};
+    start(&h, &o);
+    client_t c = cl_open(h.socket);
+    static const struct { const char *req, *code, *id; } bad[] = {
+        {"{not json", "E_BAD_REQUEST", NULL},
+        {"[1,2]", "E_BAD_REQUEST", NULL},
+        {"{\"v\":1,\"id\":\"m\",\"params\":{}}", "E_BAD_REQUEST", "m"},
+        {"{\"v\":1,\"id\":\"mn\",\"method\":7}", "E_BAD_REQUEST", "mn"},
+        {"{\"v\":2,\"id\":\"v\",\"method\":\"ping\"}", "E_BAD_REQUEST", "v"},
+        {"{\"v\":1,\"id\":\"pp\",\"method\":\"inspect\",\"params\":[1]}", "E_BAD_REQUEST", "pp"},
+        {"{\"v\":1,\"id\":\"t\",\"method\":\"inspect\",\"timeout_ms\":-5}", "E_BAD_REQUEST", "t"},
+        {"{\"v\":1,\"id\":\"u\",\"method\":\"frobnicate\"}", "E_UNKNOWN_METHOD", "u"},
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        reply_t r = cl_call(&c, bad[i].req);
+        EXPECT(r, err_is(&r, bad[i].code) && (bad[i].id ? is_str(&r, "id", bad[i].id) : is_null(&r, "id")));
+        if (i == 0) EXPECT(r, is_u64(&r, "error.details.offset", 1) && jget(&r, "error.details.reason"));
+        if (i == 7) EXPECT(r, is_str(&r, "error.details.method", "frobnicate"));
+        drop(&r);
+        /* The connection stays usable. */
+        r = cl_call(&c, "{\"v\":1,\"id\":\"after\",\"method\":\"ping\"}");
+        EXPECT(r, ok_reply(&r) && is_str(&r, "id", "after"));
+        drop(&r);
+    }
+
+    /* Blank lines are ignored; several requests in one write are answered in order. */
+    cl_sends(&c, "\n  \r\n{\"v\":1,\"id\":\"b1\",\"method\":\"ping\"}\n"
+                 "{\"v\":1,\"id\":\"b2\",\"method\":\"inspect\",\"params\":{\"brief\":true}}\n"
+                 "{\"v\":1,\"id\":\"b3\",\"method\":\"history\"}\n");
+    static const char *const ids[] = {"b1", "b2", "b3"};
+    for (int i = 0; i < 3; i++) {
+        reply_t r = cl_reply(&c);
+        EXPECT(r, ok_reply(&r) && is_str(&r, "id", ids[i]));
+        drop(&r);
+    }
+
+    /* Fragmented requests: a round trip on another client separates the fragments. */
+    client_t frag = cl_open(h.socket);
+    const char *parts[] = {"{\"v\":1,\"id\":\"fr", "ag\",\"method\":\"insp", "ect\",\"params\":{\"brief\":true}}\n"};
+    for (int i = 0; i < 3; i++) {
+        cl_sends(&frag, parts[i]);
+        if (i < 2) call_ok(&h, "ping");
+    }
+    reply_t r = cl_reply(&frag);
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "frag") && is_str(&r, "result.ir_hash", IR_C1));
+    drop(&r);
+    const char *bytewise = "{\"v\":1,\"id\":\"bytes\",\"method\":\"ping\"}\n";
+    for (const char *p = bytewise; *p; p++) CHECK(cl_send(&frag, p, 1));
+    r = cl_reply(&frag);
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "bytes"));
+    drop(&r);
+    cl_close(&frag);
+
+    /* The limit is 1 MiB without the newline: exactly 1 MiB is served, padded or compact. */
+    char *line = padded("{\"v\":1,\"id\":\"pad\",\"method\":\"ping\"", "}", MIB);
+    CHECK(strlen(line) == MIB + 1);
+    CHECK(cl_send(&c, line, MIB + 1));
+    r = cl_reply(&c);
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "pad"));
+    drop(&r);
+    free(line);
+    line = padded("{\"v\":1,\"id\":\"cmp\",\"method\":\"inspect\",\"params\":{\"brief\":true,\"pad\":\"", "\"}}", MIB);
+    for (char *p = strchr(line, ' '); p && *p == ' '; p++) *p = 'x';
+    CHECK(cl_send(&c, line, MIB + 1));
+    r = cl_reply(&c);
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "cmp"));
+    drop(&r);
+    free(line);
+    r = cl_call(&c, "{\"v\":1,\"id\":\"still\",\"method\":\"ping\"}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "still"));
+    drop(&r);
+
+    /* One byte more: E_BAD_REQUEST and the connection is closed. */
+    line = padded("{\"v\":1,\"id\":\"big\",\"method\":\"ping\"", "}", MIB + 1);
+    (void)cl_send(&c, line, MIB + 2); /* the server may close before reading everything */
+    r = cl_reply(&c);
+    EXPECT(r, err_is(&r, "E_BAD_REQUEST") && is_null(&r, "id") &&
+                  is_u64(&r, "error.details.limit_bytes", MIB));
+    drop(&r);
+    CHECK(cl_line(&c) == NULL);
+    cl_close(&c);
+    /* Without any newline at all. */
+    c = cl_open(h.socket);
+    line[MIB + 1] = ' ';
+    (void)cl_send(&c, line, MIB + 2);
+    r = cl_reply(&c);
+    EXPECT(r, err_is(&r, "E_BAD_REQUEST") && is_u64(&r, "error.details.limit_bytes", MIB));
+    drop(&r);
+    CHECK(cl_line(&c) == NULL);
+    cl_close(&c);
+    free(line);
+
+    /* A fresh client still works; an unterminated last line before EOF is a request. */
+    c = cl_open(h.socket);
+    cl_sends(&c, "{\"v\":1,\"id\":\"eof\",\"method\":\"ping\"}");
+    CHECK(shutdown(c.fd, SHUT_WR) == 0);
+    r = cl_reply(&c);
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "eof"));
+    drop(&r);
+    CHECK(cl_line(&c) == NULL);
+    cl_close(&c);
+    shutdown_host(&h);
+    rmdir(dir);
+    free(dir);
+}
+
+/* ---- AC4: concurrent patches (replays of the tk-61831f model schedules) ------------------- */
+
+static int64_t winner_mult(const char *ir)
+{
+    return strcmp(ir, IR_A3) == 0 ? 3 : 2;
+}
+
+/* Two valid program-changing patches against the same base race; either may win. */
+static void schedule_race(const char *dir, bool b_first)
+{
+    host_t h;
+    paused41(&h, dir);
+    char a[2048], b[2048];
+    patch_req(a, sizeof(a), "A", "rpc_counter_a3", IR_A3, IR_C1, 0, 200, NULL);
+    patch_req(b, sizeof(b), "B", "cell_counter_v2", IR_C2, IR_C1, 0, 200, NULL);
+    client_t ca = cl_open(h.socket), cb = cl_open(h.socket);
+    cl_sends(b_first ? &cb : &ca, b_first ? b : a);
+    cl_sends(b_first ? &ca : &cb, b_first ? a : b);
+    reply_t ra = cl_reply(&ca), rb = cl_reply(&cb);
+    EXPECT(ra, is_str(&ra, "id", "A"));
+    EXPECT(rb, is_str(&rb, "id", "B"));
+    bool a_won = ok_reply(&ra);
+    reply_t *win = a_won ? &ra : &rb, *lose = a_won ? &rb : &ra;
+    EXPECT(*win, ok_reply(win) && is_u64(win, "result.old_gen", 1) && is_u64(win, "result.new_gen", 2));
+    EXPECT(*lose, err_is(lose, "E_PATCH_STALE_BASE") && is_bool(lose, "error.details.rolled_back", false));
+    const char *ir = a_won ? IR_A3 : IR_C2, *lost_ir = a_won ? IR_C2 : IR_A3;
+    expect_hash(&h, ir, 2);
+    tick(&h, 1);
+    CHECK(state_count(&h) == 41 + winner_mult(ir));
+    reply_t hr = history(&h);
+    CHECK(array_len(&hr, "result.entries") == 3);
+    check_entry(&hr, 0, "start", "superseded", 1, IR_C1, NULL);
+    check_entry(&hr, 1, "patch", "active", 2, ir, NULL);
+    check_entry(&hr, 2, "patch", "rejected", 0, lost_ir, "E_PATCH_STALE_BASE");
+    drop(&hr);
+    fprintf(stderr, "  rpc: race won by %s\n", a_won ? "A" : "B");
+    drop(&ra);
+    drop(&rb);
+    cl_close(&ca);
+    cl_close(&cb);
+    shutdown_host(&h);
+}
+
+/* A is in flight (its fixture logged its marker and spins); R and B queue behind it
+ * in that order, confirmed by ping; then A is interrupted. */
+static void schedule_failure(const char *dir, bool migration)
+{
+    host_t h;
+    paused41(&h, dir);
+    const char *fixture = migration ? "rpc_counter_migspin" : "rpc_counter_p999";
+    const char *a_ir = migration ? IR_MIGSPIN : IR_P999, *marker = migration ? "rpc-migspin" : "rpc-p999";
+    char a[2048], b[2048];
+    patch_req(a, sizeof(a), "A", fixture, a_ir, IR_C1, migration ? 0 : 1, 60000, NULL);
+    patch_req(b, sizeof(b), "B", "cell_counter_v2", IR_C2, IR_C1, 0, 200, NULL);
+    client_t ca = cl_open(h.socket), cr = cl_open(h.socket), cb = cl_open(h.socket);
+    cl_sends(&ca, a);
+    CHECK(wait_marker(&h, marker, 1));
+    cl_sends(&cr, "{\"v\":1,\"id\":\"R\",\"method\":\"state\"}\n");
+    wait_ping(&h, 1, 0);
+    cl_sends(&cb, b);
+    wait_ping(&h, 2, 0);
+    interrupt_hit(&h);
+
+    reply_t ra = cl_reply(&ca);
+    EXPECT(ra, is_str(&ra, "id", "A") && jget(&ra, "error.details.fault"));
+    if (migration)
+        EXPECT(ra, err_is(&ra, "E_MIGRATION_TRAP") && is_bool(&ra, "error.details.rolled_back", false) &&
+                       is_str(&ra, "error.details.fault.trap", "TRAP_INTERRUPT") &&
+                       is_str(&ra, "error.details.fault.phase", "migrate"));
+    else
+        EXPECT(ra, err_is(&ra, "E_PROBATION_TRAP") && is_bool(&ra, "error.details.rolled_back", true) &&
+                       is_str(&ra, "error.details.fault.trap", "TRAP_INTERRUPT") &&
+                       is_str(&ra, "error.details.fault.phase", "probation"));
+    reply_t rr = cl_reply(&cr);
+    EXPECT(rr, ok_reply(&rr) && is_str(&rr, "id", "R") && is_u64(&rr, "result.value.count", 41) &&
+                   is_str(&rr, "result.type", "CounterState") && is_str(&rr, "result.type_hash", HS_COUNTER));
+    reply_t rb = cl_reply(&cb);
+    EXPECT(rb, ok_reply(&rb) && is_str(&rb, "id", "B") && is_u64(&rb, "result.old_gen", 1) &&
+                   is_u64(&rb, "result.new_gen", migration ? 2 : 3));
+    drop(&ra);
+    drop(&rr);
+    drop(&rb);
+
+    CHECK(state_count(&h) == 41);
+    expect_hash(&h, IR_C2, migration ? 2 : 3);
+    reply_t hr = history(&h);
+    CHECK(array_len(&hr, "result.entries") == 3);
+    check_entry(&hr, 0, "start", "superseded", 1, IR_C1, NULL);
+    if (migration) {
+        check_entry(&hr, 1, "patch", "rejected", 0, IR_MIGSPIN, "E_MIGRATION_TRAP");
+        check_entry(&hr, 2, "patch", "active", 2, IR_C2, NULL);
+    } else {
+        check_entry(&hr, 1, "patch", "rolled_back", 2, IR_P999, "E_PROBATION_TRAP");
+        check_entry(&hr, 2, "patch", "active", 3, IR_C2, NULL);
+    }
+    EXPECT(hr, is_u64(&hr, "result.entries[2].parent_gen", 1));
+    drop(&hr);
+    tick(&h, 1);
+    CHECK(state_count(&h) == 43);
+    cl_close(&ca);
+    cl_close(&cr);
+    cl_close(&cb);
+    shutdown_host(&h);
+}
+
+/* B commits first; A then fails its base gate before its migration or probation runs. */
+static void schedule_reversed(const char *dir, bool migration)
+{
+    host_t h;
+    paused41(&h, dir);
+    const char *fixture = migration ? "rpc_counter_migspin" : "rpc_counter_p999";
+    const char *a_ir = migration ? IR_MIGSPIN : IR_P999, *marker = migration ? "rpc-migspin" : "rpc-p999";
+    char a[2048], b[2048];
+    patch_req(a, sizeof(a), "A", fixture, a_ir, IR_C1, migration ? 0 : 1, 60000, NULL);
+    patch_req(b, sizeof(b), "B", "cell_counter_v2", IR_C2, IR_C1, 0, 200, NULL);
+    client_t cb = cl_open(h.socket), ca = cl_open(h.socket), cr = cl_open(h.socket);
+    reply_t rb = cl_call(&cb, b);
+    EXPECT(rb, ok_reply(&rb) && is_str(&rb, "id", "B") && is_u64(&rb, "result.new_gen", 2));
+    cl_sends(&ca, a);
+    cl_sends(&cr, "{\"v\":1,\"id\":\"R\",\"method\":\"state\"}\n");
+    reply_t ra = cl_reply(&ca), rr = cl_reply(&cr);
+    EXPECT(ra, err_is(&ra, "E_PATCH_STALE_BASE") && is_str(&ra, "id", "A") &&
+                   is_bool(&ra, "error.details.rolled_back", false));
+    EXPECT(rr, ok_reply(&rr) && is_str(&rr, "id", "R") && is_u64(&rr, "result.value.count", 41) &&
+                   is_str(&rr, "result.type_hash", HS_COUNTER));
+    CHECK(markers(&h, marker) == 0); /* A's code never ran */
+    drop(&ra);
+    drop(&rr);
+    drop(&rb);
+    expect_hash(&h, IR_C2, 2);
+    reply_t hr = history(&h);
+    CHECK(array_len(&hr, "result.entries") == 3);
+    check_entry(&hr, 0, "start", "superseded", 1, IR_C1, NULL);
+    check_entry(&hr, 1, "patch", "active", 2, IR_C2, NULL);
+    check_entry(&hr, 2, "patch", "rejected", 0, a_ir, "E_PATCH_STALE_BASE");
+    drop(&hr);
+    tick(&h, 1);
+    CHECK(state_count(&h) == 43);
+    cl_close(&ca);
+    cl_close(&cb);
+    cl_close(&cr);
+    shutdown_host(&h);
+}
+
+static void test_schedules(void)
+{
+    char *dir = new_dir("sched");
+    schedule_race(dir, false);
+    schedule_race(dir, true);
+    schedule_failure(dir, true);  /* model: Am! -> B -> R, with R and B queued during A */
+    schedule_failure(dir, false); /* model: [A!, R, B] */
+    schedule_reversed(dir, true);
+    schedule_reversed(dir, false);
+    CHECK(dir_entries(dir) == 0);
+    rmdir(dir);
+    free(dir);
+}
+
+/* ---- AC5: a request wakes a slow-ticking host at once ---------------------------------- */
+
+static void test_wake(void)
+{
+    char *dir = new_dir("wake");
+    host_t h;
+    spawn_opts_t o = {.cell = "cell_counter_v1", .dir = dir, .args = {"--tick-ms", "5000"}};
+    start(&h, &o);
+    call_ok(&h, "ping");
+    char req[2048];
+    patch_req(req, sizeof(req), "w", "cell_counter_v2", IR_C2, IR_C1, 1, 200, NULL);
+    req[strlen(req) - 1] = '\0';
+    uint64_t t0 = now_ms();
+    reply_t r = call(&h, "%s", req);
+    uint64_t elapsed = now_ms() - t0;
+    EXPECT(r, ok_reply(&r) && is_u64(&r, "result.new_gen", 2));
+    drop(&r);
+    fprintf(stderr, "  rpc: patch answered in %llu ms with --tick-ms 5000\n", (unsigned long long)elapsed);
+    CHECK(elapsed < 1000);
+    t0 = now_ms();
+    shutdown_host(&h);
+    CHECK(now_ms() - t0 < 1000 + 1000); /* shutdown wakes the cell too; exit includes teardown */
+    rmdir(dir);
+    free(dir);
+}
+
+/* ---- AC6/AC7, A27: a busy cell, timeouts, interrupt, vanished clients ------------------------- */
+
+static void test_busy(void)
+{
+    char *dir = new_dir("busy");
+    host_t h;
+    spawn_opts_t o = {.cell = "rpc_flock_spin", .dir = dir, .args = {NULL}};
+    start(&h, &o);
+    wait_ping(&h, 0, 1); /* the first step is spinning */
+    reply_t r = call(&h, "{\"v\":1,\"id\":\"p\",\"method\":\"ping\"}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.status", "running") && is_str(&r, "result.cell_name", "flock") &&
+                  u64_of(&r, "result.step_running_ms") >= 1);
+    drop(&r);
+
+    /* A27: a queued mutating request times out and never runs. */
+    char req[2048];
+    patch_req(req, sizeof(req), "fix", "rpc_flock_fix", IR_FIX, IR_SPIN, 0, 200, ",\"timeout_ms\":200");
+    req[strlen(req) - 1] = '\0';
+    r = call(&h, "%s", req);
+    EXPECT(r, err_is(&r, "E_CELL_BUSY") && is_str(&r, "id", "fix") &&
+                  u64_of(&r, "error.details.step_running_ms") >= 200 && is_u64(&r, "error.details.timeout_ms", 200));
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"id\":\"i\",\"method\":\"inspect\",\"timeout_ms\":50}");
+    EXPECT(r, err_is(&r, "E_CELL_BUSY") && is_str(&r, "id", "i"));
+    drop(&r);
+    call_ok(&h, "ping"); /* still answered */
+
+    /* AC7: a client queues a request without a time limit and disconnects. */
+    client_t gone = cl_open(h.socket);
+    cl_sends(&gone, "{\"v\":1,\"id\":\"gone\",\"method\":\"inspect\",\"timeout_ms\":0}\n");
+    wait_ping(&h, 1, 0);
+    cl_close(&gone);
+    /* ... and one disconnects in the middle of a line. */
+    gone = cl_open(h.socket);
+    cl_sends(&gone, "{\"v\":1,\"id\":\"half\",\"meth");
+    cl_close(&gone);
+
+    interrupt_hit(&h);
+    wait_ping(&h, 0, 0);
+    r = call(&h, "{\"v\":1,\"id\":\"i2\",\"method\":\"inspect\",\"params\":{\"brief\":true}}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.status", "parked") && is_str(&r, "result.ir_hash", IR_SPIN) &&
+                  is_u64(&r, "result.generation", 1) && is_str(&r, "result.last_fault.trap", "TRAP_INTERRUPT") &&
+                  is_str(&r, "result.last_fault.phase", "step"));
+    drop(&r);
+    r = history(&h);
+    CHECK(array_len(&r, "result.entries") == 1); /* the timed-out patch left no trace */
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"id\":\"p2\",\"method\":\"ping\"}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.status", "parked") && is_u64(&r, "result.queued", 0));
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"id\":\"nothing\",\"method\":\"interrupt\"}");
+    EXPECT(r, ok_reply(&r) && is_bool(&r, "result.interrupted", false));
+    drop(&r);
+
+    /* The same patch now commits and resumes the parked cell. */
+    r = call(&h, "%s", req);
+    EXPECT(r, ok_reply(&r) && is_u64(&r, "result.old_gen", 1) && is_u64(&r, "result.new_gen", 2));
+    drop(&r);
+    uint64_t deadline = now_ms() + WAIT_MS;
+    for (;;) {
+        r = call(&h, "{\"v\":1,\"id\":\"c\",\"method\":\"state\",\"params\":{\"path\":\"count\"}}");
+        EXPECT(r, ok_reply(&r));
+        bool counting = u64_of(&r, "result.value") >= 20;
+        drop(&r);
+        if (counting) break;
+        CHECK(now_ms() < deadline);
+        pause_ms(5);
+    }
+    shutdown_host(&h);
+
+    /* A27: a request claimed before its timeout reports its outcome, not E_CELL_BUSY. */
+    paused41(&h, dir);
+    patch_req(req, sizeof(req), "claimed", "rpc_counter_p999", IR_P999, IR_C1, 1, 60000, ",\"timeout_ms\":1000");
+    client_t c1 = cl_open(h.socket);
+    cl_sends(&c1, req);
+    CHECK(wait_marker(&h, "rpc-p999", 1));
+    wait_ping(&h, 0, 1100); /* running longer than its timeout */
+    interrupt_hit(&h);
+    r = cl_reply(&c1);
+    EXPECT(r, err_is(&r, "E_PROBATION_TRAP") && is_str(&r, "id", "claimed") &&
+                  is_bool(&r, "error.details.rolled_back", true));
+    drop(&r);
+    cl_close(&c1);
+
+    /* AC7: the client of a running patch disconnects; the orphaned reply is discarded. */
+    patch_req(req, sizeof(req), "orphan", "rpc_counter_p999", IR_P999, IR_C1, 1, 60000, NULL);
+    c1 = cl_open(h.socket);
+    cl_sends(&c1, req);
+    CHECK(wait_marker(&h, "rpc-p999", 2));
+    cl_close(&c1);
+    interrupt_hit(&h);
+    wait_ping(&h, 0, 0);
+    CHECK(state_count(&h) == 41);
+    r = history(&h);
+    CHECK(array_len(&r, "result.entries") == 3);
+    check_entry(&r, 1, "patch", "rolled_back", 2, IR_P999, "E_PROBATION_TRAP");
+    check_entry(&r, 2, "patch", "rolled_back", 3, IR_P999, "E_PROBATION_TRAP");
+    drop(&r);
+    expect_hash(&h, IR_C1, 1);
+    shutdown_host(&h);
+    rmdir(dir);
+    free(dir);
+}
+
+/* ---- AC8: orderly exits leave nothing behind ------------------------------------------------ */
+
+static void test_exits(void)
+{
+    char *dir = new_dir("exit");
+    host_t h;
+    static const int signals[] = {SIGTERM, SIGINT};
+    for (int i = 0; i < 2; i++) {
+        spawn_opts_t o = {.cell = "cell_counter_log", .dir = dir, .args = {NULL}};
+        start(&h, &o);
+        call_ok(&h, "ping");
+        CHECK(kill(h.pid, signals[i]) == 0);
+        CHECK(wait_exit(&h) == 0);
+        check_clean(&h);
+        CHECK(markers(&h, "destroy") == 1); /* the destroy hook ran */
+        host_free(&h);
+    }
+
+    /* --max-ticks: observe exact steps while paused, then the last tick ends the process. */
+    spawn_opts_t o = {.cell = "cell_counter_v1", .dir = dir, .args = {"--paused", "--max-ticks", "3"}};
+    start(&h, &o);
+    tick(&h, 2);
+    CHECK(state_count(&h) == 2);
+    client_t c = cl_open(h.socket);
+    reply_t r = cl_call(&c, "{\"v\":1,\"id\":\"last\",\"method\":\"tick\"}");
+    EXPECT(r, ok_reply(&r) && is_u64(&r, "result.tick", 3));
+    drop(&r);
+    CHECK(cl_line(&c) == NULL);
+    cl_close(&c);
+    CHECK(wait_exit(&h) == 0);
+    check_clean(&h);
+    host_free(&h);
+    spawn_opts_t run = {.cell = "cell_counter_v1", .dir = dir, .args = {"--tick-ms", "1", "--max-ticks", "5"}};
+    start(&h, &run);
+    CHECK(wait_exit(&h) == 0);
+    check_clean(&h);
+    host_free(&h);
+
+    /* --on-fault exit: status 1, still cleaned up. */
+    spawn_opts_t fault = {.cell = "cell_flock_ptrap", .dir = dir, .args = {"--on-fault", "exit"}};
+    start(&h, &fault);
+    CHECK(wait_exit(&h) == 1);
+    check_clean(&h);
+    host_free(&h);
+
+    /* Requests still queued at shutdown get E_SHUTTING_DOWN. */
+    spawn_opts_t spin = {.cell = "rpc_flock_spin", .dir = dir, .args = {NULL}};
+    start(&h, &spin);
+    wait_ping(&h, 0, 1);
+    client_t c1 = cl_open(h.socket), c2 = cl_open(h.socket), c3 = cl_open(h.socket);
+    cl_sends(&c1, "{\"v\":1,\"id\":\"stop\",\"method\":\"shutdown\",\"timeout_ms\":0}\n");
+    wait_ping(&h, 1, 0);
+    cl_sends(&c2, "{\"v\":1,\"id\":\"late\",\"method\":\"inspect\",\"timeout_ms\":0}\n");
+    cl_sends(&c3, "{\"v\":1,\"id\":\"later\",\"method\":\"state\",\"timeout_ms\":0}\n");
+    wait_ping(&h, 3, 0);
+    interrupt_hit(&h);
+    r = cl_reply(&c1);
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "stop"));
+    drop(&r);
+    r = cl_reply(&c2);
+    EXPECT(r, err_is(&r, "E_SHUTTING_DOWN") && is_str(&r, "id", "late"));
+    drop(&r);
+    r = cl_reply(&c3);
+    EXPECT(r, err_is(&r, "E_SHUTTING_DOWN") && is_str(&r, "id", "later"));
+    drop(&r);
+    cl_close(&c1);
+    cl_close(&c2);
+    cl_close(&c3);
+    CHECK(wait_exit(&h) == 0);
+    check_clean(&h);
+    host_free(&h);
+
+    /* A second SIGTERM interrupts a step that never reaches an update point. */
+    start(&h, &spin);
+    wait_ping(&h, 0, 1);
+    CHECK(kill(h.pid, SIGTERM) == 0);
+    call_ok(&h, "ping"); /* the RPC thread still answers while the step spins */
+    CHECK(kill(h.pid, SIGTERM) == 0);
+    CHECK(wait_exit(&h) == 0);
+    check_clean(&h);
+    host_free(&h);
+    CHECK(dir_entries(dir) == 0);
+    rmdir(dir);
+    free(dir);
+}
+
+/* ---- AC2: start-up refusals ------------------------------------------------------------------ */
+
+static void start_fails(const spawn_opts_t *o, int status, const char *code, const char *reason)
+{
+    host_t h;
+    spawn(&h, o);
+    CHECK(!wait_ready(&h));
+    CHECK(wait_exit(&h) == status);
+    reply_t r = startup_error(&h);
+    EXPECT(r, is_str(&r, "error.code", code));
+    if (reason) EXPECT(r, is_str(&r, "error.details.reason", reason));
+    drop(&r);
+    host_free(&h);
+}
+
+static void test_startup(void)
+{
+    char *real = new_dir("real"), link_path[600];
+    snprintf(link_path, sizeof(link_path), "%s/link", tmp_root);
+    CHECK(symlink(real, link_path) == 0);
+    spawn_opts_t o = {.cell = "cell_counter_v1", .dir = link_path, .args = {"--paused"}};
+    start_fails(&o, 1, "E_INIT_FAILED", "symlink");
+    CHECK(dir_entries(real) == 0);
+    CHECK(unlink(link_path) == 0);
+
+    CHECK(chmod(real, 0755) == 0);
+    o.dir = real;
+    start_fails(&o, 1, "E_INIT_FAILED", "permissions");
+    CHECK(chmod(real, 0700) == 0);
+
+    char missing[600];
+    snprintf(missing, sizeof(missing), "%s/no/such", tmp_root);
+    o.dir = missing;
+    start_fails(&o, 1, "E_INIT_FAILED", "mkdir_failed");
+
+    /* The cell's own failures leave nothing behind either. */
+    o.dir = real;
+    o.cell = "cell_counter_inittrap";
+    start_fails(&o, 1, "E_INIT_FAILED", NULL);
+    o.cell = "/nonexistent/cell.so";
+    host_t h;
+    spawn(&h, &o);
+    CHECK(!wait_ready(&h));
+    CHECK(wait_exit(&h) == 1);
+    reply_t r = startup_error(&h);
+    drop(&r);
+    host_free(&h);
+    CHECK(dir_entries(real) == 0);
+
+    /* Socket paths of 108 bytes are refused before bind; 107 bytes work. */
+    spawn_opts_t lo = {.cell = "cell_counter_v1", .sock_len = 108, .args = {"--paused"}};
+    char probe[512];
+    if (!long_dir(probe, sizeof(probe), 9999999, 108)) {
+        fprintf(stderr, "  rpc: SKIP 107/108-byte socket paths: TMPDIR is too long\n");
+    } else {
+        spawn(&h, &lo);
+        CHECK(!wait_ready(&h));
+        CHECK(wait_exit(&h) == 1);
+        r = startup_error(&h);
+        EXPECT(r, is_str(&r, "error.code", "E_INIT_FAILED") &&
+                      is_str(&r, "error.details.reason", "socket_path_too_long") &&
+                      is_u64(&r, "error.details.bytes", 108) && is_u64(&r, "error.details.max_bytes", 107));
+        drop(&r);
+        CHECK(dir_entries(h.dir) == 0); /* the generation directory is gone too */
+        rmdir(h.dir);
+        host_free(&h);
+        lo.sock_len = 107;
+        start(&h, &lo);
+        CHECK(strlen(h.socket) == 107);
+        char dir_copy[512];
+        snprintf(dir_copy, sizeof(dir_copy), "%s", h.dir);
+        shutdown_host(&h);
+        rmdir(dir_copy);
+    }
+
+    /* AGENTLANG_RUNTIME_DIR applies without --socket-dir. */
+    char *envdir = new_dir("env");
+    spawn_opts_t eo = {.cell = "cell_counter_v1", .runtime_env = envdir, .args = {"--paused"}};
+    start(&h, &eo);
+    CHECK(strncmp(h.socket, envdir, strlen(envdir)) == 0);
+    shutdown_host(&h);
+    rmdir(envdir);
+    free(envdir);
+
+    /* Usage errors: exit 2 with E_USAGE. */
+    static const char *const usages[][4] = {
+        {"--bogus", NULL}, {"--tick-ms", "0", NULL}, {"--tick-ms", NULL}, {"--dt", "sometimes", NULL},
+        {"--on-fault", "explode", NULL}, {"--check-invariants", "0", NULL}, {"--socket-dir", "", NULL},
+    };
+    for (size_t i = 0; i < sizeof(usages) / sizeof(usages[0]); i++) {
+        spawn_opts_t uo = {.cell = "cell_counter_v1", .dir = real};
+        for (int j = 0; usages[i][j]; j++) uo.args[j] = usages[i][j];
+        start_fails(&uo, 2, "E_USAGE", NULL);
+    }
+    CHECK(dir_entries(real) == 0);
+    rmdir(real);
+    free(real);
+}
+
+/* Flags reach the host configuration. */
+static void test_flags(void)
+{
+    char *dir = new_dir("flags");
+    host_t h;
+    spawn_opts_t o = {.cell = "cell_counter_v1", .dir = dir,
+                      .args = {"--paused", "--tick-ms", "7", "--dt", "measured", "--step-deadline-ms", "123",
+                               "--on-fault", "restore", "--check-invariants", "5", "--snapshots", "2",
+                               "--mem-limit", "1000000", "--grant", "clock,log", "--request-timeout-ms", "250"}};
+    start(&h, &o);
+    reply_t r = call(&h, "{\"v\":1,\"id\":\"f\",\"method\":\"inspect\",\"params\":{\"brief\":true}}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.status", "paused") && is_u64(&r, "result.timing.tick_ms", 7) &&
+                  is_str(&r, "result.timing.dt", "measured") && is_u64(&r, "result.timing.step_deadline_ms", 123) &&
+                  is_str(&r, "result.on_fault", "restore") && is_u64(&r, "result.check_invariants", 5) &&
+                  is_u64(&r, "result.memory.limit", 1000000) && array_len(&r, "result.caps.granted") == 2 &&
+                  is_str(&r, "result.caps.granted[0]", "clock") && is_str(&r, "result.caps.granted[1]", "log") &&
+                  array_len(&r, "result.caps.declared") == 0);
+    drop(&r);
+    shutdown_host(&h);
+
+    spawn_opts_t t = {.cell = "cell_counter_v1", .dir = dir, .args = {"--check-invariants", "tick", "--grant", ""}};
+    start(&h, &t);
+    r = call(&h, "{\"v\":1,\"id\":\"f\",\"method\":\"inspect\",\"params\":{\"brief\":true}}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.status", "running") && is_u64(&r, "result.check_invariants", 1) &&
+                  array_len(&r, "result.caps.granted") == 0 && is_str(&r, "result.on_fault", "park"));
+    drop(&r);
+    shutdown_host(&h);
+
+    /* Without --grant the declared caps are granted; an unknown cap stops the start. */
+    spawn_opts_t d = {.cell = "cell_counter_log", .dir = dir, .args = {"--paused"}};
+    start(&h, &d);
+    r = call(&h, "{\"v\":1,\"id\":\"f\",\"method\":\"inspect\",\"params\":{\"brief\":true}}");
+    EXPECT(r, ok_reply(&r) && array_len(&r, "result.caps.granted") == 1 && is_str(&r, "result.caps.granted[0]", "log"));
+    drop(&r);
+    shutdown_host(&h);
+    spawn_opts_t bad = {.cell = "cell_counter_v1", .dir = dir, .args = {"--grant", "bogus"}};
+    start_fails(&bad, 1, "E_BAD_REQUEST", NULL);
+    CHECK(dir_entries(dir) == 0);
+    rmdir(dir);
+    free(dir);
+}
+
+/* --print-platform equals print_platform; no cell is loaded. */
+static char *run_capture(const char *const argv[], int *status)
+{
+    int out[2];
+    CHECK(pipe(out) == 0);
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        dup2(out[1], 1);
+        close(out[0]);
+        close(out[1]);
+        execv(argv[0], (char *const *)argv);
+        _exit(98);
+    }
+    close(out[1]);
+    size_t len = 0, cap = 65536;
+    char *buf = malloc(cap);
+    CHECK(buf);
+    for (;;) {
+        if (len + 1 == cap) CHECK((buf = realloc(buf, cap *= 2)));
+        ssize_t n = read(out[0], buf + len, cap - len - 1);
+        if (n <= 0) break;
+        len += (size_t)n;
+    }
+    buf[len] = '\0';
+    close(out[0]);
+    int st;
+    CHECK(waitpid(pid, &st, 0) == pid);
+    *status = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    return buf;
+}
+
+static void test_platform(void)
+{
+    char tool[1024];
+    snprintf(tool, sizeof(tool), "%s/tools/print_platform", build_dir);
+    int s1, s2;
+    char *a = run_capture((const char *const[]){host_bin, "--print-platform", NULL}, &s1);
+    char *b = run_capture((const char *const[]){tool, NULL}, &s2);
+    CHECK(s1 == 0 && s2 == 0 && strlen(a) > 10 && strcmp(a, b) == 0);
+    free(a);
+    free(b);
+}
+
+int main(void)
+{
+    const struct rlimit no_core = {0, 0};
+    CHECK(setrlimit(RLIMIT_CORE, &no_core) == 0);
+    signal(SIGALRM, on_alarm);
+    alarm(600);
+    signal(SIGPIPE, SIG_IGN);
+    build_dir = getenv("AGENTLANG_BUILD_DIR");
+    if (!build_dir) build_dir = "build";
+    host_bin = getenv("AGENTLANG_HOST");
+    static char host_path[1024];
+    if (!host_bin || !*host_bin) {
+        snprintf(host_path, sizeof(host_path), "%s/agentlang-host", build_dir);
+        host_bin = host_path;
+    }
+    const char *tmp = getenv("TMPDIR");
+    snprintf(tmp_root, sizeof(tmp_root), "%s/al-rpc-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    CHECK(mkdtemp(tmp_root));
+
+    static const struct { const char *name; void (*fn)(void); } tests[] = {
+        {"units", test_units}, {"platform", test_platform}, {"end_to_end", test_end_to_end},
+        {"wire", test_wire}, {"schedules", test_schedules}, {"wake", test_wake},
+        {"busy", test_busy}, {"exits", test_exits}, {"startup", test_startup}, {"flags", test_flags},
+    };
+    const char *only = getenv("AL_TEST_RPC_ONLY");
+    for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+        if (only && strcmp(only, tests[i].name) != 0) continue;
+        tests[i].fn();
+        fprintf(stderr, "  rpc: %s ok\n", tests[i].name);
+    }
+    CHECK(dir_entries(tmp_root) == 0);
+    CHECK(rmdir(tmp_root) == 0);
+    return 0;
+}

@@ -1,0 +1,1082 @@
+#define _XOPEN_SOURCE 700
+#define _GNU_SOURCE /* SO_PEERCRED, struct ucred and ppoll */
+#include "agentlang_rpc.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+
+#define NS_PER_MS UINT64_C(1000000)
+#define NS_PER_SEC UINT64_C(1000000000)
+#define IN_MAX ((size_t)AL_RPC_MAX_REQUEST + 1) /* one maximal line plus its newline */
+#define OUT_SOFT ((size_t)AL_RPC_MAX_REQUEST)   /* stop executing a client's lines while it lags */
+#define FLUSH_NS (2 * NS_PER_SEC)               /* bound on flushing replies at shutdown */
+#define ACCEPT_RETRY_NS (100 * NS_PER_MS)       /* accept paused after running out of descriptors */
+#define DIR_MAX 4096
+
+_Static_assert(sizeof(((struct sockaddr_un *)0)->sun_path) == AL_RPC_PATH_MAX,
+               "AL_RPC_PATH_MAX must equal sizeof(sun_path)");
+
+static uint64_t now_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * NS_PER_SEC + (uint64_t)t.tv_nsec;
+}
+
+static int64_t wall_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* ==== Discovery and paths (DESIGN.md §8.1) =================================== */
+
+static bool env_error(al_host_error_t *err, const char *reason, const char *path, int errnum,
+                      const char *message)
+{
+    if (errnum)
+        al_host_error_set(err, "E_INIT_FAILED", "%s: %s", message, strerror(errnum));
+    else
+        al_host_error_set(err, "E_INIT_FAILED", "%s", message);
+    al_host_error_str(err, "reason", reason);
+    if (path) al_host_error_str(err, "path", path);
+    return false;
+}
+
+bool al_rpc_peer_allowed(uid_t peer, uid_t self)
+{
+    return peer == self;
+}
+
+bool al_rpc_peer_uid(int fd, uid_t *uid)
+{
+    struct ucred cred;
+    socklen_t len = sizeof(cred);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0 || len != sizeof(cred)) return false;
+    *uid = cred.uid;
+    return true;
+}
+
+bool al_rpc_runtime_dir(const char *explicit_dir, char *out, size_t cap, al_host_error_t *err)
+{
+    const char *env;
+    int n;
+    if (explicit_dir && *explicit_dir)
+        n = snprintf(out, cap, "%s", explicit_dir);
+    else if ((env = getenv("AGENTLANG_RUNTIME_DIR")) && *env)
+        n = snprintf(out, cap, "%s", env);
+    else if ((env = getenv("XDG_RUNTIME_DIR")) && *env)
+        n = snprintf(out, cap, "%s/agentlang", env);
+    else
+        n = snprintf(out, cap, "/tmp/agentlang-%lu", (unsigned long)getuid());
+    if (n < 0 || (size_t)n >= cap) return env_error(err, "path_too_long", NULL, 0, "the runtime directory path is too long");
+    /* Clients need an absolute socket path. */
+    if (out[0] != '/') {
+        char cwd[DIR_MAX], rel[DIR_MAX];
+        if (!getcwd(cwd, sizeof(cwd))) return env_error(err, "getcwd_failed", out, errno, "cannot resolve the runtime directory");
+        snprintf(rel, sizeof(rel), "%s", out);
+        n = snprintf(out, cap, "%s/%s", cwd, rel);
+        if (n < 0 || (size_t)n >= cap) return env_error(err, "path_too_long", NULL, 0, "the runtime directory path is too long");
+    }
+    size_t len = strlen(out);
+    while (len > 1 && out[len - 1] == '/') out[--len] = '\0';
+    return true;
+}
+
+static bool private_dir(const char *dir, al_host_error_t *err, const char *what)
+{
+    struct stat st;
+    char message[160];
+    if (lstat(dir, &st) != 0) {
+        snprintf(message, sizeof(message), "cannot inspect the %s", what);
+        return env_error(err, "stat_failed", dir, errno, message);
+    }
+    if (S_ISLNK(st.st_mode)) {
+        snprintf(message, sizeof(message), "the %s is a symbolic link", what);
+        return env_error(err, "symlink", dir, 0, message);
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        snprintf(message, sizeof(message), "the %s is not a directory", what);
+        return env_error(err, "not_directory", dir, 0, message);
+    }
+    if (st.st_uid != geteuid()) {
+        snprintf(message, sizeof(message), "the %s is owned by another user", what);
+        return env_error(err, "not_owner", dir, 0, message);
+    }
+    if (st.st_mode & 077) {
+        snprintf(message, sizeof(message), "the %s must have mode 0700", what);
+        al_host_error_u64(err, "mode", (uint64_t)(st.st_mode & 07777));
+        return env_error(err, "permissions", dir, 0, message);
+    }
+    return true;
+}
+
+bool al_rpc_prepare_dir(const char *dir, al_host_error_t *err)
+{
+    if (mkdir(dir, 0700) != 0 && errno != EEXIST)
+        return env_error(err, "mkdir_failed", dir, errno, "cannot create the runtime directory");
+    return private_dir(dir, err, "runtime directory");
+}
+
+bool al_rpc_socket_path(const char *dir, const char *cell, long pid, char out[AL_RPC_PATH_MAX],
+                        al_host_error_t *err)
+{
+    out[0] = '\0';
+    if (!cell || !*cell || cell[0] == '.' || strchr(cell, '/'))
+        return env_error(err, "bad_cell_name", NULL, 0, "the cell name cannot form a socket file name");
+    int n = snprintf(NULL, 0, "%s/%s-%ld.sock", dir, cell, pid);
+    if (n < 0 || n >= AL_RPC_PATH_MAX) {
+        char path[DIR_MAX];
+        snprintf(path, sizeof(path), "%s/%s-%ld.sock", dir, cell, pid);
+        env_error(err, "socket_path_too_long", path, 0,
+                  "the socket path must be shorter than 108 bytes (UNIX_PATH_MAX); use a shorter --socket-dir");
+        al_host_error_u64(err, "bytes", n < 0 ? 0 : (uint64_t)n);
+        al_host_error_u64(err, "max_bytes", AL_RPC_PATH_MAX - 1);
+        return false;
+    }
+    snprintf(out, AL_RPC_PATH_MAX, "%s/%s-%ld.sock", dir, cell, pid);
+    return true;
+}
+
+/* Unlinks the regular files of dir; returns false when anything else remains. */
+static bool clear_dir(const char *path)
+{
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return false;
+    DIR *d = fdopendir(fd);
+    if (!d) {
+        close(fd);
+        return false;
+    }
+    bool empty = true;
+    for (struct dirent *e; (e = readdir(d));) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        struct stat st;
+        if (fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || S_ISDIR(st.st_mode) ||
+            unlinkat(fd, e->d_name, 0) != 0)
+            empty = false;
+    }
+    closedir(d);
+    return empty;
+}
+
+bool al_rpc_make_gen_dir(const char *dir, long pid, char *out, size_t cap, al_host_error_t *err)
+{
+    int n = snprintf(out, cap, "%s/host-%ld.d", dir, pid);
+    if (n < 0 || (size_t)n >= cap) return env_error(err, "path_too_long", NULL, 0, "the generation directory path is too long");
+    if (mkdir(out, 0700) == 0) return true;
+    if (errno != EEXIST) return env_error(err, "mkdir_failed", out, errno, "cannot create the generation directory");
+    /* Our pid: a leftover of a dead process. */
+    if (!private_dir(out, err, "generation directory")) return false;
+    if (!clear_dir(out)) return env_error(err, "gen_dir_not_empty", out, 0, "cannot empty a stale generation directory");
+    return true;
+}
+
+void al_rpc_remove_gen_dir(const char *path)
+{
+    if (!path || !*path) return;
+    (void)clear_dir(path);
+    (void)rmdir(path);
+}
+
+/* ==== Signals ===================================================================== */
+
+static volatile sig_atomic_t signal_count;
+
+static void on_signal(int signo)
+{
+    (void)signo;
+    if (signal_count < 1000) signal_count = signal_count + 1; /* only records the signal */
+}
+
+bool al_rpc_signals_install(void)
+{
+    struct sigaction ignore = {.sa_handler = SIG_IGN};
+    sigemptyset(&ignore.sa_mask);
+    struct sigaction action = {.sa_handler = on_signal};
+    sigemptyset(&action.sa_mask);
+    sigaddset(&action.sa_mask, SIGINT);
+    sigaddset(&action.sa_mask, SIGTERM);
+    sigset_t block;
+    sigemptyset(&block);
+    sigaddset(&block, SIGINT);
+    sigaddset(&block, SIGTERM);
+    return sigaction(SIGPIPE, &ignore, NULL) == 0 && sigaction(SIGINT, &action, NULL) == 0 &&
+           sigaction(SIGTERM, &action, NULL) == 0 && pthread_sigmask(SIG_BLOCK, &block, NULL) == 0;
+}
+
+/* ==== Server state ================================================================= */
+
+enum { REQ_QUEUED, REQ_RUNNING, REQ_DONE, REQ_CANCELLED };
+
+typedef struct conn conn_t;
+
+typedef struct req {
+    struct req *qnext;    /* cell queue (mutex) */
+    struct req *anext;    /* outstanding list (RPC thread) */
+    conn_t *conn;         /* RPC thread; NULL once the client is gone */
+    al_json_doc_t doc;
+    uint64_t deadline_ns; /* RPC thread; 0: no timeout or already claimed */
+    uint64_t timeout_ms;
+    int state;            /* mutex */
+    al_json_t reply;      /* complete before state becomes REQ_DONE */
+} req_t;
+
+struct conn {
+    int fd;
+    char *in;
+    size_t in_len, in_cap;
+    char *out;
+    size_t out_len, out_off, out_cap;
+    req_t *inflight; /* this client's request in the queue or running */
+    bool eof, closing, dead;
+};
+
+struct al_rpc {
+    al_host_t *host;
+    char dir[DIR_MAX], sidecar[DIR_MAX], socket[AL_RPC_PATH_MAX];
+    int listen_fd, wake[2];
+    bool bound, sidecar_written, thread_started, sync_ready;
+    uint32_t timeout_ms;
+    pthread_t thread;
+
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    req_t *qhead, *qtail;  /* mu */
+    size_t queued;         /* mu */
+    bool shutting_down;    /* mu: no new requests enter the queue */
+    bool sig_stop;         /* mu: a signal asked for shutdown */
+    bool stop_thread;      /* mu: the RPC thread flushes and exits */
+    _Atomic int status;
+
+    /* RPC thread only */
+    conn_t **conns;
+    size_t nconns, conns_cap;
+    req_t *outstanding;
+    struct pollfd *pfds;
+    size_t pfd_cap;
+    sig_atomic_t seen_signals;
+    uint64_t accept_retry_ns; /* nonzero: listen socket not polled until then (out of descriptors) */
+};
+
+static void wake_rpc(al_rpc_t *s)
+{
+    char byte = 1;
+    ssize_t n;
+    do n = write(s->wake[1], &byte, 1);
+    while (n < 0 && errno == EINTR); /* EAGAIN: a wake-up is already pending */
+}
+
+static const char *status_name(int status)
+{
+    return status == AL_HOST_PAUSED ? "paused" : status == AL_HOST_PARKED ? "parked" : "running";
+}
+
+static uint64_t step_running_ms(const al_rpc_t *s)
+{
+    uint64_t started = al_host_step_started_ns(s->host), now = now_ns();
+    return started && now > started ? (now - started) / NS_PER_MS : 0;
+}
+
+/* ==== Replies built outside the host ============================================== */
+
+static bool write_id(al_json_t *j, const al_json_doc_t *doc, const al_json_value_t *id)
+{
+    int64_t i;
+    uint64_t u;
+    size_t len;
+    const char *str;
+    if (id && (str = al_json_get_string(doc, id, &len))) return al_json_string_n(j, str, len);
+    if (id && al_json_get_i64(id, &i)) return al_json_i64(j, i);
+    if (id && al_json_get_u64(id, &u)) return al_json_u64(j, u);
+    return al_json_null(j);
+}
+
+static bool envelope(al_json_t *j, const al_json_doc_t *doc, const al_json_value_t *id, bool ok)
+{
+    return al_json_object_begin(j) && al_json_key(j, "v") && al_json_u64(j, 1) && al_json_key(j, "id") &&
+           write_id(j, doc, id) && al_json_key(j, "ok") && al_json_bool(j, ok);
+}
+
+/* Opens {"v","id","ok":false,"error":{"code","message","details":{ for the caller's details. */
+static bool error_begin(al_json_t *j, const al_json_doc_t *doc, const al_json_value_t *id,
+                        const char *code, const char *message)
+{
+    al_json_destroy(j);
+    return envelope(j, doc, id, false) && al_json_key(j, "error") && al_json_object_begin(j) &&
+           al_json_key(j, "code") && al_json_string(j, code) && al_json_key(j, "message") &&
+           al_json_string(j, message) && al_json_key(j, "details") && al_json_object_begin(j);
+}
+
+static bool error_end(al_json_t *j)
+{
+    return al_json_object_end(j) && al_json_object_end(j) && al_json_object_end(j);
+}
+
+static bool kv_u64(al_json_t *j, const char *k, uint64_t v)
+{
+    return al_json_key(j, k) && al_json_u64(j, v);
+}
+
+static void simple_error(al_json_t *j, const al_json_doc_t *doc, const al_json_value_t *id,
+                         const char *code, const char *message)
+{
+    (void)(error_begin(j, doc, id, code, message) && error_end(j));
+}
+
+/* ==== Connections (RPC thread) ===================================================== */
+
+static bool out_append(conn_t *c, const char *data, size_t len)
+{
+    if (c->dead) return true;
+    if (!data) return false;
+    if (c->out_off == c->out_len) c->out_off = c->out_len = 0;
+    size_t need = c->out_len + len + 1;
+    if (need > c->out_cap) {
+        size_t cap = c->out_cap ? c->out_cap : 4096;
+        while (cap < need) cap *= 2;
+        char *p = realloc(c->out, cap);
+        if (!p) {
+            c->dead = true; /* cannot answer: drop the client rather than the host */
+            return false;
+        }
+        c->out = p;
+        c->out_cap = cap;
+    }
+    memcpy(c->out + c->out_len, data, len);
+    c->out[c->out_len + len] = '\n';
+    c->out_len = need;
+    return true;
+}
+
+static void send_json(conn_t *c, al_json_t *j)
+{
+    if (al_json_data(j)) {
+        out_append(c, al_json_data(j), al_json_size(j));
+    } else {
+        static const char oom[] = "{\"v\":1,\"id\":null,\"ok\":false,\"error\":{\"code\":\"E_OOM\","
+                                  "\"message\":\"cannot build the reply\",\"details\":{}}}";
+        out_append(c, oom, sizeof(oom) - 1);
+    }
+    al_json_destroy(j);
+}
+
+static void conn_flush(conn_t *c)
+{
+    while (!c->dead && c->out_off < c->out_len) {
+        ssize_t n = send(c->fd, c->out + c->out_off, c->out_len - c->out_off, MSG_NOSIGNAL);
+        if (n > 0) {
+            c->out_off += (size_t)n;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            break;
+        } else {
+            c->dead = true; /* EPIPE, ECONNRESET: the reply is discarded */
+        }
+    }
+    if (c->out_off == c->out_len) c->out_off = c->out_len = 0;
+}
+
+static void conn_read(conn_t *c)
+{
+    while (!c->dead && !c->eof && !c->closing && c->in_len < IN_MAX) {
+        if (c->in_len == c->in_cap) {
+            size_t cap = c->in_cap ? 2 * c->in_cap : 4096;
+            if (cap > IN_MAX) cap = IN_MAX;
+            char *p = realloc(c->in, cap);
+            if (!p) {
+                c->dead = true;
+                return;
+            }
+            c->in = p;
+            c->in_cap = cap;
+        }
+        ssize_t n = recv(c->fd, c->in + c->in_len, c->in_cap - c->in_len, 0);
+        if (n > 0) c->in_len += (size_t)n;
+        else if (n == 0) c->eof = true;
+        else if (errno == EINTR) continue;
+        else if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+        else c->dead = true;
+    }
+}
+
+static void free_req(req_t *r)
+{
+    al_json_doc_destroy(&r->doc);
+    al_json_destroy(&r->reply);
+    free(r);
+}
+
+static void conn_free(conn_t *c)
+{
+    if (c->inflight) c->inflight->conn = NULL; /* orphaned: its reply is discarded */
+    close(c->fd);
+    free(c->in);
+    free(c->out);
+    free(c);
+}
+
+static void reply_ping(al_rpc_t *s, conn_t *c, const al_json_doc_t *doc, const al_json_value_t *id)
+{
+    pthread_mutex_lock(&s->mu);
+    size_t queued = s->queued;
+    pthread_mutex_unlock(&s->mu);
+    al_json_t j = {0};
+    (void)(envelope(&j, doc, id, true) && al_json_key(&j, "result") && al_json_object_begin(&j) &&
+           kv_u64(&j, "pid", (uint64_t)getpid()) && al_json_key(&j, "cell_name") &&
+           al_json_string(&j, al_host_cell_name(s->host)) && al_json_key(&j, "status") &&
+           al_json_string(&j, status_name(atomic_load(&s->status))) &&
+           kv_u64(&j, "step_running_ms", step_running_ms(s)) && kv_u64(&j, "queued", queued) &&
+           al_json_object_end(&j) && al_json_object_end(&j));
+    send_json(c, &j);
+}
+
+static void reply_interrupt(al_rpc_t *s, conn_t *c, const al_json_doc_t *doc, const al_json_value_t *id)
+{
+    bool hit = al_guard_request(al_host_guard(s->host), AL_POLL_INTERRUPT);
+    al_json_t j = {0};
+    (void)(envelope(&j, doc, id, true) && al_json_key(&j, "result") && al_json_object_begin(&j) &&
+           al_json_key(&j, "interrupted") && al_json_bool(&j, hit) && al_json_object_end(&j) &&
+           al_json_object_end(&j));
+    send_json(c, &j);
+}
+
+static bool blank(const char *line, size_t len)
+{
+    for (size_t i = 0; i < len; i++)
+        if (line[i] != ' ' && line[i] != '\t' && line[i] != '\r') return false;
+    return true;
+}
+
+static void bad_request(conn_t *c, const al_json_doc_t *doc, const al_json_value_t *id, const char *message)
+{
+    al_json_t j = {0};
+    simple_error(&j, doc, id, "E_BAD_REQUEST", message);
+    send_json(c, &j);
+}
+
+static void handle_line(al_rpc_t *s, conn_t *c, const char *line, size_t len)
+{
+    if (blank(line, len)) return;
+    al_json_doc_t doc = {0};
+    al_json_error_t perr = {0};
+    if (!al_json_parse(&doc, line, len, &perr)) {
+        al_json_t j = {0};
+        (void)(error_begin(&j, NULL, NULL, "E_BAD_REQUEST", "the request is not valid JSON") &&
+               kv_u64(&j, "offset", perr.offset) && al_json_key(&j, "reason") &&
+               al_json_string(&j, perr.message ? perr.message : "invalid JSON") && error_end(&j));
+        send_json(c, &j);
+        return;
+    }
+    const al_json_value_t *root = al_json_root(&doc);
+    if (al_json_kind(root) != AL_JSON_OBJECT) {
+        bad_request(c, &doc, NULL, "a request is a JSON object {\"v\":1,\"id\",\"method\",\"params\":{...}}");
+        al_json_doc_destroy(&doc);
+        return;
+    }
+    const al_json_value_t *id = al_json_get(&doc, root, "id");
+    const al_json_value_t *v = al_json_get(&doc, root, "v");
+    const al_json_value_t *params = al_json_get(&doc, root, "params");
+    const al_json_value_t *timeout = al_json_get(&doc, root, "timeout_ms");
+    const char *method = al_json_get_string(&doc, al_json_get(&doc, root, "method"), NULL);
+    uint64_t version = 1, timeout_ms = s->timeout_ms;
+    const char *problem = NULL;
+    if (!method) problem = "the request has no \"method\" string";
+    else if (v && (!al_json_get_u64(v, &version) || version != 1)) problem = "\"v\" must be 1";
+    else if (params && al_json_kind(params) != AL_JSON_OBJECT && al_json_kind(params) != AL_JSON_NULL)
+        problem = "\"params\" must be an object";
+    else if (timeout && al_json_kind(timeout) != AL_JSON_NULL && !al_json_get_u64(timeout, &timeout_ms))
+        problem = "\"timeout_ms\" must be a non-negative integer";
+    if (problem) {
+        bad_request(c, &doc, id, problem);
+        al_json_doc_destroy(&doc);
+        return;
+    }
+    if (strcmp(method, "ping") == 0 || strcmp(method, "interrupt") == 0) {
+        if (method[0] == 'p') reply_ping(s, c, &doc, id);
+        else reply_interrupt(s, c, &doc, id);
+        al_json_doc_destroy(&doc);
+        return;
+    }
+    req_t *r = calloc(1, sizeof(*r));
+    if (!r) {
+        al_json_t j = {0};
+        simple_error(&j, &doc, id, "E_OOM", "cannot queue the request");
+        send_json(c, &j);
+        al_json_doc_destroy(&doc);
+        return;
+    }
+    if (timeout_ms > UINT32_MAX) timeout_ms = UINT32_MAX;
+    r->doc = doc;
+    r->conn = c;
+    r->timeout_ms = timeout_ms;
+    r->deadline_ns = timeout_ms ? now_ns() + timeout_ms * NS_PER_MS : 0;
+    pthread_mutex_lock(&s->mu);
+    bool closed = s->shutting_down;
+    if (!closed) {
+        r->state = REQ_QUEUED;
+        if (s->qtail) s->qtail->qnext = r;
+        else s->qhead = r;
+        s->qtail = r;
+        s->queued++;
+        pthread_cond_signal(&s->cv);
+    }
+    pthread_mutex_unlock(&s->mu);
+    if (closed) {
+        al_json_t j = {0};
+        simple_error(&j, &r->doc, al_json_get(&r->doc, al_json_root(&r->doc), "id"), "E_SHUTTING_DOWN",
+                     "the host is shutting down");
+        send_json(c, &j);
+        free_req(r);
+        return;
+    }
+    c->inflight = r;
+    r->anext = s->outstanding;
+    s->outstanding = r;
+}
+
+static void oversized(conn_t *c)
+{
+    al_json_t j = {0};
+    (void)(error_begin(&j, NULL, NULL, "E_BAD_REQUEST",
+                       "the request line exceeds 1 MiB (1048576 bytes without its newline); "
+                       "the connection is closed") &&
+           kv_u64(&j, "limit_bytes", AL_RPC_MAX_REQUEST) && error_end(&j));
+    send_json(c, &j);
+    c->closing = true;
+    c->in_len = 0;
+}
+
+static void process_lines(al_rpc_t *s, conn_t *c)
+{
+    while (!c->dead && !c->closing && !c->inflight && c->out_len - c->out_off < OUT_SOFT) {
+        size_t scan = c->in_len < IN_MAX ? c->in_len : IN_MAX;
+        const char *nl = scan ? memchr(c->in, '\n', scan) : NULL;
+        size_t len, consume;
+        if (nl) {
+            len = (size_t)(nl - c->in);
+            consume = len + 1;
+        } else if (c->in_len > AL_RPC_MAX_REQUEST) {
+            oversized(c);
+            return;
+        } else if (c->eof && c->in_len) {
+            len = consume = c->in_len; /* an unterminated last line before end of stream */
+        } else {
+            return;
+        }
+        handle_line(s, c, c->in, len);
+        memmove(c->in, c->in + consume, c->in_len - consume);
+        c->in_len -= consume;
+    }
+}
+
+/* ==== Queue outcomes (RPC thread) ================================================== */
+
+static void deliver_done(al_rpc_t *s)
+{
+    req_t *done = NULL;
+    pthread_mutex_lock(&s->mu);
+    for (req_t **pp = &s->outstanding; *pp;) {
+        req_t *r = *pp;
+        if (r->state == REQ_DONE) {
+            *pp = r->anext;
+            r->anext = done;
+            done = r;
+        } else {
+            pp = &r->anext;
+        }
+    }
+    pthread_mutex_unlock(&s->mu);
+    while (done) {
+        req_t *r = done;
+        done = r->anext;
+        if (r->conn) {
+            r->conn->inflight = NULL;
+            send_json(r->conn, &r->reply);
+        }
+        free_req(r);
+    }
+}
+
+/* Timeout and execution compete for a queued request (DESIGN.md §8.2, A27): the
+ * side that takes it under the mutex owns it. A cancelled request never runs. */
+static void expire_timeouts(al_rpc_t *s)
+{
+    uint64_t now = now_ns();
+    for (req_t **pp = &s->outstanding; *pp;) {
+        req_t *r = *pp;
+        if (!r->deadline_ns || now < r->deadline_ns) {
+            pp = &r->anext;
+            continue;
+        }
+        bool cancelled = false;
+        pthread_mutex_lock(&s->mu);
+        if (r->state == REQ_QUEUED) {
+            req_t **q = &s->qhead, *prev = NULL;
+            while (*q != r) {
+                prev = *q;
+                q = &(*q)->qnext;
+            }
+            *q = r->qnext;
+            if (s->qtail == r) s->qtail = prev;
+            s->queued--;
+            r->state = REQ_CANCELLED;
+            cancelled = true;
+        }
+        pthread_mutex_unlock(&s->mu);
+        r->deadline_ns = 0; /* claimed by the cell thread: the reply reports the outcome */
+        if (!cancelled) {
+            pp = &r->anext;
+            continue;
+        }
+        *pp = r->anext;
+        if (r->conn) {
+            al_json_t j = {0};
+            char message[160];
+            snprintf(message, sizeof(message),
+                     "the cell did not reach an update point within %llu ms; the request made no change "
+                     "(use interrupt)", (unsigned long long)r->timeout_ms);
+            (void)(error_begin(&j, &r->doc, al_json_get(&r->doc, al_json_root(&r->doc), "id"),
+                               "E_CELL_BUSY", message) &&
+                   kv_u64(&j, "step_running_ms", step_running_ms(s)) &&
+                   kv_u64(&j, "timeout_ms", r->timeout_ms) && error_end(&j));
+            r->conn->inflight = NULL;
+            send_json(r->conn, &j);
+        }
+        free_req(r);
+    }
+}
+
+static uint64_t next_deadline(const al_rpc_t *s)
+{
+    uint64_t next = 0;
+    for (const req_t *r = s->outstanding; r; r = r->anext)
+        if (r->deadline_ns && (!next || r->deadline_ns < next)) next = r->deadline_ns;
+    return next;
+}
+
+static void accept_clients(al_rpc_t *s)
+{
+    for (;;) {
+        int fd = accept(s->listen_fd, NULL, NULL);
+        if (fd < 0) {
+            if (errno == EINTR || errno == ECONNABORTED) continue;
+            /* Out of descriptors or memory: the pending connection keeps the listen socket
+             * readable, so stop polling it for a while instead of spinning. */
+            if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM)
+                s->accept_retry_ns = now_ns() + ACCEPT_RETRY_NS;
+            return;
+        }
+        uid_t uid;
+        int flags = fcntl(fd, F_GETFL);
+        if (!al_rpc_peer_uid(fd, &uid) || !al_rpc_peer_allowed(uid, geteuid()) || flags < 0 ||
+            fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
+            close(fd); /* another user, or unusable */
+            continue;
+        }
+        if (s->nconns == s->conns_cap) {
+            size_t cap = s->conns_cap ? 2 * s->conns_cap : 8;
+            conn_t **p = realloc(s->conns, cap * sizeof(*p));
+            if (!p) {
+                close(fd);
+                continue;
+            }
+            s->conns = p;
+            s->conns_cap = cap;
+        }
+        conn_t *c = calloc(1, sizeof(*c));
+        if (!c) {
+            close(fd);
+            continue;
+        }
+        c->fd = fd;
+        s->conns[s->nconns++] = c;
+    }
+}
+
+static void handle_signals(al_rpc_t *s)
+{
+    sig_atomic_t seen = signal_count;
+    if (seen == s->seen_signals) return;
+    if (s->seen_signals == 0) {
+        pthread_mutex_lock(&s->mu);
+        s->sig_stop = true;
+        pthread_cond_signal(&s->cv);
+        pthread_mutex_unlock(&s->mu);
+    }
+    if (seen >= 2) (void)al_guard_request(al_host_guard(s->host), AL_POLL_INTERRUPT);
+    s->seen_signals = seen;
+}
+
+static bool reserve_pfds(al_rpc_t *s, size_t n)
+{
+    if (n <= s->pfd_cap) return true;
+    size_t cap = s->pfd_cap ? s->pfd_cap : 16;
+    while (cap < n) cap *= 2;
+    struct pollfd *p = realloc(s->pfds, cap * sizeof(*p));
+    if (!p) return false;
+    s->pfds = p;
+    s->pfd_cap = cap;
+    return true;
+}
+
+static void *rpc_main(void *arg)
+{
+    al_rpc_t *s = arg;
+    sigset_t mask;
+    pthread_sigmask(SIG_SETMASK, NULL, &mask);
+    sigdelset(&mask, SIGINT);
+    sigdelset(&mask, SIGTERM);
+    uint64_t flush_until = 0;
+    for (;;) {
+        pthread_mutex_lock(&s->mu);
+        bool stop = s->stop_thread;
+        pthread_mutex_unlock(&s->mu);
+        if (stop) {
+            deliver_done(s);
+            for (size_t i = 0; i < s->nconns; i++) conn_flush(s->conns[i]);
+            bool pending = false;
+            for (size_t i = 0; i < s->nconns; i++)
+                pending |= !s->conns[i]->dead && s->conns[i]->out_len > s->conns[i]->out_off;
+            if (!flush_until) flush_until = now_ns() + FLUSH_NS;
+            if (!pending || now_ns() >= flush_until) break;
+        }
+
+        size_t count = 2 + s->nconns;
+        struct pollfd fallback[2];
+        struct pollfd *pfds = reserve_pfds(s, count) ? s->pfds : fallback;
+        if (pfds == fallback) count = 2; /* serve the wake-up pipe until memory returns */
+        pfds[0] = (struct pollfd){.fd = s->wake[0], .events = POLLIN};
+        if (s->accept_retry_ns && now_ns() >= s->accept_retry_ns) s->accept_retry_ns = 0;
+        pfds[1] = (struct pollfd){.fd = stop || s->accept_retry_ns ? -1 : s->listen_fd, .events = POLLIN};
+        for (size_t i = 0; i + 2 < count; i++) {
+            conn_t *c = s->conns[i];
+            short events = 0;
+            if (!stop && !c->eof && !c->dead && !c->closing && c->in_len < IN_MAX) events |= POLLIN;
+            if (c->out_len > c->out_off) events |= POLLOUT;
+            pfds[2 + i] = (struct pollfd){.fd = c->fd, .events = events};
+        }
+        uint64_t wake_at = stop ? flush_until : next_deadline(s);
+        if (!stop && s->accept_retry_ns && (!wake_at || s->accept_retry_ns < wake_at)) wake_at = s->accept_retry_ns;
+        struct timespec ts, *tsp = NULL;
+        if (wake_at) {
+            uint64_t now = now_ns(), wait = wake_at > now ? wake_at - now : 0;
+            ts = (struct timespec){.tv_sec = (time_t)(wait / NS_PER_SEC), .tv_nsec = (long)(wait % NS_PER_SEC)};
+            tsp = &ts;
+        }
+        int n = ppoll(pfds, (nfds_t)count, tsp, &mask);
+        if (n < 0 && errno != EINTR) {
+            struct timespec pause = {0, 1000000}; /* unexpected: do not spin */
+            nanosleep(&pause, NULL);
+        }
+        handle_signals(s);
+        if (n > 0 && (pfds[0].revents & POLLIN)) {
+            char buf[64];
+            while (read(s->wake[0], buf, sizeof(buf)) > 0) {}
+        }
+        if (stop) continue;
+        if (n > 0 && (pfds[1].revents & POLLIN)) accept_clients(s);
+        for (size_t i = 0; i < s->nconns; i++) conn_read(s->conns[i]);
+        deliver_done(s);
+        expire_timeouts(s);
+        size_t keep = 0;
+        for (size_t i = 0; i < s->nconns; i++) {
+            conn_t *c = s->conns[i];
+            process_lines(s, c);
+            conn_flush(c);
+            bool idle = c->out_off == c->out_len;
+            if (c->dead || (c->closing && idle) || (c->eof && !c->inflight && !c->in_len && idle)) {
+                if (c->closing && !c->dead) shutdown(c->fd, SHUT_RDWR);
+                conn_free(c);
+                s->accept_retry_ns = 0; /* a descriptor was freed: accept again */
+            } else {
+                s->conns[keep++] = c;
+            }
+        }
+        s->nconns = keep;
+    }
+    for (size_t i = 0; i < s->nconns; i++) conn_free(s->conns[i]);
+    s->nconns = 0;
+    while (s->outstanding) {
+        req_t *r = s->outstanding;
+        s->outstanding = r->anext;
+        free_req(r);
+    }
+    return NULL;
+}
+
+/* ==== Life cycle ==================================================================== */
+
+static bool write_sidecar(al_rpc_t *s, const al_rpc_config_t *cfg, al_host_error_t *err)
+{
+    al_json_t j = {0};
+    bool ok = al_json_object_begin(&j) && kv_u64(&j, "pid", (uint64_t)getpid()) &&
+              al_json_key(&j, "cell_name") && al_json_string(&j, al_host_cell_name(s->host)) &&
+              al_json_key(&j, "socket") && al_json_string(&j, s->socket) &&
+              al_json_key(&j, "started_at") && al_json_i64(&j, wall_ms()) &&
+              al_json_key(&j, "project_dir") &&
+              (cfg->project_dir ? al_json_string(&j, cfg->project_dir) : al_json_null(&j)) &&
+              al_json_key(&j, "store_dir") &&
+              (cfg->store_dir ? al_json_string(&j, cfg->store_dir) : al_json_null(&j)) &&
+              al_json_object_end(&j);
+    if (!ok || !al_json_data(&j)) {
+        al_json_destroy(&j);
+        al_host_error_set(err, "E_OOM", "cannot build the sidecar");
+        return false;
+    }
+    char tmp[DIR_MAX + 8]; /* <sidecar>.tmp: never matches the *.json of discovery */
+    int n = snprintf(tmp, sizeof(tmp), "%s.tmp", s->sidecar);
+    if (n < 0 || (size_t)n >= sizeof(tmp)) {
+        al_json_destroy(&j);
+        return env_error(err, "path_too_long", s->sidecar, 0, "the sidecar path is too long");
+    }
+    (void)unlink(tmp);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    int e = fd < 0 ? errno : 0;
+    const char *data = al_json_data(&j);
+    size_t len = al_json_size(&j), done = 0;
+    while (!e && done <= len) {
+        ssize_t n = done < len ? write(fd, data + done, len - done) : write(fd, "\n", 1);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) e = n < 0 ? errno : EIO;
+        else done += (size_t)n;
+    }
+    al_json_destroy(&j);
+    if (!e && fsync(fd) != 0) e = errno;
+    if (fd >= 0 && close(fd) != 0 && !e) e = errno;
+    if (!e && rename(tmp, s->sidecar) != 0) e = errno;
+    if (e) {
+        (void)unlink(tmp);
+        return env_error(err, "sidecar_failed", s->sidecar, e, "cannot write the sidecar");
+    }
+    s->sidecar_written = true;
+    return true;
+}
+
+static bool open_socket(al_rpc_t *s, al_host_error_t *err)
+{
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    memcpy(addr.sun_path, s->socket, strlen(s->socket) + 1);
+    s->listen_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s->listen_fd < 0) return env_error(err, "socket_failed", s->socket, errno, "cannot create the socket");
+    int flags = fcntl(s->listen_fd, F_GETFL);
+    if (flags < 0 || fcntl(s->listen_fd, F_SETFL, flags | O_NONBLOCK) != 0 ||
+        fcntl(s->listen_fd, F_SETFD, FD_CLOEXEC) != 0)
+        return env_error(err, "socket_failed", s->socket, errno, "cannot configure the socket");
+    /* Our pid: a socket file here is a leftover of a dead process. */
+    struct stat st;
+    if (lstat(s->socket, &st) == 0) {
+        if (!S_ISSOCK(st.st_mode)) return env_error(err, "socket_path_taken", s->socket, 0, "the socket path is taken by another file");
+        (void)unlink(s->socket);
+    }
+    mode_t old = umask(077); /* the file is never accessible to others, even briefly */
+    int rc = bind(s->listen_fd, (const struct sockaddr *)&addr, (socklen_t)sizeof(addr));
+    int e = errno;
+    umask(old);
+    if (rc != 0) return env_error(err, "bind_failed", s->socket, e, "cannot bind the socket");
+    s->bound = true;
+    if (chmod(s->socket, 0600) != 0) return env_error(err, "chmod_failed", s->socket, errno, "cannot set the socket mode");
+    if (listen(s->listen_fd, 64) != 0) return env_error(err, "listen_failed", s->socket, errno, "cannot listen on the socket");
+    return true;
+}
+
+static void release(al_rpc_t *s)
+{
+    if (s->listen_fd >= 0) close(s->listen_fd);
+    if (s->bound) (void)unlink(s->socket);
+    if (s->sidecar_written) (void)unlink(s->sidecar);
+    for (int i = 0; i < 2; i++)
+        if (s->wake[i] >= 0) close(s->wake[i]);
+    if (s->sync_ready) {
+        pthread_cond_destroy(&s->cv);
+        pthread_mutex_destroy(&s->mu);
+    }
+    free(s->conns);
+    free(s->pfds);
+    free(s);
+}
+
+al_rpc_t *al_rpc_start(al_host_t *host, const al_rpc_config_t *cfg, al_host_error_t *err)
+{
+    al_rpc_t *s = calloc(1, sizeof(*s));
+    if (!s) {
+        al_host_error_set(err, "E_OOM", "cannot allocate the server");
+        return NULL;
+    }
+    s->host = host;
+    s->listen_fd = s->wake[0] = s->wake[1] = -1;
+    s->timeout_ms = cfg->request_timeout_ms;
+    atomic_init(&s->status, al_host_status(host));
+    const char *cell = al_host_cell_name(host);
+    long pid = (long)getpid();
+    int n = snprintf(s->dir, sizeof(s->dir), "%s", cfg->dir);
+    int m = n < 0 ? -1 : snprintf(s->sidecar, sizeof(s->sidecar), "%s/%s-%ld.json", cfg->dir, cell, pid);
+    if (n < 0 || (size_t)n >= sizeof(s->dir) || m < 0 || (size_t)m >= sizeof(s->sidecar)) {
+        env_error(err, "path_too_long", cfg->dir, 0, "the runtime directory path is too long");
+        goto fail;
+    }
+    if (!al_rpc_socket_path(cfg->dir, cell, pid, s->socket, err)) goto fail;
+
+    pthread_condattr_t attr;
+    bool sync = pthread_condattr_init(&attr) == 0;
+    if (sync) {
+        sync = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0 && pthread_cond_init(&s->cv, &attr) == 0;
+        pthread_condattr_destroy(&attr);
+    }
+    if (sync && pthread_mutex_init(&s->mu, NULL) != 0) {
+        pthread_cond_destroy(&s->cv);
+        sync = false;
+    }
+    if (!sync) {
+        al_host_error_set(err, "E_INIT_FAILED", "cannot create the request queue");
+        goto fail;
+    }
+    s->sync_ready = true;
+    if (pipe(s->wake) != 0) {
+        env_error(err, "pipe_failed", NULL, errno, "cannot create the wake-up pipe");
+        goto fail;
+    }
+    for (int i = 0; i < 2; i++) {
+        int flags = fcntl(s->wake[i], F_GETFL);
+        if (flags < 0 || fcntl(s->wake[i], F_SETFL, flags | O_NONBLOCK) != 0 ||
+            fcntl(s->wake[i], F_SETFD, FD_CLOEXEC) != 0) {
+            env_error(err, "pipe_failed", NULL, errno, "cannot configure the wake-up pipe");
+            goto fail;
+        }
+    }
+    if (!open_socket(s, err) || !write_sidecar(s, cfg, err)) goto fail;
+    int rc = pthread_create(&s->thread, NULL, rpc_main, s);
+    if (rc != 0) {
+        env_error(err, "thread_failed", NULL, rc, "cannot start the RPC thread");
+        goto fail;
+    }
+    s->thread_started = true;
+    return s;
+fail:
+    release(s);
+    return NULL;
+}
+
+const char *al_rpc_socket(const al_rpc_t *s) { return s->socket; }
+const char *al_rpc_sidecar(const al_rpc_t *s) { return s->sidecar; }
+
+/* ---- Cell thread ---------------------------------------------------------------- */
+
+static req_t *claim(al_rpc_t *s)
+{
+    pthread_mutex_lock(&s->mu);
+    req_t *r = s->sig_stop ? NULL : s->qhead;
+    if (r) {
+        s->qhead = r->qnext;
+        if (!s->qhead) s->qtail = NULL;
+        r->qnext = NULL;
+        s->queued--;
+        r->state = REQ_RUNNING;
+    }
+    pthread_mutex_unlock(&s->mu);
+    return r;
+}
+
+static void execute(al_rpc_t *s, req_t *r)
+{
+    al_host_request(s->host, &r->doc, al_json_root(&r->doc), &r->reply);
+    pthread_mutex_lock(&s->mu);
+    r->state = REQ_DONE;
+    pthread_mutex_unlock(&s->mu);
+    wake_rpc(s);
+}
+
+static bool signalled(al_rpc_t *s)
+{
+    pthread_mutex_lock(&s->mu);
+    bool stop = s->sig_stop;
+    pthread_mutex_unlock(&s->mu);
+    return stop;
+}
+
+/* Sleeps until the next tick; a queued request or a signal wakes it at once. */
+static void wait_until(al_rpc_t *s, uint64_t deadline)
+{
+    struct timespec ts = {.tv_sec = (time_t)(deadline / NS_PER_SEC), .tv_nsec = (long)(deadline % NS_PER_SEC)};
+    pthread_mutex_lock(&s->mu);
+    while (!s->qhead && !s->sig_stop && now_ns() < deadline)
+        if (pthread_cond_timedwait(&s->cv, &s->mu, &ts) == ETIMEDOUT) break;
+    pthread_mutex_unlock(&s->mu);
+}
+
+/* SIGINT, SIGTERM, --max-ticks and on-fault exit end like the shutdown method. */
+static void shutdown_host(al_rpc_t *s)
+{
+    static const char request[] = "{\"v\":1,\"id\":null,\"method\":\"shutdown\"}";
+    al_json_doc_t doc = {0};
+    al_json_t reply = {0};
+    if (al_json_parse(&doc, request, sizeof(request) - 1, NULL))
+        al_host_request(s->host, &doc, al_json_root(&doc), &reply);
+    al_json_destroy(&reply);
+    al_json_doc_destroy(&doc);
+}
+
+int al_rpc_run(al_rpc_t *s)
+{
+    al_host_t *host = s->host;
+    uint64_t period = (uint64_t)al_host_tick_ms(host) * NS_PER_MS;
+    uint64_t next = now_ns();
+    while (!al_host_should_exit(host, NULL) && !signalled(s)) {
+        /* Update point: requests run one at a time in arrival order. */
+        for (req_t *r; !al_host_should_exit(host, NULL) && (r = claim(s));) {
+            execute(s, r);
+            atomic_store(&s->status, al_host_status(host));
+        }
+        if (al_host_should_exit(host, NULL)) break;
+        uint64_t now = now_ns();
+        if (now >= next) {
+            al_host_tick(host);
+            atomic_store(&s->status, al_host_status(host));
+            next += period;
+            if (next <= now) next = now + period;
+        }
+        wait_until(s, next);
+    }
+    shutdown_host(s);
+    atomic_store(&s->status, al_host_status(host));
+    int status = 0;
+    (void)al_host_should_exit(host, &status);
+    return status;
+}
+
+void al_rpc_stop(al_rpc_t *s)
+{
+    if (!s) return;
+    pthread_mutex_lock(&s->mu);
+    s->shutting_down = true;
+    for (req_t *r = s->qhead, *next; r; r = next) {
+        next = r->qnext;
+        r->qnext = NULL;
+        simple_error(&r->reply, &r->doc, al_json_get(&r->doc, al_json_root(&r->doc), "id"),
+                     "E_SHUTTING_DOWN", "the host is shutting down");
+        r->state = REQ_DONE;
+    }
+    s->qhead = s->qtail = NULL;
+    s->queued = 0;
+    s->stop_thread = true;
+    pthread_mutex_unlock(&s->mu);
+    wake_rpc(s);
+    if (s->thread_started) pthread_join(s->thread, NULL);
+    release(s);
+}
