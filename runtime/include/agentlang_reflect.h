@@ -1,0 +1,43 @@
+#ifndef AGENTLANG_REFLECT_H
+#define AGENTLANG_REFLECT_H
+
+#include "agentlang_json.h"
+#include "agentlang_mem.h"
+
+/* Input type tables describe verified native layouts. Pointers/buffers must be
+ * readable; post-signal structural validation cannot prove native addresses safe. */
+typedef struct al_reflect_options {
+    size_t offset, limit, depth;
+} al_reflect_options_t;
+#define AL_REFLECT_DEFAULTS ((al_reflect_options_t){0, 64, SIZE_MAX})
+
+typedef struct al_reflect_page {
+    bool truncated, has_total;
+    size_t total;
+} al_reflect_page_t;
+
+bool al_reflect_write(const al_type_desc_t *types, uint32_t type, const void *ptr,
+                      const al_reflect_options_t *opts, al_json_t *json, al_reflect_page_t *page);
+
+/* segment borrows bytes from path; fields borrows the valid choices from the
+ * descriptor for an unknown field. bound is the length for index errors. */
+typedef struct al_path_error {
+    const char *code, *reason, *segment;
+    size_t segment_len, bound;
+    const al_field_desc_t *fields;
+    uint32_t field_count;
+} al_path_error_t;
+bool al_reflect_resolve(const al_type_desc_t *types, uint32_t type_count, uint32_t root_type,
+                        const void *root, const char *path, uint32_t *type_out,
+                        const void **ptr_out, al_path_error_t *error);
+
+typedef bool (*al_arena_visitor)(const al_arena_t *arena, uint32_t elem, void *user);
+bool al_reflect_walk_arenas(const al_type_desc_t *types, uint32_t type, const void *ptr,
+                            al_arena_visitor visit, void *user);
+/* On failure discard dst and its candidate domain. src is never modified. */
+bool al_reflect_clone(const al_type_desc_t *types, uint32_t type, const void *src,
+                      void *dst, al_domain_t *dst_domain);
+bool al_reflect_validate(const al_type_desc_t *types, uint32_t type, const void *ptr,
+                         const char **reason);
+
+#endif
