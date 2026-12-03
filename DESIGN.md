@@ -1021,7 +1021,7 @@ Parameters (defaults in parentheses), results, and method-specific errors:
 
 | Method | `params` | `result` | Errors |
 |---|---|---|---|
-| `ping` | — | `pid`, `cell_name`, `status`, `step_running_ms` | |
+| `ping` | — | `pid`, `cell_name`, `status`, `step_running_ms`, `queued` (number of requests waiting for the cell thread; excludes any request already executing) | |
 | `inspect` | `brief` (false) | see above | |
 | `source` | `format` (`"al"`) | `format`, `text`, `ir_hash` | |
 | `state` | `path` (`""` = root), `offset` (0), `limit` (64), `depth` (unlimited) | `type`, `type_hash`, `value`, `truncated`, `total` (arrays and arenas) | `E_PATH_INVALID`, `E_PATH_NONE` |
@@ -1293,3 +1293,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A29 | Separate program, binary artifact and committed occurrence; make the synced journal authoritative and anchor non-replayable state changes (§§7.3, 7.6–7.8, 8.2). | Repair bodies are absent from `ir_hash`; two P→P repairs and cross-schema snapshot rollback cannot be recovered by looking up a hash pair. |
 | A30 | Specify the pointer-free `ALSTATE1` checkpoint and validate before running cell code (§§7.7–7.8). | Native arena addresses, padding and inactive bytes are not values. Generations and free-list order are: omitting them changes which handles work after restart. A checksum alone cannot establish either structure or safe allocation sizes. |
 | A31 | Quarantine structurally invalid live state after a tier-2 signal (§§7.4–7.5, 8.2, 8.4). | An invariant check or repair may itself access damaged arena metadata. Recovery must replace the state rather than execute on it. |
+| A32 | Specify the existing `ping.queued` result field (§8.2). | Clients and tests can observe a request waiting for an update point without guessing from elapsed time. |
