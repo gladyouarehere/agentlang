@@ -292,7 +292,7 @@ const char *const *al_host_grants(const al_host_t *host, uint32_t *count);
 size_t al_host_images_loaded(const al_host_t *host);
 bool al_host_tainted(const al_host_t *host);
 
-/* Clone the live state (E_OOM on failure, nothing changes). */
+/* Clone the live state (E_STATE_INVALID if quarantined, E_OOM on allocation failure). */
 al_host_snapshot_t *al_host_snapshot_take(al_host_t *host, al_host_error_t *err);
 /* Make the snapshot the live state again; consumes it and allocates nothing. */
 void al_host_snapshot_restore(al_host_t *host, al_host_snapshot_t *snapshot);

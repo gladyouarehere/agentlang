@@ -844,6 +844,8 @@ Set `ctx->stack_limit = low + 2*F + H` (optionally higher for a smaller cell bud
 
 **Tier 2 — signal backstop (best effort, tainted).** `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`, and `SIGABRT` cannot be caused by verified code. They indicate a bug in a native provider, in the code generator, or in the runtime. The host installs handlers (`SA_SIGINFO | SA_ONSTACK`) on an alternate signal stack and, if a guard is armed on that thread, `siglongjmp`s out and treats the event like a trap. Because the guard is armed without saving the signal mask, the host restores the thread's mask explicitly after landing; otherwise the signal would stay blocked and a second fault would kill the process. It then marks the process **`tainted`**, reports it in every `inspect`, and recommends a restart. If a deadline expires and no safepoint is reached within a grace period (the entry is stuck inside native code), the watchdog interrupts the thread with a dedicated signal (`SIGUSR2` by default) through the same path. Leaving a signal handler that interrupted arbitrary code is undefined by POSIX; this tier exists to keep the conversation with the agent alive, not as a guarantee.
 
+After a tier-2 signal the host checks the structure of the affected state and reports the result in `fault.validation`. If the live state fails validation, do not run cell code on it, traverse it, checkpoint it, or retain it as a snapshot. Allow metadata requests, shutdown, and recovery from an independent retained snapshot or validated durable checkpoint. Only successful replacement lifts this restriction; the process remains `tainted`. A fault on a discarded candidate does not invalidate the restored state.
+
 **Tier 3 — process supervision (always works).** For anything else — `SIGKILL`, the OOM killer, power loss, a deadlock inside native code — the answer is the durable generation store and state checkpoints (§7.8): restart from the last committed generation and checkpoint.
 
 ### 7.5 Parked Cells: Faults Outside Probation
@@ -852,7 +854,7 @@ A trap, deadline, interrupt, or (when enabled) invariant violation in steady sta
 
 - `step` is no longer called. The state is left exactly as the trap found it — possibly mid-update, but structurally valid, because traps are synchronous.
 - The fault is recorded and returned by `inspect`: kind, trap name, function, canonical source line and column, expression text, tick, generation, `tainted`.
-- All control-plane methods keep working. The agent can inspect state, `eval`, repair it with `exec` or a patch carrying a `migrate`, `rollback`, or `resume`.
+- With structurally valid state, all control-plane methods keep working. The agent can inspect state, `eval`, repair it with `exec` or a patch carrying a `migrate`, `rollback`, or `resume`. Invalid state follows §7.4 instead.
 - `resume` re-checks invariants and continues.
 
 **Pausing and single-stepping.** `pause` stops stepping without a fault (status `paused`); `resume` continues. While a cell is paused, `tick` runs a given number of steps synchronously and returns after the last one (or with the fault that parked the cell). This gives an agent a single-step debugger — pause, `tick 1`, inspect, `eval` — and gives tests a deterministic way to observe the state after exactly *N* steps. `agentlang-host --paused` starts in this state, after `init`.
@@ -1030,6 +1032,8 @@ Parameters (defaults in parentheses), results, and method-specific errors:
 
 Every method can also fail with `E_BAD_REQUEST`, `E_UNKNOWN_METHOD`, `E_CELL_BUSY`, `E_SHUTTING_DOWN`, or `E_OOM`. Fault-carrying errors put the fault record (trap name, function, line, column, expression text, or the violated invariant's text) in `details.fault`.
 
+After failed live-state validation, `state`, `resume`, `tick`, `eval`, `exec` (including `call`), `patch`, code-mode `rollback`, and `checkpoint` return `E_STATE_INVALID` before accessing the state. Snapshot-mode `rollback` remains available.
+
 ### 8.3 Unified CLI (`agentlang`)
 
 Every subcommand supports `--json` and then prints exactly one JSON object on stdout, on success and on failure:
@@ -1102,6 +1106,7 @@ Positions are 1-based; columns count Unicode scalar values. Trap names appear in
 | Mutability | `E_MUTATE_IN` covers every write or `inout` borrow through something immutable, including assignment to an immutable `let` |
 | Units and tools | `E_UNIT_STALE_BASE`, `E_EVAL_RESULT_NOT_COPY`, `E_CALL_ARG`, `E_CALL_ARG_UNSUPPORTED`, `E_APPLY_BASE_REQUIRED`, `E_APPLY_MIGRATE_FILE`, `E_CC_FAILED`, `E_INTERNAL`, `E_USAGE` |
 | Patch invariant list | `E_PATCH_INVARIANT_LIST` (repeated clear or clear mixed with replacement predicates) |
+| Host state | `E_STATE_INVALID` (structural validation failed after a native signal; restore an independent snapshot or restart from a checkpoint) |
 | Warnings | `W_UNUSED_VARIABLE`, `W_UNUSED_PARAM`, `W_CAP_UNUSED`, `W_MIGRATE_UNUSED` |
 
 Runtime error codes are listed per method in §8.2. A ticket that needs a code not listed here or elsewhere in this document adds it to this table in the same change.
@@ -1280,3 +1285,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A28 | Bound checked native frames and native calls separately; reserve both frames of an entry transition on the actual cell stack (§§5.1, 6, 7.1, 7.4). | A callee-entry comparison alone is too late to protect its prologue. The guarded-thread experiment in [tk-db5d5d](.tickets/tk-db5d5d.md) measures the compiler-dependent difference and exercises synchronous recovery; the per-build bounds, not the measurements, establish safety. |
 | A29 | Separate program, binary artifact and committed occurrence; make the synced journal authoritative and anchor non-replayable state changes (§§7.3, 7.6–7.8, 8.2). | Repair bodies are absent from `ir_hash`; two P→P repairs and cross-schema snapshot rollback cannot be recovered by looking up a hash pair. |
 | A30 | Specify the pointer-free `ALSTATE1` checkpoint and validate before running cell code (§§7.7–7.8). | Native arena addresses, padding and inactive bytes are not values. Generations and free-list order are: omitting them changes which handles work after restart. A checksum alone cannot establish either structure or safe allocation sizes. |
+| A31 | Quarantine structurally invalid live state after a tier-2 signal (§§7.4–7.5, 8.2, 8.4). | An invariant check or repair may itself access damaged arena metadata. Recovery must replace the state rather than execute on it. |

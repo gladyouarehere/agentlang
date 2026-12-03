@@ -1340,6 +1340,59 @@ static void m_echo(al_host_t *host, const al_host_req_t *req, al_host_reply_t *r
           al_json_u64(j, al_host_generation(host)) && al_json_key(j, "user") && al_json_bool(j, user != NULL));
 }
 
+static void test_invalid_state(void)
+{
+    live_host_t l = start_default("cell_flock_v1");
+    al_host_t *h = l.h;
+    ticks(h, 2);
+    /* A signal on probation must not quarantine the restored pre-patch clone. */
+    reply_t r = patch(h, "cell_flock_invalid", IR_FD, IR_F1, NULL);
+    expect_error(&r, "E_PROBATION_TRAP");
+    drop(&r);
+    CHECK(state_i64(h, "count") == 2);
+    patch_ok(h, "cell_flock_invalid", IR_FD, IR_F1, "\"probation_ticks\":0");
+    uint64_t damaged_gen = al_host_generation(h);
+    ticks(h, 1);
+    r = inspect(h);
+    EXPECT(r, is_str(&r, "result.status", "parked") && flag(&r, "result.tainted"));
+    EXPECT(r, !flag(&r, "result.last_fault.validation.valid") &&
+              is_str(&r, "result.last_fault.validation.reason", "invalid counts"));
+    drop(&r);
+    /* Exercise the extension dispatch used by units and checkpoints. */
+    const char *extensions[] = {"eval", "exec", "call", "checkpoint"};
+    for (size_t i = 0; i < sizeof(extensions) / sizeof(*extensions); i++)
+        CHECK(al_host_register_method(h, extensions[i], m_echo, NULL));
+    const char *blocked[] = {"resume", "tick", "state", "rollback", "eval", "exec", "call", "checkpoint"};
+    for (size_t i = 0; i < sizeof(blocked) / sizeof(*blocked); i++) {
+        r = call(h, blocked[i], NULL);
+        expect_error(&r, "E_STATE_INVALID");
+        drop(&r);
+    }
+    r = patch(h, "cell_flock_fixed", IR_F8, IR_FD, NULL);
+    expect_error(&r, "E_STATE_INVALID");
+    drop(&r);
+    r = patch(h, "cell_flock_v2", IR_F2, IR_FD, NULL);
+    expect_error(&r, "E_STATE_INVALID");
+    drop(&r);
+    al_host_error_t err;
+    al_host_error_init(&err);
+    CHECK(!al_host_snapshot_take(h, &err) && strcmp(err.code, "E_STATE_INVALID") == 0);
+    r = call(h, "rollback", "{\"mode\":\"snapshot\",\"generation\":999}");
+    expect_error(&r, "E_ROLLBACK_UNAVAILABLE");
+    drop(&r);
+    r = call(h, "resume", NULL);
+    expect_error(&r, "E_STATE_INVALID");
+    drop(&r);
+    call_ok(h, "rollback", "{\"mode\":\"snapshot\",\"generation\":1,\"probation_ticks\":0}");
+    CHECK(state_i64(h, "count") == 2 && al_host_tainted(h));
+    ticks(h, 1);
+    CHECK(state_i64(h, "count") == 3);
+    r = call(h, "rollback", "{\"mode\":\"snapshot\",\"generation\":%llu}", (unsigned long long)damaged_gen);
+    expect_error(&r, "E_ROLLBACK_UNAVAILABLE");
+    drop(&r);
+    stop(&l);
+}
+
 static bool load_state(void *user, al_host_t *host, al_host_recovery_t *out, al_host_error_t *err)
 {
     (void)user;
@@ -1592,6 +1645,7 @@ static void *cell_main(void *arg)
         {"rollback", test_rollback}, {"history", test_history}, {"loading_safety", test_loading_safety},
         {"dt", test_dt}, {"lifecycle", test_lifecycle}, {"extension", test_extension},
         {"quotas", test_quotas}, {"building_blocks", test_building_blocks},
+        {"invalid_state", test_invalid_state},
         {"tier2", test_tier2}, /* last: a tier-2 event taints the process */
     };
     const char *only = getenv("AL_TEST_HOST_ONLY");

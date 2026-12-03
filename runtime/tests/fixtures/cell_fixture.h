@@ -54,6 +54,7 @@
 #define IR_FA H64("fafafafa")   /* base F1: step traps */
 #define IR_FB H64("fbfbfbfb")   /* base F1: step never ends */
 #define IR_FC H64("fcfcfcfc")   /* base F1: migrates, then step traps */
+#define IR_FD H64("fdfdfdfd")   /* base F1: native signal with invalid arena metadata */
 
 #define HASH_I64 H64("1a1a1a1a")
 #define HASH_F64 H64("1b1b1b1b")
@@ -349,6 +350,7 @@ const al_cell_descriptor_t *al_cell_describe(void)
 #define FSTEP_TRAP 3
 #define FSTEP_SPIN 4
 #define FSTEP_PLUS10 5
+#define FSTEP_INVALID 6
 #define FMIG_NONE 0
 #define FMIG_OK 1
 #define FMIG_TRAP 2
@@ -537,6 +539,9 @@ static void al_ce_5_flock_step(al_ctx_t *ctx, void *state, double v_dt)
 #elif FLOCK_STEP == FSTEP_SPIN
     (void)v_s;
     for (;;) al_safepoint(ctx, FS_STEP_LOOP);
+#elif FLOCK_STEP == FSTEP_INVALID
+    v_s->f_items.len = UINT32_MAX;
+    raise(SIGABRT);
 #elif FLOCK_STEP == FSTEP_PLUS10
     v_s->f_count = al_add_i64(ctx, v_s->f_count, 10, FS_STEP_COUNT);
 #endif
