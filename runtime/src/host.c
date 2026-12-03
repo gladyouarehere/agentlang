@@ -21,6 +21,8 @@
 #define NS_PER_MS UINT64_C(1000000)
 #define NS_PER_SEC UINT64_C(1000000000)
 #define DEFAULT_CELL_STACK ((size_t)16 * 1024 * 1024)
+static const char invalid_state_message[] =
+    "live state failed structural validation; restore a snapshot or restart from a checkpoint";
 
 /* ==== Internal types ======================================================== */
 
@@ -44,6 +46,7 @@ typedef struct inst {
     void *state;
     al_domain_t *domain;
     uint64_t tick;
+    bool invalid; /* quarantine belongs to this instance, not the process or its fault history */
 } inst_t;
 
 /* A committed generation: the active one or one in the history ring. */
@@ -754,6 +757,7 @@ static void after_trap(al_host_t *host, const al_cell_descriptor_t *d, const voi
         host->tainted = true;
         f->validated = true;
         f->valid = sound = al_reflect_validate(d->types, d->state_type, state, &why);
+        if (!sound && state == host->live.state) host->live.invalid = true;
         copy_text(f->validate_reason, sizeof(f->validate_reason), why);
     }
     if (sound && domain) reclaim(d, (void *)state, domain);
@@ -1076,6 +1080,16 @@ static bool run_trial(al_host_t *host, trial_t *t, al_host_error_t *err, uint64_
                                   t->deadline, &err->fault)) {
         al_host_error_set(err, "E_INVARIANT_VIOLATION", "invariant violated by the candidate: %s",
                           err->fault.invariant);
+        if (t->in_place && host->live.invalid) {
+            if (t->snap.state) {
+                inst_free(&host->live);
+                host->live = t->snap;
+                t->snap = (inst_t){0};
+            } else {
+                host->last_fault = err->fault;
+                set_status(host, AL_HOST_PARKED);
+            }
+        }
         return reject(host, t, err, NULL);
     }
     uint64_t gen = host->next_gen++; /* never reused, even when reservation fails */
@@ -1129,7 +1143,7 @@ static bool run_trial(al_host_t *host, trial_t *t, al_host_error_t *err, uint64_
         prev.snap = host->live;
         host->live = t->cand;
     }
-    if (t->drop_parent_state) inst_free(&prev.snap);
+    if (t->drop_parent_state || prev.snap.invalid) inst_free(&prev.snap);
     t->snap = t->cand = (inst_t){0};
 
     al_host_history_entry_t e;
@@ -1468,7 +1482,7 @@ static bool do_step(al_host_t *host, bool debug, al_host_fault_t *f)
 void al_host_tick(al_host_t *host)
 {
     if (host->stopped || host->shutdown_done || atomic_load(&host->exit_requested)) return;
-    if (host->status != AL_HOST_RUNNING) return;
+    if (host->status != AL_HOST_RUNNING || host->live.invalid) return;
     al_host_fault_t f;
     do_step(host, false, &f);
 }
@@ -1477,7 +1491,7 @@ static void orderly_shutdown(al_host_t *host)
 {
     if (host->shutdown_done) return;
     host->shutdown_done = true;
-    if (host->stopped || !host->live.state) return;
+    if (host->stopped || !host->live.state || host->live.invalid) return;
     if (host->cfg.store.before_destroy) host->cfg.store.before_destroy(host->cfg.store.user, host);
     const al_cell_descriptor_t *d = host->active.code->d;
     if (host->status == AL_HOST_PARKED || !d->destroy) return;
@@ -1879,6 +1893,10 @@ static void m_rollback(al_host_t *host, const al_host_req_t *req, al_host_reply_
         bad_param(reply, "mode", "\"code\" or \"snapshot\"");
         return;
     }
+    if (!snapshot && host->live.invalid) {
+        reply_error_text(reply, "E_STATE_INVALID", invalid_state_message);
+        return;
+    }
     t.note = note;
     al_host_error_t err;
     al_host_error_init(&err);
@@ -1938,6 +1956,7 @@ static void m_resume(al_host_t *host, const al_host_req_t *req, al_host_reply_t 
         if (!al_host_check_invariants(host, NULL, NULL, host->live.state, host->live.domain,
                                       host->cfg.step_deadline_ms, &f)) {
             f.phase = "resume";
+            if (host->live.invalid) host->last_fault = f;
             reply_fault(reply, "E_INVARIANT_VIOLATION", "invariants still fail; the cell stays parked",
                         &f, 0, false);
             return;
@@ -2083,6 +2102,11 @@ void al_host_request(al_host_t *host, const al_json_doc_t *doc, const al_json_va
         if (i == host->method_count) {
             al_json_t *j = al_host_reply_error(&r, "E_UNKNOWN_METHOD", "unknown method");
             kv_str(j, "method", method);
+        } else if (host->live.invalid && !same(method, "inspect") && !same(method, "source") &&
+                   !same(method, "history") && !same(method, "ping") && !same(method, "interrupt") &&
+                   !same(method, "pause") && !same(method, "shutdown") && !same(method, "rollback")) {
+            /* New extensions are state-dependent unless explicitly admitted here. */
+            reply_error_text(&r, "E_STATE_INVALID", invalid_state_message);
         } else {
             al_host_req_t req = {doc, al_json_kind(params) == AL_JSON_OBJECT ? params : NULL, method};
             host->methods[i].fn(host, &req, &r, host->methods[i].user);
@@ -2120,6 +2144,10 @@ bool al_host_add_observer(al_host_t *h, const al_host_observer_t *o)
 
 al_host_snapshot_t *al_host_snapshot_take(al_host_t *h, al_host_error_t *err)
 {
+    if (h->live.invalid) {
+        al_host_error_set(err, "E_STATE_INVALID", "%s", invalid_state_message);
+        return NULL;
+    }
     al_host_snapshot_t *s = calloc(1, sizeof(*s));
     if (!s || !inst_clone(h, h->active.code->d, &h->live, &s->inst)) {
         free(s);
@@ -2154,7 +2182,7 @@ bool al_host_replace_state(al_host_t *h, void *state, al_domain_t *domain, al_ho
     }
     uint64_t tick = h->live.tick;
     inst_free(&h->live);
-    h->live = (inst_t){state, domain, tick};
+    h->live = (inst_t){.state = state, .domain = domain, .tick = tick};
     h->dirty = true;
     return true;
 }
@@ -2274,7 +2302,7 @@ static bool start_recovered(al_host_t *host, code_t *code, al_host_error_t *err)
         if (!err->code) al_host_error_set(err, "E_INIT_FAILED", "load_state failed");
         return false;
     }
-    inst_t live = {rec.state, rec.domain, rec.tick};
+    inst_t live = {.state = rec.state, .domain = rec.domain, .tick = rec.tick};
     const char *why = NULL;
     if (!rec.state || !rec.domain || !rec.gen) {
         al_host_error_set(err, "E_INIT_FAILED", "load_state returned no state or identity");

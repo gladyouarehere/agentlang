@@ -565,8 +565,7 @@ fn normalize_float(decimal: String, suffix: Option<Primitive>) -> String {
     let narrow = if suffix == Some(Primitive::F64) {
         None
     } else if let Ok(value) = decimal.parse::<f32>()
-        && value.is_finite()
-        && (value != 0.0 || !nonzero)
+        && (suffix.is_none() || (value.is_finite() && (value != 0.0 || !nonzero)))
     {
         Some(value)
     } else {
@@ -808,6 +807,22 @@ mod tests {
         assert_eq!(value.decimal.parse::<f64>(), source.parse::<f64>());
         assert!(value.decimal.len() < source.len());
         assert_eq!(kinds(&value.decimal), kinds(source));
+    }
+
+    #[test]
+    fn canonicalizes_wide_literals_without_changing_their_narrow_rounding() {
+        for (source, canonical) in [("1.000e100", "1e100"), ("1.000e-100", "1e-100")] {
+            let TokenKind::Float(value) = &kinds(source)[0] else {
+                panic!("expected float");
+            };
+            assert_eq!(value.decimal, canonical);
+            assert_eq!(kinds(canonical), kinds(source));
+            let suffixed = format!("{source}f32");
+            let TokenKind::Float(narrow) = &kinds(&suffixed)[0] else {
+                panic!("expected float");
+            };
+            assert_eq!(narrow.decimal, source); // Preserve the literal for range diagnostics.
+        }
     }
 
     #[test]
