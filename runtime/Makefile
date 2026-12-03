@@ -31,6 +31,11 @@ test: all $(tests) $(fixtures)
 	@set -e; \
 	export AGENTLANG_BUILD_DIR='$(abspath $(BUILD))' AGENTLANG_HOST='$(abspath $(host))'; \
 	for test in $(tests); do echo "$$test"; "$$test"; done
+	@set -e; \
+	actual=$$(mktemp); \
+	trap 'rm -f "$$actual"' EXIT; \
+	"$(BUILD)/tools/print_platform" > "$$actual"; \
+	cmp platform/base.alplatform.json "$$actual"
 
 asan:
 	$(MAKE) BUILD=build/asan SANITIZE='$(san_flags)' test
