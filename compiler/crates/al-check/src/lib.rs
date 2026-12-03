@@ -1,9 +1,11 @@
 mod caps;
 mod platform;
+mod structure;
 
 use al_ir::ProgramIr;
 use al_syntax::{Diagnostic, FileKind, ItemKind, Span, diag::{DiagCodeInfo, Severity}};
 pub use platform::Platform;
+pub use structure::check_structure;
 
 /// Check the platform/effect contracts of a complete program, not its value types or borrows.
 pub fn check_capabilities(ir: &ProgramIr, platform: &Platform) -> Vec<Diagnostic> {
@@ -32,6 +34,10 @@ macro_rules! codes {
     };
 }
 codes![
+    (E_CELL_COUNT, "Wrong cell count", "A complete program must declare exactly one cell.", "fn answer() -> i64 { return 42; }", "Declare one cell and its required hooks."),
+    (E_HOOK_SIG, "Invalid lifecycle hook contract", "The cell needs one root state and matching init and step functions; destroy is optional.", "fn c.step(in s: State, dt: f64) -> void {}", "Use the expected hook signature for the cell's state."),
+    (E_MISSING_RETURN, "Missing return path", "A non-void function must return on every path; a loop may execute zero times.", "fn f(b: bool) -> i64 { if b { return 1; } }", "Return a value on the path that falls through."),
+    (E_BREAK_OUTSIDE_LOOP, "Loop control outside a loop", "Break and continue require an enclosing while or for loop.", "fn f() -> void { continue; }", "Remove the statement or move it into a loop."),
     (E_EXTERN_UNKNOWN, "Unknown import", "The platform does not export this name.", "extern \"C\" fn now() -> u64;", "Use an import from the selected platform manifest."),
     (E_EXTERN_SIG_MISMATCH, "Import signature mismatch", "Calling convention, parameter modes, types and return type must match the platform.", "extern \"C\" fn al_log_i64(x: u64) caps [log] -> void;", "Use the expected platform signature."),
     (E_EXTERN_CAP_MISMATCH, "Import capability mismatch", "An extern cannot change the effects of its provider.", "extern \"C\" fn al_clock_now_ns() -> u64;", "Declare exactly the capability listed by the platform."),
