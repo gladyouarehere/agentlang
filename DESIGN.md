@@ -1,7 +1,8 @@
 # `agentlang` — Architecture, Language Design & Constitution
 
-> **Status:** Authoritative Design Canon (v0.1 Prototype & Long-Term Architecture)  
+> **Status:** Authoritative Design Canon (v0.1 Prototype & Long-Term Architecture), revision 2.
 > **Role of this document:** Single Source of Truth. Every language feature, compiler pass, runtime mechanism, ABI field, and future proposal MUST be evaluated against the principles and admission rubric in this document before implementation.
+> **Revision 2** is the result of a full design review. Section 11 lists every amendment, why it was made, and which ones were checked by experiment.
 
 ---
 
@@ -9,14 +10,15 @@
 
 1. [Vision & The 50-Year Split](#1-vision--the-50-year-split)
 2. [Design Constitution & Feature Admission Rubric](#2-design-constitution--feature-admission-rubric)
-3. [Two-Layer Program Representation (Graph IR + Bijective Surface)](#3-two-layer-program-representation-graph-ir--bijective-surface)
+3. [Two-Layer Program Representation (Typed IR + Bijective Surface)](#3-two-layer-program-representation-typed-ir--bijective-surface)
 4. [Language Specification (Prototype v0.1)](#4-language-specification-prototype-v01)
 5. [Memory Model & Static Verification Rules](#5-memory-model--static-verification-rules)
 6. [The Living Artifact Format (Code + Live Schema IDL)](#6-the-living-artifact-format-code--live-schema-idl)
-7. [Runtime Architecture, Quiescent Swap & Automatic Rollback](#7-runtime-architecture-quiescent-swap--automatic-rollback)
-8. [Agent Control Plane, Wire Protocol & Diagnostics](#8-agent-control-plane-wire-protocol--diagnostics)
+7. [Runtime Architecture, Quiescent Swap, Faults & Rollback](#7-runtime-architecture-quiescent-swap-faults--rollback)
+8. [Agent Control Plane, Wire Protocol, Trust Model & Diagnostics](#8-agent-control-plane-wire-protocol-trust-model--diagnostics)
 9. [Implementation Stack & Repository Layout](#9-implementation-stack--repository-layout)
-10. [Long-Term Roadmap (User-Space to Self-Evolving Kernel Seed)](#10-long-term-roadmap-user-space-to-self-evolving-kernel-seed)
+10. [Long-Term Roadmap (User-Space to Agentic Operating System)](#10-long-term-roadmap-user-space-to-agentic-operating-system)
+11. [Amendment Log (Revision 2)](#11-amendment-log-revision-2)
 
 ---
 
@@ -31,260 +33,356 @@ Modern computing suffers from a 50-year-old split inherited from C and Unix:
 Because of this split, software engineers and AI agents are forced into a false dichotomy:
 
 - **Dynamic live environments (Common Lisp / SBCL, Smalltalk, Erlang):**
-  - *Strength:* Surgical runtime evolution — you can inspect and patch a running spacecraft (Deep Space 1), server, or desktop app without restarting.
-  - *Weakness:* Dynamic typing hides bugs until runtime; garbage collection pauses hurt real-time graphics, games, compositors, and kernels; weak static optimization without brittle hints; opaque heap image dumps (`save-lisp-and-die`) make reproducibility and static guarantees fragile.
+  - *Strength:* Surgical runtime evolution — you can connect to a running image, evaluate expressions in it, and redefine its code and data without restarting.
+  - *Weakness:* Dynamic typing hides bugs until runtime; garbage collection pauses hurt real-time graphics, compositors, and kernels; opaque heap images make reproducibility and static guarantees fragile.
 - **Static compiled systems languages (C, Rust, Zig):**
   - *Strength:* Static memory and type safety, zero-cost abstractions, no GC pauses, bare-metal capability.
-  - *Weakness:* Once compiled, the program is a **frozen brick**. Live evolution is reduced to fragile `dlopen` hacks where a shifted struct field, ABI drift, dangling pointer, or renamed symbol causes immediate memory corruption or segfaults.
+  - *Weakness:* Once compiled, the program is a **frozen brick**. Live evolution is reduced to fragile `dlopen` hacks where a shifted struct field, ABI drift, dangling pointer, or renamed symbol causes memory corruption.
 
 ### Why AI Agents Change the Target
 
-Traditional languages were designed around **human cognitive bottlenecks**: plain text files, syntactic sugar, line-oriented diffs, implicit coercions, and minimal verbosity when typing by hand. Humans dislike writing explicit memory regions, capability signatures, and typed state-migration hooks.
+Traditional languages were designed around **human cognitive bottlenecks**: plain text files, syntactic sugar, line-oriented diffs, implicit coercions, minimal verbosity. Humans dislike writing explicit capability signatures and typed state-migration hooks.
 
 **AI coding agents are the opposite:**
-- Agents operate continuously on **living systems** — inspecting live state, diagnosing failures, synthesizing surgical patches, and evolving software iteratively.
-- Agents *thrive* on **explicit, machine-checkable contracts** (strict types, explicit capabilities, canonical content hashes, exact layout schemas, structured JSON compiler errors with counterexamples).
-- Humans still need visibility, which is served cleanly by **lossless rendered views / pseudocode** generated directly from the canonical typed representation.
+- Agents operate continuously on **living systems** — inspecting live state, diagnosing failures, synthesizing surgical patches.
+- Agents *thrive* on **explicit, machine-checkable contracts** (strict types, explicit capabilities, content hashes, exact layout schemas, structured JSON errors).
+- Humans still need visibility, which is served by **lossless rendered views** generated from the canonical typed representation.
 
 ### The Core Thesis of `agentlang`
 
-`agentlang` unifies both worlds by redesigning **language + compiler + binary artifact + runtime** as one coherent contract:
+> **A statically verified, zero-GC, native systems language whose compiled artifacts are self-describing living programs — safely inspectable, evaluable, hot-patchable, schema-migratable, durable, and automatically rollback-capable at runtime.**
 
-> **A statically verified, zero-GC, native systems language whose compiled artifacts are self-describing living programs — safely inspectable, hot-patchable, schema-migratable, and automatically rollback-capable at runtime.**
+### The Bar: What "Live" Must Mean
 
-The first milestone (**Prototype v0.1**) proves the entire architecture in **user-space** (capable of hosting real-time services and native desktop/GPU apps via C-FFI). Because the runtime is tiny, zero-dependency, and portable, the exact same design scales upward to multi-cell applications and downward to future bare-metal / self-evolving microkernel seeds.
+The measure of success is the Common Lisp experience, without its costs. Every row below is a v0.1 requirement:
+
+| What a Lisp image gives you | `agentlang` equivalent | Where |
+|---|---|---|
+| Connect to a running image | Private control socket per process + CLI | §8.1–8.3 |
+| Read the code that is *actually running* | `source`: canonical `.al` of the running generation, carried inside the process | §6, §8.2 |
+| Inspect any object | `state --path …`: reflective, typed, paginated | §8.2, §8.7 |
+| Evaluate an expression in the live image | `eval`: typed, pure, verified against the live schema | §8.6 |
+| Mutate live data (`setf`) | `exec`: verified one-shot state transaction, invariant-checked, rolled back on failure | §8.6 |
+| Redefine a function | `patch` (code-only swap) | §4.3, §7.3 |
+| Redefine a class and update its instances | `patch` + `migrate`: eager, type-checked, atomic | §4.9, §7.3 |
+| Land in the debugger on an error, fix, continue | Trap ⇒ cell is *parked* with the exact fault site; patch/exec; `resume` | §7.4–7.5 |
+| Interrupt a runaway computation | `interrupt` (safepoint poll) | §7.4 |
+| Save the image | Durable generation store + state checkpoint | §7.8 |
+| Undo | `rollback`; automatic on failed probation | §7.6 |
+
+### North Star: An Agentic Operating System
+
+The long-term goal is a system in which the compositor, shell, services, drivers and eventually kernel subsystems are cells, so an agent can change *anything* the user asks for while the system keeps running. This fixes four requirements that shape v0.1:
+
+1. **The agent is not trusted; the verifier and the capability grants are.** A prompt-injected or simply wrong agent must not be able to break memory safety or acquire authority the user did not grant (§8.5).
+2. **Evolution must be durable.** A patch that disappears at the next reboot is a demo, not a system (§7.8).
+3. **Everything must be inspectable at agent scale.** An agent cannot read a 50 MB state dump; inspection must be addressable and paginated (§8.2).
+4. **A fault must never end the conversation.** After any failure the process stays up, explains exactly what happened, and accepts a fix (§7.4–7.5).
+
+The first milestone (**Prototype v0.1**) proves the architecture in **user-space**. The runtime is tiny, zero-dependency, and avoids every mechanism that does not exist on bare metal (no reliance on POSIX signals for correctness, no dynamic symbol resolution for cell code beyond a fixed handful of compiler-emitted helpers, §6), so the same design scales to multi-cell systems and to a future freestanding kernel seed.
 
 ---
 
 ## 2. Design Constitution & Feature Admission Rubric
 
-### 2.1 Seven Non-Negotiable Principles
+### 2.1 Ten Non-Negotiable Principles
 
-Every design choice and PR in `agentlang` MUST preserve all seven invariants:
-
-1. **Static Safety Before Execution**
-   Memory safety, ownership, second-class borrow rules, capability boundaries, and live schema compatibility are checked **statically before a single instruction of a patch runs**. Never rely on "hope the ABI matches."
-2. **Zero Garbage Collection, Zero Steady-State Patch Overhead**
-   No tracing or stop-the-world GC. Inside hot loops, compiled code executes straight native instructions. Live patchability costs at most **one predicted-not-taken atomic check** at explicit `update_point` boundaries (inspired by *Kitsune*, `research/02-kitsune-dsu-hayden-hicks.pdf`).
+1. **Static Safety Before Execution, Enforced at the Trust Boundary**
+   Memory safety, ownership, second-class borrow rules, capability boundaries, and live schema compatibility are checked statically before a single instruction of a patch runs. The component that *loads* code must be able to rely on that check: v0.1 states its trust model explicitly (§8.5); the target architecture verifies inside the trusted loader.
+2. **Zero Garbage Collection, Honest Overhead**
+   No tracing or stop-the-world GC. *Patchability* costs one predicted-not-taken atomic check per update point. *Safety* costs explicit dynamic checks (integer overflow, bounds, handle generation), and one load-and-branch safepoint poll per loop back-edge and per function entry, where the stack check also happens (§7.4). These costs are stated, measured (benchmark suite), and never hidden.
 3. **No State Spill (Explicit Cell Ownership)**
-   Inspired by *Theseus OS* (`research/01-theseus-osdi2020-boos.pdf`): every `cell` explicitly owns its entire persistent state in one root `state` type. Hidden mutable global variables and cross-cell raw pointer aliasing are forbidden.
-4. **Second-Class Borrows Only (No Escaping References, No `'a` Lifetime Soup)**
-   Inspired by *Second-Class Values* (`research/03-second-class-values-osvald-rompf-2016.pdf`) and *Mutable Value Semantics* (`research/04-mutable-value-semantics-racordon-2022.pdf`): references (`in` / `inout`) are stack-bounded and can **never** be stored in structs, arrays, heaps, or returned from functions. Persistent graphs/collections use typed `Arena<T>` + generational `Handle<T>`. Consequently, at every `update_point`, **zero borrows exist on the cell state** — making live memory migration provably free of dangling pointers.
-5. **State Migration Is a First-Class Type-Checked Construct**
-   Changing the layout of any live type requires an explicit `migrate OldType#hash -> NewType` function verified by the compiler against the **exact running `type_hash`**. No untyped byte-casting, no unverified layout shifts.
-6. **Self-Describing Artifacts (Code + Live Schema IDL)**
-   The compiler never emits an opaque binary alone. Every build and every patch emits a verified **Cell Bundle** pairing native machine code with a machine-readable **Live Schema IDL (`manifest.json`)**: exact type hashes, field byte offsets, sizes, alignments, function signatures, capabilities, and canonical IR hash.
-7. **Defense in Depth: Static Proofs + Runtime Invariants + Atomic Rollback**
-   Types prevent memory corruption, data races, and schema mismatches; they cannot prevent *domain logic bugs* (e.g., setting `zoom = -1.0` or entering an infinite loop). Therefore every `cell` supports declarative `invariant` predicates plus a runtime fault/deadline watchdog. Any migration fault, invariant violation, signal crash, or probation timeout triggers an **automatic atomic rollback** to the previous code generation and pre-patch state snapshot.
+   Inspired by *Theseus OS*: every `cell` owns its entire persistent state in one root `state` type. Hidden mutable globals, cross-cell pointers, raw pointers, and code addresses in state are forbidden. Consequently a cell's state is relocatable, cloneable, serializable, and checkpointable by construction.
+4. **Second-Class Borrows Only; Quiescence = Empty Cell Stack**
+   Inspired by *Second-Class Values* and *Mutable Value Semantics*: references (`in` / `inout`) exist only for the duration of a call and can never be stored or returned. Persistent graphs use `Arena<T>` + generational `Handle<T>`. Update points exist **only** between entry-point invocations, when no cell code is on the stack — so zero borrows and zero old-code frames exist at every update point.
+5. **State Migration Is First-Class, Type-Checked, and Non-Destructive**
+   Changing any live type requires a migration — written as a `migrate` block or derived by the compiler from one (§4.9) — verified against the **exact running `type_hash`**. Migration receives the old state read-only and builds the new state; the old state is never modified and *is* the rollback snapshot. Unchanged parts are derived by the compiler, never by untyped byte copying.
+6. **Self-Describing Artifacts That the Runtime Actually Uses**
+   Every build emits a **Cell Bundle**: native code + Live Schema IDL + canonical IR + canonical source. The running process carries all of them. The runtime uses the embedded type tables for inspection, cloning, and checkpointing instead of trusting generated per-cell code for those tasks.
+7. **Defense in Depth: Static Proofs + Language Traps + Invariants + Atomic Rollback**
+   Types cannot prevent domain bugs. Every cell supports `invariant` predicates; every dynamic check failure is a **trap** that is contained; every patch runs through a probation window; any failure rolls back code and state atomically. Outside probation a fault parks the cell instead of killing the process.
+8. **No Undefined Behavior: Every Operation Yields a Value or a Trap**
+   Every operation of the language has fully defined behavior on every target: it produces a value or raises a synchronous, recoverable trap. Correctness never depends on hardware exceptions (integer division by zero does not trap on ARM64 or RISC-V), on C undefined behavior, or on asynchronous unwinding.
+9. **No Ambient Authority**
+   All effects enter a cell through capabilities resolved by the host's import table. A cell cannot name an arbitrary native symbol; `extern` declarations are checked against the platform manifest, and granted capabilities are recorded and can only grow by an explicit operator grant.
+10. **Durable, Replayable Lineage**
+    Every committed generation is recorded in an append-only, content-addressed store; restart resumes the latest committed generation. A cell's behavior is a deterministic function of its state, its entry arguments, and the results of capability calls, so executions can be recorded and replayed.
 
 ### 2.2 Explicit Non-Goals (Do Not Add These)
 
-The following features fundamentally conflict with `agentlang`'s constitution and MUST be rejected:
-
-- **Tracing/compacting Garbage Collector** (breaks deterministic real-time frame budgets and bare-metal path).
-- **First-class escaping references or Rust-style `'a` lifetime parameter graphs** (destroys the empty-borrow-set guarantee at `update_point` and explodes compiler/migration complexity).
-- **Text-based preprocessor macros (`#define`), header files, or implicit type coercions** (breaks 1:1 IR bijection and creates opaque failure modes for agents).
-- **Untyped string `eval` or unverified `dlopen` symbol patching** (defeats static verification).
-- **Hidden mutable global state** (causes *state spill* and breaks atomic cell snapshots/rollbacks).
-- **Syntactic sugar that breaks canonical 1:1 round-tripping** between surface syntax and the typed AST/IR.
-- **Heavy runtime dependencies** (the target runtime MUST remain tiny, zero-dependency, portable C17).
+- **Tracing/compacting Garbage Collector.**
+- **First-class escaping references or Rust-style `'a` lifetime parameter graphs.**
+- **Text-based preprocessor macros, header files, or implicit type coercions.**
+- **Untyped string `eval` or unverified `dlopen` symbol patching.** (Typed, verified `eval` is a goal, §8.6.)
+- **Hidden mutable global state.**
+- **Syntactic sugar that breaks canonical round-tripping** between surface syntax and the typed IR.
+- **Heavy runtime dependencies** (the runtime stays tiny, zero-dependency, portable C17).
+- **Mid-function update points / control-flow migration.** Swapping code underneath an active stack frame (the hard part of *Kitsune*-style DSU) is out of scope. Long-running work must be structured as repeated entry-point invocations.
+- **Asynchronous unwinding as a correctness mechanism.** `siglongjmp` out of a signal handler that interrupted arbitrary code is a last-resort backstop for unverified native code only (§7.4), never the way verified code is stopped.
+- **Raw pointers, function pointers, or code addresses in cell state or in values handed to native code.**
+- **User-declared bindings to arbitrary native symbols.**
+- **Exceptions / stack unwinding in the language.** Recoverable conditions are values (`Option`); unrecoverable ones are traps.
 
 ### 2.3 Feature Admission Rubric (Gate for Every Future Feature)
 
-Before adding *any* feature to `agentlang`, evaluate it against all five questions. A single **"No"** means the feature must be redesigned or rejected:
+A single **"No"** means the feature must be redesigned or rejected:
 
 | # | Question | Required Answer |
 |---|----------|-----------------|
-| 1 | **Zero-GC & Quiescence:** Can every live instance of this feature be deterministically snapshotted, migrated at an `update_point`, and freed without a tracing GC? | **Yes** |
-| 2 | **Second-Class Safety:** Does this preserve non-escaping borrows (zero live pointers into cell state at `update_point`)? | **Yes** |
-| 3 | **Content-Addressed Clarity:** Does this have a single canonical representation in the typed IR with a deterministic hash and explicit layout in the Live Schema IDL? | **Yes** |
-| 4 | **Capability Honesty:** Are all side effects, IO, and FFI interactions explicitly visible in `caps` signatures? | **Yes** |
-| 5 | **Agent Ergonomics:** Does this reduce ambiguity and produce exact, actionable structured JSON diagnostics on error rather than adding human-only syntactic cleverness? | **Yes** |
+| 1 | **Zero-GC & Quiescence:** Can every live instance be deterministically snapshotted, migrated at an update point, and freed without a tracing GC? | **Yes** |
+| 2 | **Second-Class Safety:** Does this preserve non-escaping borrows and an empty cell stack at update points? | **Yes** |
+| 3 | **Content-Addressed Clarity:** Is there a single canonical representation in the typed IR with a deterministic hash and an explicit layout in the Live Schema IDL? | **Yes** |
+| 4 | **Capability Honesty:** Are all effects visible in `caps` signatures and resolved through the host import table (no ambient authority)? | **Yes** |
+| 5 | **Agent Ergonomics:** Does this reduce ambiguity and produce exact, actionable structured diagnostics rather than human-only cleverness? | **Yes** |
+| 6 | **Defined Behavior:** Does every operation it adds yield a value or a synchronous trap on all targets, with no reliance on C undefined behavior or hardware exceptions? | **Yes** |
+| 7 | **Durable & Deterministic:** Can its state be checkpointed and restored, and is all of its nondeterminism routed through capabilities? | **Yes** |
 
 ---
 
-## 3. Two-Layer Program Representation (Graph IR + Bijective Surface)
+## 3. Two-Layer Program Representation (Typed IR + Bijective Surface)
 
-A common misconception from Lisp is that parentheses alone equal "code as data." In untyped Lisp, S-expressions are merely an untyped concrete syntax tree — types, layouts, ownership, and effects are absent.
+A common misconception from Lisp is that parentheses alone equal "code as data." In untyped Lisp, S-expressions are an untyped concrete syntax tree — types, layouts, ownership, and effects are absent.
 
-`agentlang` separates **canonical truth** from **human/agent text projection**:
+`agentlang` separates **canonical truth** from **text projection**:
 
-### Layer 1: Canonical Content-Addressed Typed Program Graph (IR)
+### Layer 1: Canonical Content-Addressed Typed IR
 
-The true program is a **typed, versioned semantic graph** serialized deterministically as canonical JSON (and in future versions compact binary CBOR/capnp):
+The true program is a typed, name-resolved, **structured** tree (it preserves source-level control structure; it is not a CFG), serialized as canonical JSON (`ir.json`).
 
-- Every top-level definition (`struct`, `enum`, `cell`, `fn`, `migrate`, `extern`) has a deterministic **Content Hash** (SHA-256 / BLAKE3; abbreviated to 8–16 hex chars in diagnostics, full 64 hex chars in manifests):
-  - **`type_hash(T)`**: Hash of canonical type kind, name, field names in declaration order, field `type_hash`es, byte size, alignment, and exact field byte offsets. Any memory layout or semantic field change produces a new `type_hash`.
-  - **`fn_sig_hash(f)`**: Hash of function name, parameter modes (`in` / `inout` / `move` / `val`), parameter `type_hash`es, return `type_hash`, and sorted `caps` set.
-  - **`fn_body_hash(f)`**: Hash of the canonical typed IR of the function body (independent of whitespace or comments).
-  - **`cell_schema_hash(c)`**: Hash of cell name, `state` `type_hash`, declared `caps`, and invariant signature hashes.
-- **Why this matters:**
-  - Patches are **typed graph transactions** anchored to an exact `base_state_hash`, not fragile text line-diffs.
-  - Agents can query the running program like a database (types, offsets, callers, capabilities, invariants).
-  - Multiple historical generations coexist cleanly by hash with zero symbol collision (inspired by *Unison*).
+**Canonical JSON** (the only encoding ever hashed): UTF-8, no insignificant whitespace, object keys sorted by byte order, integers in decimal, no floating-point numbers (float literals are stored as strings of their IEEE-754 bit pattern in hex), no duplicate keys. Hash function: **SHA-256**, lowercase hex. Machine artifacts always carry the full 64 hex characters; surface syntax and diagnostics may abbreviate to a prefix of at least 8 characters, which must match exactly one candidate.
+
+Hashes (each preimage is a canonical JSON object carrying a domain tag such as `"agentlang":"type/v1"`):
+
+- **`type_hash(T)`** — identifies a value layout:
+  - primitive: its name;
+  - `struct`: name, `copy` flag, size, alignment, and for every field in declaration order its name, `type_hash`, and byte offset;
+  - `enum`: name and variant names in declaration order (representation is always `u32`);
+  - `[T; N]`: `type_hash(T)` and `N`; `Option<T>`: `type_hash(T)`; `Arena<T>`: `type_hash(T)`;
+  - **`Handle<T>`: the canonical type *name* of `T`, not its hash.** A handle is `{index, gen}` regardless of `T`'s layout. Hashing by name breaks the cycle in self-referential types (`struct Node { next: Option<Handle<Node>> }`) and correctly says that a struct holding handles does not change layout when `T` does.
+- **`fn_sig_hash(f)`** — qualified name, parameter modes and `type_hash`es (parameter names excluded), return `type_hash`, sorted `caps`.
+- **`fn_body_hash(f)`** — canonical IR of the body: types by `type_hash`, callees by qualified name (shallow), local names included, comments and spans excluded.
+- **`ir_hash`** — SHA-256 of the complete canonical `ir.json` (every definition, including doc comments and comments; excluding spans, file paths, and lineage). The order of top-level items and of cell members is part of `ir.json`, and therefore of `ir_hash`. It identifies exactly the program text an agent saw, and is the anchor for patches (§4.3). The `ir.json` file in a bundle is exactly this canonical serialization — it contains no spans, paths, or lineage — so `sha256(ir.json) == ir_hash`. Lineage (`base_ir_hash`) lives in the manifest and the descriptor.
+
+Why this matters:
+- Patches are **typed transactions anchored to an exact base program** (`ir_hash`), not text diffs; two agents cannot silently overwrite each other (§5.6).
+- Agents can query the running program like a database.
+- Generations coexist by hash with zero symbol collision.
 
 ### Layer 2: Bijective Surface Syntax (`.al`)
 
-To maximize accuracy and token efficiency for LLMs while preserving zero-ambiguity parsing, `agentlang` defines a **compact, strictly regular block syntax** (`.al` files):
-
-- **1:1 Bijection:** Every `.al` program parses into an exact AST and formats back to canonical `.al` deterministically (`agentlang fmt` is idempotent).
-- **No nesting-count traps:** Braced blocks avoid deeply nested Lisp `)))))))` counting errors in long functions while keeping grammar tiny and LL(1)/recursive-descent clean.
-- **Lossless Views:**
-  - `agentlang ir <file.al> --json` emits the canonical typed IR graph.
-  - `agentlang fmt <file.al>` renders canonical `.al` from `.al` or IR.
-  - `agentlang pseudocode <file.al>` (optional view) prints an annotated human summary (showing inferred layouts, ownership moves, capabilities, and hashes).
+- **Round-trip:** every `.al` program parses to an AST and formats back to canonical `.al` deterministically; `agentlang fmt` is idempotent and **lossless, including comments** (§4.5).
+- **Comments are data.** `///` doc comments and `//` comments attach to the following item, field, variant, or statement. They are stored in the IR as non-semantic trivia (excluded from the per-definition hashes, included in `ir_hash`), so the intent written next to the code survives in the running process and comes back out of `agentlang source`.
+- **What the IR keeps of a literal:** its value, its type, whether a type suffix was written, and its radix. `_` separators and redundant parentheses are not recorded. Consequently `agentlang fmt` of a file and `agentlang source` of the process built from it produce the same bytes, and both are covered by `ir_hash`.
+- **Views:** `agentlang ir` emits the canonical IR; `agentlang fmt` renders canonical `.al`; `agentlang source <target>` renders the canonical `.al` of a *running* process. Spans in trap sites and in diagnostics about inherited definitions refer to that canonical rendering, so they are reproducible by anyone.
 
 ---
 
 ## 4. Language Specification (Prototype v0.1)
 
-This section defines the exact language surface for **v0.1**. Everything outside this specification is deferred to v0.2+ (see Section 10).
+Everything outside this section is deferred (§10). Section 4.5 is the complete grammar; 4.7–4.9 give the semantics.
 
 ### 4.1 Type System
 
 #### Primitive Scalar Types (all `Copy`)
-- `void` (unit / no value)
-- `bool` (`true`, `false`)
-- Signed integers: `i8`, `i16`, `i32`, `i64`
-- Unsigned integers: `u8`, `u16`, `u32`, `u64`, `usize`
-- Floating point: `f32`, `f64`
+- `bool`
+- Signed integers `i8 i16 i32 i64`; unsigned integers `u8 u16 u32 u64 usize` (`usize` is 64 bits; v0.1 supports LP64 little-endian targets only, checked at build time)
+- Floating point `f32 f64` (IEEE-754 binary32/binary64, round-to-nearest-even)
+- `void` is not a type; it is only the return marker of functions that return nothing.
 
-*Rule:* **Zero implicit numeric conversions.** Casting is always explicit: `cast<f64>(x)`.
+**Zero implicit conversions.** Conversions are explicit: `cast<T>(x)` (value-preserving or trap) and `truncate<T>(x)` (modular), see §4.8.
 
 #### Composite & Managed Types
-- **`struct Name { field: Type, ... }`** — C-compatible deterministic layout (`repr(C)` alignment & padding rules, verified via emitted `_Static_assert` against the compiler's layout engine!).
-  - A `struct` is `Copy` if and only if all of its fields are `Copy`. Otherwise it is `Owned` (single-owner, affine move semantics).
-- **`enum Name { VariantA, VariantB, ... }`** — v0.1 supports C-like discriminated enums (`u32` tag); payload-carrying tagged unions are planned for v0.2.
-- **Fixed Arrays `[T; N]`** — inline value array of compile-time constant length `N`; bounds-checked indexing (checked statically where constant, trapped cleanly at runtime otherwise).
-- **`Arena<T>` (Owned, Zero-GC Slab)** — owns a dynamically growable contiguous slab of slots for `T` with per-slot 32-bit generation counters and a free list. `Arena<T>` is `Owned` (never `Copy`) and deterministically freed when its owner drops or is migrated.
-- **`Handle<T>` (`Copy`, 64-bit `{ index: u32, gen: u32 }`)** — safe generational reference into an `Arena<T>`. Can be freely stored in structs, copied, and serialized! Dereferencing via `arena_get(in arena, h)` / `arena_get_mut(inout arena, h)` checks generation and yields a second-class borrow or fails safely.
-- **`Option<T>`** — built-in `Some(v)` / `None` type for fallible lookups (e.g., `Handle<T>` dereference) without null pointers!
+- **`struct Name { field: Type, ... }`** — C layout (natural alignment and padding), proven by emitted `_Static_assert`s. At least one field (`E_EMPTY_STRUCT`; C17 has no empty structs). `Copy` iff all fields are `Copy`, otherwise `Owned` (single owner, affine moves).
+- **`enum Name { A, B, ... }`** — C-like, at least one variant, represented as `u32` with discriminants `0, 1, …` in declaration order. Values are written `Name::A`. Payload-carrying variants are v0.2.
+- **`[T; N]`** — inline array, `N ≥ 1`; indexing takes `usize` and is bounds-checked (compile-time error for constant out-of-range indices, `TRAP_INDEX_OOB` otherwise).
+- **`Arena<T>`** — owned, growable slab of `T` slots with per-slot generations. `T` must be `Copy` in v0.1 (`E_ARENA_ELEM_NOT_COPY`), so an arena is a flat buffer: cloning it is a memory copy and no element destructors exist. `Arena<T>` itself is `Owned`.
+- **`Handle<T>`** — `Copy`, 8 bytes `{ index: u32, gen: u32 }`, a generational reference into some `Arena<T>`. Comparable with `==` / `!=`. There is no null handle; use `Option<Handle<T>>`.
+- **`Option<T>`** — `Some(v)` / `None`; `T` must be `Copy` in v0.1. Layout `{ u8 tag; T value; }` with C padding.
+- **`str`** — immutable UTF-8 text. In v0.1 it exists only as string literals passed to `in str` parameters of platform imports (logging). It cannot be stored.
+
+A handle does not record *which* arena it came from. Using a handle with a different arena of the same element type is memory-safe (the generation check still applies) but is a logic error the compiler does not detect in v0.1.
 
 ### 4.2 Parameter Passing Modes
 
-Every function parameter explicitly declares its passing mode (no hidden copies or hidden aliasing):
+Every parameter declares its mode, and **every call site repeats it**, so aliasing is visible where it happens:
 
-| Mode | Meaning | Allowed Types | Escapes? |
-|------|---------|---------------|----------|
-| *(default / `val`)* | By value (copy for `Copy` types) | `Copy` types | Yes (copied) |
-| `move` | Ownership transfer; invalidates caller binding | `Owned` (or `Copy`) | Yes (transferred) |
-| `in` | Immutable second-class borrow (read-only view) | Any | **Never** |
-| `inout` | Exclusive mutable second-class borrow | Any | **Never** |
+| Mode | Declaration | Call site | Meaning | Escapes? |
+|------|-------------|-----------|---------|----------|
+| by value | `x: T` | `f(e)` | Copy (`Copy` types only) | Yes (copied) |
+| `move` | `move x: T` | `f(e)` — an owned *place* is written `move p` | Ownership transfer | Yes (transferred) |
+| `in` | `in x: T` | `f(in e)` | Immutable second-class borrow; `e` may be a place or a temporary | **Never** |
+| `inout` | `inout x: T` | `f(inout p)` | Exclusive mutable second-class borrow of a mutable place | **Never** |
+
+`move p` is an expression: it yields the value of the `Owned` place `p` and leaves `p` *moved-out*. It is required wherever an `Owned` place is used as a value (argument, initializer, `return`). Only whole local bindings and `move` parameters can be moved; moving out of a field, element, or borrow is an error (`E_PARTIAL_MOVE`). Use the built-in `swap` to exchange owned fields.
 
 ### 4.3 Top-Level Declarations
 
-1. **`struct` / `enum`**: Pure type definitions.
-2. **`cell`**: Declares a living stateful unit:
-   - `state: StateStruct` — exact root state type.
-   - `caps: [cap1, cap2, ...]` — maximum capability ceiling granted to this cell.
-   - `invariant: <pure bool expr>` (0 or more) — boolean predicates over `in state` checked immediately after `init`, after every `migrate`, and after probation ticks.
-   - Lifecycle hooks bound to the cell: `cell.init`, `cell.step`, optional `cell.destroy`.
-3. **`fn`**: Top-level or cell-namespaced function (`fn app.step(...) caps [...] -> RetType { ... }`).
-   - Omitting `caps [...]` means **pure** (`caps: []`).
-4. **`migrate`**: First-class typed state transformation for live upgrades:
+1. **`struct` / `enum`** — type definitions.
+2. **`cell`** — a living stateful unit:
    ```text
-   migrate OldState#<hash> -> NewState (old) {
-       NewState { ... }
+   cell counter {
+       state: CounterState;
+       caps: [log];
+       invariant: state.step_size > 0;
    }
    ```
-   - `migrate` MUST be pure (only `caps: []` and arena migration helpers allowed — no network/disk IO during an atomic swap).
-   - `old` is an immutable view (`in OldState`) of the live pre-patch state (or `move OldState` when transferring owned `Arena`s).
-5. **`extern`**: Explicit capability-gated C-FFI declaration:
+   - `state` names the root state type. `caps` is the capability ceiling the cell *requests*. Zero or more `invariant`s are pure `bool` expressions in which the predefined name `state` denotes the cell state (read-only).
+   - Lifecycle hooks, with fixed signatures:
+     - `fn c.init() caps [...] -> State` — required.
+     - `fn c.step(inout s: State, dt: f64) caps [...] -> void` — required.
+     - `fn c.destroy(inout s: State) caps [...] -> void` — optional; runs once at an orderly shutdown on the current state (§8.2 `shutdown`), never on snapshots and never on a parked cell.
+   - Any other function named `c.f` whose first parameter is `in s: State` or `inout s: State` is an **entry**: it can be invoked through `call` (§8.6). v0.1 has exactly one `cell` per program.
+3. **`fn`** — `fn name(params) caps [...] -> Ret { ... }`. Omitting `caps` means pure. Recursion is allowed (bounded by the stack check, §4.8).
+4. **`extern`** — an import from the host platform:
    ```text
    extern "C" fn al_clock_now_ns() caps [clock] -> u64;
+   extern "C" fn al_log_str(in msg: str) caps [log] -> void;
+   extern "C" fn al_sqrt_f64(x: f64) -> f64;
    ```
-   - Only callable by functions that declare the matching capability!
-   - `extern` parameters and return types must be C-ABI-safe (`Copy` scalars, C-layout structs, opaque handles).
-6. **`patch`**: Atomic live-update transaction targeting a running cell:
+   An `extern` is **not** a way to bind an arbitrary C symbol. It must match an entry of the **platform manifest** (§8.5) exactly — name, signature, capability (`E_EXTERN_UNKNOWN`, `E_EXTERN_SIG_MISMATCH`, `E_EXTERN_CAP_MISMATCH`). Parameters and results are scalars or `in str`. Imports without a capability are pure and may be called from pure code.
+5. **`patch`** — an atomic live-update transaction against a running cell:
    ```text
-   patch <cell_name> {
-       // Optional updated struct/enum definitions
-       // Mandatory migrate block if state type_hash changed
-       // Optional updated invariant expressions
-       // Updated or newly added fn definitions
+   patch counter base #4be1c0a7 {
+       // replaced or new struct / enum / fn / extern definitions
+       // migrate blocks (§4.9)
+       // cell members: state: T;   caps: [...];   invariant: e;
+       // removals: remove fn helper;  remove struct Old;
    }
    ```
+   - `base #<hash>` is mandatory: the `ir_hash` (prefix) of the program the patch was written against. The patch applies only if that is still the running program (`E_PATCH_STALE_BASE`).
+   - A definition with an existing name replaces it; a new name is added; `remove` deletes. `state:` changes the root state type, `caps:` replaces the requested ceiling. If the patch contains at least one `invariant`, its invariants replace the whole invariant list; otherwise invariants are inherited.
+   - The result of merging the patch into its base is a complete program that is checked in full (§5.6).
+6. **`migrate`** — only inside a `patch`; see §4.9.
 
-### 4.4 Explicit `update_point`
+### 4.4 Quiescence: Update Points
 
-A cell's driver loop (either managed by the host runner calling `cell.step` once per tick, or inside an explicit cell loop) marks quiescent boundaries with `update_point;`.
-- **In v0.1 host-driven cells:** the host runtime executes an implicit `update_point` between every `cell.step(inout state, dt)` invocation — giving zero-boilerplate quiescence for tick/frame-based apps, servers, and GUI loops.
-- **Inside user loops:** `update_point;` is statically verified to have **zero active borrows** on `cell.state` in scope.
+An **update point** is the moment between two entry-point invocations of a cell (`init`, `step`, `destroy`, entries, eval/exec units). At that moment no cell code is on the stack, therefore no borrow exists and no frame of old code can observe a swap. The host services all control-plane requests (inspect, state, eval, patch, rollback, …) at update points, on the cell's own thread.
 
-### 4.5 Concrete v0.1 EBNF Grammar
+There is **no `update_point` statement**. The word is reserved. A statement form would have to solve control-flow migration for the frames that are active when the swap happens; and any function that can reach it is, directly or through its callers, holding the state borrow, so the quiescence rule could never be satisfied. Work that needs to be interruptible is written as many short `step`s.
 
+To stop a `step` that does not return, the host raises `TRAP_INTERRUPT` / `TRAP_DEADLINE` at the next safepoint (§7.4); the cell is then parked at an update point (§7.5).
+
+### 4.5 Grammar
+
+#### Lexical structure
+- Source is UTF-8. Identifiers: `[A-Za-z_][A-Za-z0-9_]*`, except the single character `_`, which is its own token (the wildcard pattern) and never an identifier.
+- Reserved words: `struct enum cell fn extern patch migrate in inout move let mut if else while for match return break continue assert true false cast truncate Some None void update_point`, plus all primitive type names and `Arena Handle Option str`.
+- Contextual words — special only in the positions the grammar gives them, ordinary identifiers everywhere else (so a field may be called `state` or `base`): `state caps invariant base remove handles`. Built-in function names (§4.7) and `handles` cannot be used for user functions (`E_RESERVED_NAME`).
+- In a type, `>>` closes two angle brackets (`Option<Handle<Node>>`): the parser splits the token when it expects `>`.
+- Integer literals: decimal `42`, hex `0x2A`, binary `0b101010`, `_` separators allowed, optional type suffix (`42u8`). Float literals: `1.0`, `1e-3`, `2.5e10`, optional suffix (`1.5f32`). A float literal has a `.` followed by at least one digit, or an exponent — so `0..10` is two integers and a range, and `1.` is not a literal.
+- String literals: `"..."` with escapes `\n \t \r \\ \" \0 \xNN \u{H…}`.
+- `HASH`: `#` followed by 8 to 64 lowercase hex digits.
+- Comments: `// …` and `/// …` (doc) to end of line. There are no block comments. A comment attaches as *leading* trivia to the next item, field, variant, cell member, patch item, match arm, or statement, or as *trailing* trivia when it follows one of those on the same line. Comments in other positions are re-attached as leading trivia of the enclosing statement or item. Comments before a closing `}` attach to the enclosing block.
+- Nesting depth of expressions, types, and blocks is limited to 128 (`E_PARSE_TOO_DEEP`), so no input can exhaust the parser's stack.
+
+#### Syntax
 ```ebnf
 program        := item* EOF ;
-item           := struct_decl | enum_decl | cell_decl | fn_decl
-                | migrate_decl | extern_decl | patch_decl ;
+item           := struct_decl | enum_decl | cell_decl | fn_decl | extern_decl | patch_decl ;
 
-struct_decl    := "struct" IDENT "{" field_list? "}" ;
-field_list     := field ("," field)* ","? ;
+struct_decl    := "struct" IDENT "{" (field ("," field)* ","?)? "}" ;
 field          := IDENT ":" type ;
-
-enum_decl      := "enum" IDENT "{" ident_list? "}" ;
-ident_list     := IDENT ("," IDENT)* ","? ;
+enum_decl      := "enum" IDENT "{" IDENT ("," IDENT)* ","? "}" ;
 
 cell_decl      := "cell" IDENT "{" cell_member* "}" ;
-cell_member    := "state" ":" IDENT ","?
-                | "caps" ":" "[" ident_list? "]" ","?
-                | "invariant" ":" expr ","? ;
+cell_member    := "state" ":" IDENT ";"
+                | "caps" ":" "[" ident_list? "]" ";"
+                | "invariant" ":" expr ";" ;
+ident_list     := IDENT ("," IDENT)* ","? ;
 
-fn_decl        := "fn" qname "(" param_list? ")" caps_clause? "->" type block ;
-extern_decl    := "extern" STRING "fn" IDENT "(" param_list? ")" caps_clause? "->" type ";" ;
-caps_clause    := "caps" "[" ident_list? "]" ;
-param_list     := param ("," param)* ","? ;
-param          := param_mode? IDENT ":" type ;
-param_mode     := "in" | "inout" | "move" ;
-
-migrate_decl   := "migrate" IDENT "#" HEXHASH "->" IDENT "(" IDENT ")" block ;
-
-patch_decl     := "patch" IDENT "{" patch_item* "}" ;
-patch_item     := struct_decl | enum_decl | migrate_decl | fn_decl | invariant_item ;
-invariant_item := "invariant" ":" expr ";" ;
-
-type           := IDENT
-                | "[" type ";" INT "]"
-                | "Arena" "<" type ">"
-                | "Handle" "<" type ">"
-                | "Option" "<" type ">" ;
-
-block          := "{" stmt* expr? "}" ;
-stmt           := let_stmt | assign_stmt | if_stmt | while_stmt
-                | return_stmt | update_stmt | expr_stmt ;
-let_stmt       := "let" "mut"? IDENT (":" type)? "=" expr ";" ;
-assign_stmt    := lvalue "=" expr ";" ;
-if_stmt        := "if" expr block ("else" (if_stmt | block))? ;
-while_stmt     := "while" expr block ;
-return_stmt    := "return" expr? ";" ;
-update_stmt    := "update_point" ";" ;
-expr_stmt      := expr ";" ;
-
-lvalue         := IDENT ("." IDENT | "[" expr "]")* ;
+fn_decl        := "fn" qname "(" params? ")" caps_clause? "->" ret_type block ;
+extern_decl    := "extern" STRING "fn" IDENT "(" params? ")" caps_clause? "->" ret_type ";" ;
 qname          := IDENT ("." IDENT)? ;
+caps_clause    := "caps" "[" ident_list? "]" ;
+params         := param ("," param)* ","? ;
+param          := ("in" | "inout" | "move")? IDENT ":" type ;
+ret_type       := "void" | type ;
+
+patch_decl     := "patch" IDENT "base" HASH "{" patch_item* "}" ;
+patch_item     := struct_decl | enum_decl | fn_decl | extern_decl
+                | migrate_decl | cell_member | remove_item ;
+migrate_decl   := "migrate" IDENT HASH "->" IDENT "(" IDENT ")" block ;
+remove_item    := "remove" ("fn" qname | "struct" IDENT | "enum" IDENT | "extern" IDENT) ";" ;
+
+type           := PRIM | "str" | IDENT HASH?
+                | "[" type ";" INT "]"
+                | "Arena" "<" type ">" | "Handle" "<" type ">" | "Option" "<" type ">" ;
+
+block          := "{" stmt* "}" ;
+stmt           := let_stmt | assign_stmt | if_stmt | while_stmt | for_stmt | match_stmt
+                | return_stmt | break_stmt | continue_stmt | assert_stmt | expr_stmt ;
+let_stmt       := "let" "mut"? IDENT (":" type)? "=" expr ";" ;
+assign_stmt    := place assign_op expr ";" ;
+assign_op      := "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
+if_stmt        := "if" cond block ("else" (if_stmt | block))? ;
+while_stmt     := "while" cond block ;
+for_stmt       := "for" IDENT "in" for_iter block ;
+for_iter       := cond ".." cond | "handles" "(" "in" place ")" ;
+match_stmt     := "match" cond "{" match_arm+ "}" ;
+match_arm      := pattern "=>" block ","? ;
+pattern        := IDENT HASH? "::" IDENT | "Some" "(" IDENT ")" | "None" | "_" ;
+return_stmt    := "return" expr? ";" ;
+break_stmt     := "break" ";" ;
+continue_stmt  := "continue" ";" ;
+assert_stmt    := "assert" expr ";" ;
+expr_stmt      := call ";" ;
+
+place          := IDENT ("." IDENT | "[" expr "]")* ;
+cond           := expr ;   (* contains no struct literal outside parentheses or brackets *)
+
+expr           := or_expr ;
+or_expr        := and_expr ("||" and_expr)* ;
+and_expr       := cmp_expr ("&&" cmp_expr)* ;
+cmp_expr       := bor_expr (("==" | "!=" | "<" | "<=" | ">" | ">=") bor_expr)? ;
+bor_expr       := bxor_expr ("|" bxor_expr)* ;
+bxor_expr      := band_expr ("^" band_expr)* ;
+band_expr      := shift_expr ("&" shift_expr)* ;
+shift_expr     := add_expr (("<<" | ">>") add_expr)* ;
+add_expr       := mul_expr (("+" | "-") mul_expr)* ;
+mul_expr       := unary_expr (("*" | "/" | "%") unary_expr)* ;
+unary_expr     := ("-" | "!" | "~") unary_expr | "move" place | postfix_expr ;
+postfix_expr   := primary ("." IDENT | "[" expr "]")* ;
+primary        := INT | FLOAT | STRING | "true" | "false"
+                | IDENT | call
+                | IDENT HASH? "::" IDENT
+                | IDENT "{" struct_body? "}"
+                | "[" expr ";" INT "]" | "[" expr ("," expr)* ","? "]"
+                | ("cast" | "truncate") "<" type ">" "(" expr ")"
+                | "Some" "(" expr ")" | "None"
+                | "migrate" "(" "in" place ")"
+                | "(" expr ")" ;
+call           := qname "(" (arg ("," arg)* ","?)? ")" ;
+arg            := ("in" | "inout")? expr ;
+field_init     := IDENT ":" expr ;
+struct_body    := field_init ("," field_init)* ("," (".." IDENT)?)? | ".." IDENT ;
 ```
+
+Notes:
+- All binary operators are left-associative except comparisons, which do not chain (`a < b < c` is a syntax error). Precedence, loosest to tightest: `||`, `&&`, comparison, `|`, `^`, `&`, shifts, `+ -`, `* / %`, unary. Comparisons bind looser than bitwise operators, so `a & b == c` means `(a & b) == c`.
+- Statements that begin with an identifier are parsed as an expression first; if an assignment operator follows, the expression must be a `place`, otherwise it must be a `call` (`E_PARSE_EXPR_STMT`).
+- In a `cond`, an identifier followed by `{` is never the start of a struct literal (`if a < b { … }` compares `a` and `b`); write `(P { x: 1 })` where a literal is needed.
+- `[e; N]` requires `e` to be `Copy`; `e` is evaluated once and copied `N` times.
+- `IDENT HASH` (in types, variant paths, and patterns), `migrate(…)`, and `..old` are only legal inside `migrate` bodies (§4.9) (`E_MIGRATE_ONLY_SYNTAX`). Inside invariants and eval/exec units the identifier `state` is predefined and denotes the cell state: read-only in invariants and `eval` units, an `inout` binding in `exec` units.
 
 ### 4.6 End-to-End Worked Example
 
-#### Initial Program (`counter.al`)
+#### Initial program (`counter.al`)
 
 ```text
+/// Persistent state of the counter cell.
 struct CounterState {
     count: i64,
     step_size: i64,
 }
 
 cell counter {
-    state: CounterState,
-    caps: [clock],
-    invariant: state.step_size > 0,
+    state: CounterState;
+    caps: [];
+    invariant: state.step_size > 0;
 }
 
 fn counter.init() -> CounterState {
-    return CounterState {
-        count: 0,
-        step_size: 1,
-    };
+    return CounterState { count: 0, step_size: 1 };
 }
 
 fn counter.step(inout s: CounterState, dt: f64) -> void {
@@ -292,12 +390,12 @@ fn counter.step(inout s: CounterState, dt: f64) -> void {
 }
 ```
 
-#### Live Patch Transaction (`patch_v2.al`)
+#### Live patch (`patch_v2.al`)
 
-Suppose the running `counter` process currently reports `state_type_hash = 9f3a8c12...` and `count = 420`. The agent decides to add a `multiplier: i64` field and change `step` logic — **without restarting or losing `count = 420`**:
+The running process reports `ir_hash = 4be1c0a7…`, `state_type_hash = 9f3a8c12…`, `count = 420`. The agent adds a field and changes `step` **without restarting or losing `count`**:
 
 ```text
-patch counter {
+patch counter base #4be1c0a7 {
     struct CounterState {
         count: i64,
         step_size: i64,
@@ -308,328 +406,801 @@ patch counter {
     invariant: state.multiplier >= 1;
 
     migrate CounterState#9f3a8c12 -> CounterState (old) {
-        return CounterState {
-            count: old.count,
-            step_size: old.step_size,
-            multiplier: 2,
-        };
+        return CounterState { multiplier: 2, ..old };
     }
 
     fn counter.step(inout s: CounterState, dt: f64) -> void {
-        s.count = s.count + (s.step_size * s.multiplier);
+        s.count = s.count + s.step_size * s.multiplier;
     }
 }
 ```
 
-When submitted via `agentlang patch counter patch_v2.al --json`:
-1. Compiler queries the live process's manifest, verifies `9f3a8c12` matches the active `state_type_hash`, type-checks `migrate` and `counter.step`, verifies second-class borrows and capabilities, and checks layout consistency.
-2. Compiler generates C17 + `_Static_assert` layout guards + auto-generated `al_serialize_state`, compiles `cell_v2.so`, and sends the bundle over the Unix socket.
-3. Host snapshots `V1`, runs `migrate` under fault guard (`count = 420` becomes `{ count: 420, step_size: 1, multiplier: 2 }`), runs both `invariant` checks, swaps atomically, validates probation tick, and returns `{ "ok": true, "old_gen": 1, "new_gen": 2, "migrated": true }`.
+`agentlang patch counter patch_v2.al --json` then:
+1. Fetches the live IR, checks `base`, merges the patch into the base program, and verifies the merged program in full, including the migration plan (§5.6, §4.9).
+2. Generates C17, compiles the bundle, and submits it over the control socket.
+3. The host, at the next update point: gates the bundle (§7.3), runs `migrate` on a read-only view of the old state (`{count: 420, step_size: 1}` becomes `{count: 420, step_size: 1, multiplier: 2}`), checks both invariants, commits, runs the probation tick, and replies with the result `{"old_gen": 1, "new_gen": 2, "migrated": true, "probation_ticks": 1}`. On any failure the old generation and its untouched state continue.
+
+### 4.7 Statements, Expressions & Built-ins
+
+**Bindings.** `let` is immutable, `let mut` mutable; every binding is initialized. By-value and `in` parameters are immutable, `inout` parameters mutable, `move` parameters own their value. Shadowing is not allowed (`E_SHADOW`): a name cannot be bound while another binding of that name — parameter, `let`, loop variable, or pattern variable — is in scope. Disjoint sibling scopes may reuse a name (two successive `for i` loops, two `Some(x)` arms).
+
+**Evaluation order** is strictly left to right for operands and arguments. *Resolving* a place means evaluating its index expressions left to right, and only then performing its bounds and handle checks and computing its address. An assignment evaluates its right-hand side first, then resolves the place, then stores. In a call, all argument expressions are evaluated first (left to right, including the index expressions of `in` / `inout` places); the `in` / `inout` places are resolved afterwards, immediately before control transfers. Together with rule 2 of §5.3 this guarantees that nothing runs between resolving a borrowed place and the callee using it. A compound assignment `p op= e` evaluates `e`, resolves `p` once, and stores `p op e`, with exactly the traps of `op`; it is a distinct IR node, so it round-trips. Assigning to an `Owned` place destroys the previous value first.
+
+**Literal typing.** A suffixed literal has its suffix type. Otherwise a literal takes the type expected by its context (annotation, assignment target, the other operand of a binary operator, the other bound of a `for` range, parameter, field, return type, array index ⇒ `usize`, shift amount ⇒ `u32`); with no expectation it is `i64` or `f64`. A literal that does not fit its type is `E_LITERAL_RANGE` (`-128i8` is checked as one constant). `None` and `arena_new()` require an expected type.
+
+**Operators.** Both operands of a binary operator have the same type.
+- `+ - * / %` on integers and floats (`%` integers only); unary `-` on signed integers and floats.
+- `& | ^ ~ << >>` on integers; the shift amount is `u32`. `>>` is arithmetic for signed and logical for unsigned types.
+- `== != < <= > >=` on same-typed integers and floats; `== !=` also on `bool`, enum values, and handles. Structs, arrays, and options are not comparable in v0.1.
+- `&& || !` on `bool`, short-circuit.
+
+**Control flow.** `if`, `while`, `for`, `match`, `break`, `continue`, `return` are statements; blocks have no value. Every non-`void` function must `return` on all paths, determined structurally (`E_MISSING_RETURN`); a `while` never counts as returning.
+- `for i in lo..hi { }` — `lo` and `hi` have the same integer type and are evaluated once; `i` is immutable; the range is half-open; no iterations if `lo >= hi`.
+- `for h in handles(in a) { }` — visits the occupied slots of arena `a` in ascending slot order, binding `h: Handle<T>`. The slot bound is fixed when the loop starts; each slot is tested when reached. No borrow is held across the body, so the body may read, write, allocate in, and free from `a`. Slots allocated beyond the initial bound are not visited.
+- `match` scrutinizes an enum value or an `Option<T>`. Patterns: `Name::Variant`, `Some(x)`, `None`, `_`. Matches must be exhaustive (`E_MATCH_NOT_EXHAUSTIVE`) and arms must not repeat. Omitting `_` on enums is the recommended style: when a patch adds a variant, the compiler lists every `match` that must be updated.
+- `assert e;` raises `TRAP_ASSERT` if `e` is false.
+
+**Places and moves.** A place is a local or parameter followed by field accesses and index operations. Indexing an array takes `usize`; indexing an arena takes a `Handle<T>` and yields the element as a place (`a[h].pos.x = 1.0;`), raising `TRAP_STALE_HANDLE` if the handle is dead.
+
+Ownership rules for `Owned` values (v0.1: arenas and aggregates containing them): a binding moved on one path must be moved on all paths that join (`E_CONDITIONAL_MOVE`); a binding declared outside a loop cannot be moved inside it (`E_MOVE_IN_LOOP`); use after move is `E_USE_AFTER_MOVE`. Live owned bindings are destroyed at scope exit and before `return`. No drop flags exist at runtime.
+
+**Calls.** `f(args)` or `cell.f(args)`. There are no method calls, function values, or closures in v0.1. The result of a call statement may be discarded.
+
+**Built-ins** (typed specially by the compiler; names are reserved):
+
+| Built-in | Type | Notes |
+|---|---|---|
+| `arena_new()` | `-> Arena<T>` | `T` from the expected type |
+| `arena_alloc(inout a, v)` | `-> Handle<T>` | `TRAP_OOM` on allocation failure or quota |
+| `arena_free(inout a, h)` | `-> bool` | `false` if the handle was already dead |
+| `arena_contains(in a, h)` | `-> bool` | |
+| `arena_get(in a, h)` | `-> Option<T>` | copies the element out; `None` if dead |
+| `arena_len(in a)` | `-> usize` | number of occupied slots |
+| `a[h]` | place of type `T` | `TRAP_STALE_HANDLE` if dead |
+| `is_some(o)`, `is_none(o)` | `-> bool` | |
+| `unwrap(o)` | `-> T` | `TRAP_UNWRAP_NONE` on `None` |
+| `unwrap_or(o, d)` | `-> T` | |
+| `wrapping_add(a, b)`, `wrapping_sub`, `wrapping_mul` | integer `T` | modular arithmetic, never traps |
+| `swap(inout p, inout q)` | `-> void` | exchanges two disjoint places of the same type, `Owned` included |
+| `cast<T>(e)`, `truncate<T>(e)` | `-> T` | §4.8 |
+
+### 4.8 Defined Behavior: Every Operation Yields a Value or a Trap
+
+Principle 8 is implemented here. Nothing below may be left to the C compiler or the CPU.
+
+| Operation | Behavior |
+|---|---|
+| Integer `+ - *`, unary `-` | Mathematically exact result, or `TRAP_INT_OVERFLOW` if it does not fit the type (signed and unsigned alike) |
+| Integer `/`, `%` | `TRAP_DIV_ZERO` if the divisor is 0. `MIN / -1` is `TRAP_INT_OVERFLOW`; `MIN % -1` is `0`. Division truncates toward zero; the remainder has the sign of the dividend |
+| `<<`, `>>` | `TRAP_SHIFT_RANGE` if the amount is ≥ the bit width. Bits shifted out are discarded |
+| `wrapping_*` | Two's-complement modular result |
+| Float arithmetic | IEEE-754; never traps; NaN and infinities propagate. Compiled without contraction or fast-math so results are reproducible |
+| `cast<T>(e)` int → int | The same value, or `TRAP_CAST_RANGE` if not representable |
+| `truncate<T>(e)` int → int | The low bits (modular) |
+| `cast` int → float | Nearest representable value |
+| `cast` float → int | Truncation toward zero, or `TRAP_CAST_RANGE` for NaN or an out-of-range value |
+| `cast` float ↔ float | IEEE conversion |
+| `cast` `bool` → int | `0` / `1`. There is no int → `bool` cast; write `x != 0` |
+| `cast` enum → `u32` | The discriminant. `u32` → enum: the variant, or `TRAP_CAST_RANGE` |
+| Array index | `TRAP_INDEX_OOB` if `i >= N` |
+| Arena place `a[h]` | `TRAP_STALE_HANDLE` if `h` is dead |
+| `unwrap(None)` | `TRAP_UNWRAP_NONE` |
+| `assert false` | `TRAP_ASSERT` |
+| Allocation | `TRAP_OOM` on failure or when the quota of the allocation domain is exceeded (§7.7) |
+| Function entry | `TRAP_STACK_OVERFLOW` if the stack limit is exceeded; also a *safepoint* |
+| Loop back-edge | *Safepoint*: `TRAP_DEADLINE` or `TRAP_INTERRUPT` if the host requested it |
+| Impossible value (an enum discriminant no variant has) | `TRAP_INVALID_STATE`. A verified program cannot produce one; it means the state was corrupted from outside |
+
+Constant division by zero and constant out-of-range indices are compile-time errors.
+
+**Traps** are synchronous, carry a *site id* that maps to a function, a source position in the canonical source, and the offending expression text, and never return to the trapping code. A trap abandons the current entry-point invocation; what happens next is decided by the host (§7.4–7.5). There is no way to catch a trap inside the language.
+
+### 4.9 State Migration
+
+A `migrate` block is a pure function from an old version of a type to a new type:
+
+```text
+migrate Particle#a1b2c3d4 -> Particle (old) {
+    return Particle { drag: 0.1, energy: 0.0, ..old };
+}
+```
+
+- `old` is an **immutable view** (`in`) of a value of the old type, named by `Name#<hash>` where the hash must match the base program's type of that name (`E_PATCH_HASH_MISMATCH`; `E_MIGRATE_UNKNOWN_TYPE` if the base program has no type of that name; `E_MIGRATE_DUPLICATE` for two blocks with the same source and target). The body must return a value of the new type. `migrate` bodies are pure (`E_IMPURE_MIGRATE`).
+- Inside the body, `Name#<hash>` may be used wherever a type or enum variant of the *old* program is meant (`Mode#77aa01bc::Paused`).
+- `..old` in a struct literal fills every field not listed explicitly with the migrated value of the old field of the same name. It is an error if the old type has no such field or no migration exists for its type (`E_MIGRATE_UNDERIVABLE`, listing each field).
+- `migrate(in old.f)` migrates a sub-value explicitly; its target type comes from context (useful when a field was renamed).
+
+**Derivation.** For every pair of old type `A` and new type `B` that the root migration needs, the compiler builds a conversion `M(A, B)` by the first rule that applies:
+
+1. A `migrate A#h -> B` block in the patch — use it. (This applies even when `type_hash(A) == type_hash(B)`: a migrate block is a verified state transformation, so it can also *repair* state.)
+2. `type_hash(A) == type_hash(B)`, **and** no `migrate` block of the patch has a source type that occurs inside `A` (through fields, array elements, option payloads, or arena elements) — identity (arenas are cloned). If such a block exists, rules 3–5 descend into `A` so that the block is reached: a repair `migrate` for a nested type is never skipped.
+3. Structural: `[A'; N] → [B'; N]` elementwise; `Option<A'> → Option<B'>` by mapping; `Arena<A'> → Arena<B'>` creates an arena with the **same slot indices, generations, and free list** and converts each occupied element with `M(A', B')`; `Handle<A'> → Handle<B'>` copies the bits and is allowed when `A'` and `B'` have the same name or `M(A', B')` is defined in this patch.
+4. Enums with the same name, when every old variant name exists in the new enum — mapped by name.
+5. Structs with the same name and the same set of field names — fieldwise, by name.
+6. Otherwise `E_MIGRATE_UNDERIVABLE` (for the root state type: `E_PATCH_MISSING_MIGRATE`). In particular, a struct that gains, loses, or retypes a field needs an explicit `migrate`: the compiler never invents a default and never converts between scalar types implicitly.
+
+Because arena migration preserves `(index, gen)`, **every `Handle` stored anywhere in state stays valid across a live upgrade.**
+
+**Dynamic semantics.** The composed root migration runs once, at the update point, under the host's guard and deadline, reading the old state and writing a freshly allocated new state. It can trap; then the patch is rejected and the old generation continues with its state untouched. If a patch contains no `migrate` block and the root state `type_hash` is unchanged, the swap is *code-only* and the state is used in place. A `migrate` block whose source type does not occur in the old state is `W_MIGRATE_UNUSED`.
 
 ---
 
 ## 5. Memory Model & Static Verification Rules
 
-`agentlang`'s static verifier (`al-check`) enforces five orthogonal safety properties before codegen:
+The verifier (`al-check`) enforces the following before code generation. Every violation is a structured diagnostic (§8.4).
 
 ### 5.1 Type Safety
-- Strict nominal typing for `struct` and `enum`.
-- Zero implicit widening/narrowing (`i32` never silently coerces to `i64` or `f64`).
-- Exhaustive field initialization in struct literals (missing or extra fields are hard compile errors).
-- Return-path completeness analysis on all non-`void` functions.
+- Strict nominal typing for `struct` and `enum`; zero implicit conversions.
+- Struct literals initialize every field exactly once (`E_MISSING_FIELD`, `E_UNKNOWN_FIELD`), except inside `migrate` bodies where `..old` supplies the rest.
+- Return-path completeness; exhaustive `match`; `break` / `continue` only inside loops.
+- Value types cannot contain themselves (`E_LAYOUT_CYCLE`); recursion goes through `Handle<T>`.
+- A function's parameters, locals, and temporaries may not exceed 64 KiB in total (`E_FRAME_TOO_LARGE`); large data belongs in state.
 
-### 5.2 Single Ownership & Move Semantics (Affine Types)
-- Every `Owned` value has exactly one owning variable or struct field at any program point.
-- Passing an `Owned` value to a `move` parameter or assigning it to another binding **moves** ownership and marks the original binding *moved-out*.
-- Reading, borrowing, or moving a *moved-out* binding on any reachable control-flow path is a compile-time error (`E_USE_AFTER_MOVE`).
-- At scope exit (and on early `return`), the compiler emits deterministic cleanup calls (`al_arena_destroy`, etc.) for all still-live owned bindings.
+### 5.2 Single Ownership & Move Semantics
+- Every `Owned` value has exactly one owning binding or field at any program point.
+- `move p` transfers ownership and marks `p` moved-out; using a moved-out binding is `E_USE_AFTER_MOVE`.
+- Destruction is static (§4.7): no drop flags, no reference counts.
 
 ### 5.3 Second-Class Borrows & Law of Exclusivity
-Inspired by *Osvald et al. (OOPSLA 2016)* and *Hylo's Mutable Value Semantics*:
-
-1. **Non-Escaping Rule (`E_BORROW_ESCAPE`):**
-   - `in` and `inout` are parameter/local-view modes, **not first-class types**. They cannot appear as struct fields, array elements, `Arena<T>` elements, `Option<T>` payloads, or function return types.
-2. **Disjoint-Path Exclusivity (`E_ALIAS_CONFLICT`):**
-   - In any function call `f(a1, a2, ...)`, if argument `ai` is passed `inout`, no other argument `aj` (`j != i`) may borrow an overlapping root path.
-   - Disjoint struct fields ARE allowed simultaneously: `swap(inout s.left, inout s.right)` is valid because path `s.left` and path `s.right` are statically disjoint; `f(inout s, in s.left)` is rejected because `s` prefixes `s.left`.
-   - Array indexing `arr[i]` and `arr[j]` with dynamic indices conservatively conflict at the `arr` root (preventing aliasing of the same element).
-3. **Immutability Rule (`E_MUTATE_IN`):**
-   - Writing to any field/element reachable through an `in` borrow or immutable `let` binding is rejected statically.
-4. **Quiescence Rule (`E_BORROW_ACROSS_UPDATE_POINT`):**
-   - `update_point;` is forbidden inside any function that holds an `in`/`inout` borrow of `cell.state` (only permitted at the cell driver boundary where the borrow set is empty `∅`).
+1. **Non-escaping (`E_BORROW_ESCAPE`).** `in` and `inout` are parameter modes, not types. They cannot appear in fields, elements, payloads, or return types. Borrows are created only by `in` / `inout` arguments and by place expressions, and end when the call or statement ends.
+2. **Disjoint-path exclusivity (`E_ALIAS_CONFLICT`).** In a call, an `inout` argument's access path must not overlap the access path of any other `in` or `inout` argument. A path is a root binding plus projections. Two paths overlap when one is a prefix of the other; an index projection (array index or arena handle) overlaps every other index projection on the same container. So `f(inout s.left, inout s.right)` is accepted, and `f(inout s, in s.left)`, `f(inout a[i], inout a[j])`, and `f(inout s.ents[h], in s.ents)` are rejected. By-value arguments are copied during argument evaluation and do not conflict.
+   **Nested calls.** The argument expressions of a call — including the index expressions inside its `in` / `inout` places — must not contain a call (user function or built-in) that takes an `inout` argument whose path overlaps the path of any `in` or `inout` argument of the enclosing call. So `f(inout s.ents[h], arena_free(inout s.ents, h))` and `f(in s.total, bump(inout s))` are rejected (`E_ALIAS_CONFLICT`); bind the inner result with `let` first. Without this rule the inner call could free or reallocate what the outer call has borrowed.
+3. **Immutability (`E_MUTATE_IN`).** No write and no `inout` borrow through an `in` parameter, an immutable `let`, a by-value parameter, `old`, or `state` in invariants and `eval` units (in an `exec` unit `state` is an `inout` binding).
+4. **Quiescence.** Guaranteed structurally by §4.4: no construct lets a borrow outlive the entry-point invocation that created it.
 
 ### 5.4 Generational `Arena<T>` & `Handle<T>`
-Because second-class borrows prevent storing raw pointers inside structs, dynamic object graphs (UI trees, ECS entities, AST nodes, network sessions) use `Arena<T>`:
-- `arena_alloc(inout a, val) -> Handle<T>`
-- `arena_free(inout a, h) -> bool` (increments slot `gen`, returns slot to free list)
-- `arena_contains(in a, h) -> bool`
-- `arena_get(in a, h)` / `arena_set(inout a, h, val)` (runtime generation check prevents use-after-free cleanly)
-- **Live Migration Benefit:** An `Arena<T>` is a flat owned slab (`slots[]`, `generations[]`, `occupied[]`, `len`, `cap`). Snapshotting an `Arena<T>` for rollback is a deterministic `memcpy` of its buffers; migrating `Arena<OldT>` to `Arena<NewT>` walks every occupied index `i`, preserves `(index=i, gen=generations[i])`, and transforms each live element via `migrate(old_elem) -> new_elem` — so **every `Handle` stored anywhere in state remains 100% valid across live upgrades!**
+The language surface is in §4.7; the representation is fixed by the ABI (§7.1):
+- A slot is *occupied* iff its generation is odd. Generation 0 means never used. Allocation and deallocation each increment the generation. A slot whose generation would wrap is retired and never reused, so a stale handle can never become valid again.
+- Freed slots form a LIFO free list, so allocation order is deterministic.
+- An arena is a flat buffer of `Copy` elements: cloning is a memory copy, destruction frees two buffers, and migration is a slot-preserving map (§4.9).
 
 ### 5.5 Capability & Purity Verification
-- Every `fn` declares `caps [...]` (default `[]` = pure).
-- Calling function `g` from function `f` requires `caps(g) ⊆ caps(f)` (`E_CAP_MISSING`).
-- Every cell entry point (`init`, `step`, `destroy`) must satisfy `caps(fn) ⊆ caps(cell)` (`E_CELL_CAP_EXCEEDED`).
-- `migrate` and `invariant` blocks MUST have `caps == []` (pure — no IO, no FFI, no side effects) (`E_IMPURE_MIGRATE`, `E_IMPURE_INVARIANT`).
-- Calling an `extern` function requires the capability declared on that `extern` item.
+- Every `fn` declares `caps [...]` (default pure). A call requires `caps(callee) ⊆ caps(caller)` (`E_CAP_MISSING`).
+- Every hook and entry of a cell requires `caps(fn) ⊆ caps(cell)` (`E_CELL_CAP_EXCEEDED`).
+- `invariant` expressions, `migrate` bodies, and `eval` units are pure (`E_IMPURE_INVARIANT`, `E_IMPURE_MIGRATE`, `E_IMPURE_EVAL`).
+- `extern` declarations must match the platform manifest (§4.3, §8.5). Every capability named anywhere must exist in the platform manifest (`E_CAP_UNKNOWN`).
 
 ### 5.6 Live Patch Verification Rules (`al-check/patch`)
-When verifying `patch <cell>` against a live `manifest.json`:
-1. Target `cell_name` must match the running cell (`E_PATCH_CELL_MISMATCH`).
-2. Capability ceiling **cannot silently escalate** in a patch (`caps(new_fn) ⊆ live_cell.caps`) (`E_PATCH_CAP_ESCALATION`).
-3. If `new_state_type_hash == live.state_type_hash`:
-   - **Code-only swap:** No `migrate` block required; state bytes stay untouched in RAM!
-4. If `new_state_type_hash != live.state_type_hash`:
-   - **Schema-evolution swap:** A `migrate OldName#<hash> -> NewName` block MUST exist (`E_PATCH_MISSING_MIGRATE`).
-   - Its `#<hash>` prefix MUST match `live.state_type_hash` (`E_PATCH_HASH_MISMATCH`).
-   - The `OldName` layout used to type-check `old` is reconstructed **directly from the running process's `manifest.json` IDL** — guaranteeing 100% fidelity to actual live memory layout!
-5. Required lifecycle hooks (`step`, invariants) must still match the host ABI signature (`E_PATCH_BAD_HOOK_SIG`).
+Input: the live program (IR fetched from the running process), the capabilities granted to it, and a `patch`.
+1. `patch` names the running cell (`E_PATCH_CELL_MISMATCH`).
+2. `base` matches the live `ir_hash` (`E_PATCH_STALE_BASE`, with expected and actual hashes).
+3. **Merge** the patch into the base program in item order (§4.3). `remove` of an unknown definition is `E_PATCH_REMOVE_UNKNOWN`. The merged program keeps the base's item order: replacements in place, additions appended. A patch that leaves the program identical and contains no `migrate` block is `E_PATCH_NOOP`.
+4. **Verify the merged program in full** with §5.1–5.5. A patch that changes a type and thereby breaks an inherited function is rejected with a diagnostic pointing at that function in the canonical base source.
+5. **Capabilities.** The merged cell's `caps` must be within the capabilities already granted to the process, plus grants supplied with the request (`E_PATCH_CAP_ESCALATION`, listing the missing grants). The host repeats this check on the loaded bundle at its own gate, where the code is `E_CAP_NOT_GRANTED` (§7.3): two layers, two codes, so a report always says which layer refused.
+6. **Migration plan.** Compute `M(OldState, NewState)` by §4.9 and emit a plan listing each conversion with its kind (`user`, `derived-struct`, `derived-enum`, `array`, `option`, `arena`, `handle`, `identity`). `E_PATCH_MISSING_MIGRATE`, `E_MIGRATE_UNDERIVABLE`, `E_PATCH_HASH_MISMATCH`, `E_MIGRATE_UNKNOWN_TYPE`.
+7. **Hooks.** `init`, `step`, optional `destroy`, and all invariants check against the new state type (`E_PATCH_BAD_HOOK_SIG`).
+
+### 5.7 Determinism Rule
+A cell's behavior is a deterministic function of its state, its entry arguments, and the results of its capability calls. To keep this true: addresses are never observable; there is no uninitialized memory; all iteration orders are specified; floating point follows §4.8; equality is structural, never a byte comparison of padded memory. Every future feature must preserve this (rubric question 7).
 
 ---
 
 ## 6. The Living Artifact Format (Code + Live Schema IDL)
 
-Every compiled cell produces a self-contained **Cell Bundle** directory (`<name>.albundle/`):
+Every build produces a self-contained **Cell Bundle** directory:
 
 ```text
 counter.albundle/
-├── manifest.json     # Live Schema IDL + hashes + canonical IR reference
-├── ir.json           # Canonical content-addressed typed IR snapshot
-├── generated.c       # Deterministic C17 source (auditable & reproducible)
-└── cell_v1.so        # Compiled native shared object (-O2 -fPIC -shared)
+├── manifest.json        # Live Schema IDL: hashes, layouts, imports, migration plan
+├── ir.json              # canonical typed IR (its SHA-256 is ir_hash)
+├── source.al            # canonical rendering of ir.json; trap sites refer to it
+├── generated.c          # deterministic C17 (auditable)
+├── agentlang_rt.h       # the ABI header the code was generated against
+└── cell-<bundle_hash[0..16]>.so
 ```
 
-### `manifest.json` Schema (Live Schema IDL)
+`bundle_hash` is the SHA-256 of `generated.c`, which is deterministic and covers the program, its base, and its migration code; two bundles of the same program with different migrations therefore never share a file name. Bundle files are written to a temporary name and renamed into place. **A bundle file is never rewritten in place** (§7.9).
+
+### `manifest.json` (Live Schema IDL)
 
 ```json
 {
   "abi_version": 1,
   "compiler_version": "0.1.0",
+  "target": { "triple": "x86_64-unknown-linux-gnu", "pointer_width": 64, "endian": "little" },
   "cell_name": "counter",
-  "generation": 1,
-  "binary": "cell_v1.so",
-  "ir_hash": "sha256:...",
+  "ir_hash": "4be1c0a7…",
+  "base_ir_hash": null,
+  "bundle_hash": "71c0d5e2…",
+  "binary": "cell-71c0d5e2a4b39f08.so",
   "state_type": "CounterState",
-  "state_type_hash": "9f3a8c12...",
+  "state_type_hash": "9f3a8c12…",
   "state_size": 16,
   "state_align": 8,
-  "caps": ["clock"],
+  "caps": [],
+  "imports": [],
   "types": {
-    "9f3a8c12...": {
-      "name": "CounterState",
-      "kind": "struct",
-      "copy": true,
-      "size": 16,
-      "align": 8,
+    "9f3a8c12…": {
+      "name": "CounterState", "kind": "struct", "copy": true, "size": 16, "align": 8,
+      "doc": "Persistent state of the counter cell.",
       "fields": [
-        { "name": "count", "type": "i64", "type_hash": "...", "offset": 0, "size": 8 },
-        { "name": "step_size", "type": "i64", "type_hash": "...", "offset": 8, "size": 8 }
+        { "name": "count", "type": "i64", "type_hash": "…", "offset": 0, "size": 8 },
+        { "name": "step_size", "type": "i64", "type_hash": "…", "offset": 8, "size": 8 }
       ]
     }
   },
   "functions": {
-    "counter.init": { "sig_hash": "...", "body_hash": "...", "symbol": "al_fn_counter_init", "caps": [] },
-    "counter.step": { "sig_hash": "...", "body_hash": "...", "symbol": "al_fn_counter_step", "caps": [] }
+    "counter.init": { "sig": "fn counter.init() -> CounterState", "sig_hash": "…", "body_hash": "…", "caps": [] },
+    "counter.step": { "sig": "fn counter.step(inout CounterState, f64) -> void", "sig_hash": "…", "body_hash": "…", "caps": [] }
   },
-  "invariants": [
-    { "index": 0, "expr": "state.step_size > 0", "symbol": "al_check_invariants" }
-  ],
-  "migration": null
+  "invariants": [ { "index": 0, "expr": "state.step_size > 0", "body_hash": "…" } ],
+  "trap_site_count": 2,
+  "migration": null,
+  "build": { "cc": "gcc 16.2.1", "flags": "-std=c17 -O2 …" }
 }
 ```
 
-For a schema-evolving patch bundle (`generation: 2`), `"migration"` contains:
+For a patch bundle, `base_ir_hash` is the base program and `"migration"` is `null` (code-only) or:
+
 ```json
 {
-  "from_state_hash": "9f3a8c12...",
-  "to_state_hash": "c3d41e09...",
-  "symbol": "al_migrate_state"
+  "from_state_hash": "9f3a8c12…",
+  "to_state_hash": "c3d41e09…",
+  "plan": [ { "from_type": "CounterState", "from": "9f3a8c12…", "to_type": "CounterState", "to": "c3d41e09…", "kind": "user" } ]
 }
 ```
+
+The manifest is a projection of `ir.json` for quick consumption; when they disagree, `ir.json` wins. The copy embedded in the binary omits `bundle_hash`, `binary`, and `build`, which describe the artifact file itself. There is no `generation` field: generation numbers are assigned by the running host (§7.6).
+
+**Canonical signature string.** Wherever a signature is compared as text (manifest `sig`, import tables, the platform manifest), it is written `fn <name>(<params>) caps [<caps>] -> <ret>`: parameters as `<mode> <type>` without names and without a mode word for by-value parameters, separated by `, `; the `caps [...]` part omitted when empty and sorted otherwise; types in canonical spelling. Examples: `fn al_clock_now_ns() caps [clock] -> u64`, `fn al_log_str(in str) caps [log] -> void`, `fn counter.step(inout CounterState, f64) -> void`. `imports` entries are `{ "name", "sig", "cap" }`.
 
 ### Compile-Time Layout Proof (`_Static_assert`)
 
-To guarantee zero drift between `al-ir`'s computed offsets and the C compiler's actual ABI on the target architecture (x86_64, ARM64, RISC-V), `al-codegen-c` emits explicit compile-time assertions for **every** struct and field:
+`al-codegen-c` emits compile-time assertions for **every** struct, array, option, and field against the layout computed by `al-ir`, for both the new types and (in migrating bundles) the old types:
 
 ```c
-_Static_assert(sizeof(al_CounterState) == 16, "IDL sizeof mismatch: CounterState");
-_Static_assert(_Alignof(al_CounterState) == 8, "IDL alignof mismatch: CounterState");
-_Static_assert(offsetof(al_CounterState, count) == 0, "IDL offsetof mismatch: CounterState.count");
-_Static_assert(offsetof(al_CounterState, step_size) == 8, "IDL offsetof mismatch: CounterState.step_size");
+_Static_assert(sizeof(al_t_CounterState) == 16, "IDL sizeof mismatch: CounterState");
+_Static_assert(_Alignof(al_t_CounterState) == 8, "IDL alignof mismatch: CounterState");
+_Static_assert(offsetof(al_t_CounterState, f_count) == 0, "IDL offsetof mismatch: CounterState.count");
 ```
 
-If the target C compiler ever disagrees with the IDL by even 1 byte, **compilation hard-fails** — making silent layout corruption impossible.
+If the C compiler disagrees with the IDL by one byte, compilation fails.
+
+### Reflection Tables
+
+The same layout facts are emitted as static C tables (`al_type_desc_t`, §7.1) reachable from the cell descriptor. The host walks these tables to serialize, address (`state --path`), clone, destroy, and checkpoint state. No per-cell serializer or clone function is generated.
+
+### Generated-Code Contract
+
+Generated C must be a correct translation for *every* valid program, on every supported compiler version. Therefore:
+
+- **Headers:** only `agentlang_rt.h` (which itself includes `<float.h> <stdatomic.h> <stdbool.h> <stddef.h> <stdint.h>`). No libc calls are written by the generator; the C compiler may emit calls to the few helpers listed under *Symbols*. Everything else goes through the host API or import slots.
+- **Arithmetic:** every integer operation, shift, cast, index, and division goes through the checked inline helpers of `agentlang_rt.h` (§7.1), never a raw C operator on a narrower-than-`int` or signed operand. Operands and arguments are sequenced into temporaries so that C's unspecified evaluation order cannot be observed.
+- **Names:** every user identifier is mangled with a prefix so no user name can collide with a C keyword or reserved identifier, and the mapping is injective: types `al_t_<Name>`, free functions `al_fn_<name>`, cell functions `al_ce_<len>_<cell>_<name>` (`<len>` is the length of the cell name, so `fn counter.step` and a free `fn counter_step` cannot collide), fields `f_<name>`, locals `v_<name>`; compiler temporaries use a prefix no user name can have (`t<N>_`).
+- **Symbols:** compiled with `-fvisibility=hidden`; the only exported symbol is `al_cell_describe` (or `al_unit_describe`). The only permitted undefined symbols are `memcpy memmove memset memcmp __stack_chk_fail` and the toolchain's weak start-up symbols. This is asserted by a build-time test.
+- **Flags:** `-std=c17 -O2 -fPIC -shared -fvisibility=hidden -fno-strict-aliasing -ffp-contract=off -Wall -Wextra -Wpedantic -Werror`.
+- **Warning policy:** warnings that describe the *user's program* rather than a code-generation defect are disabled by a fixed pragma block at the top of every generated file (unused parameters, variables, and functions; infinite recursion; tautological and type-limit comparisons; redundant parentheses; self-assignment; maybe-uninitialized; over-length string literals, which the embedded IR and source always are). A valid program must never fail to build because of a C warning: the canonical `counter.step` does not use `dt`, and that alone fails `-Werror=unused-parameter`. The compiler reports the useful ones itself as structured warnings (`W_UNUSED_VARIABLE`, `W_UNUSED_PARAM`, `W_CAP_UNUSED`).
 
 ---
 
-## 7. Runtime Architecture, Quiescent Swap & Automatic Rollback
+## 7. Runtime Architecture, Quiescent Swap, Faults & Rollback
 
-The target runtime (`runtime/`) is pure, warning-free **C17** (`-std=c17 -Wall -Wextra -Wpedantic -Werror`) with **zero external library dependencies**.
+The runtime (`runtime/`) is warning-free **C17** (`-std=c17 -Wall -Wextra -Wpedantic -Werror`) with **zero third-party dependencies** (libc, libdl, libpthread, libm only).
 
 ### 7.1 Runtime ABI (`AL_RT_ABI_VERSION = 1`)
 
-Every compiled cell `.so` exports a single discovery entry point:
+`runtime/include/agentlang_rt.h` is the complete contract between generated code and the host. It is normative; this section is its summary.
+
+**Context passing.** Every generated function takes `al_ctx_t *ctx` as its first parameter. Cell code has no globals and no thread-local storage, so several cell instances can share one process and one code image, and the design carries over to a freestanding kernel.
 
 ```c
-const al_cell_descriptor_t* al_cell_describe(void);
+typedef struct al_ctx {
+    const al_host_api_t *api;         /* host services */
+    _Atomic uint32_t     poll;        /* nonzero => call api->safepoint at the next safepoint */
+    uint32_t             reserved;
+    uintptr_t            stack_limit; /* lowest permitted frame address */
+    const al_fnptr_t    *imports;     /* resolved imports of the running generation */
+    void                *host;        /* host-private: allocation domain, jump buffer, ... */
+} al_ctx_t;
+
+typedef void (*al_fnptr_t)(void);     /* generic function pointer; cast to the real type before the call */
+
+typedef struct al_host_api {
+    uint32_t abi_version, api_size;
+    void        (*trap)(al_ctx_t *, uint32_t code, uint32_t site);    /* never returns */
+    void        (*safepoint)(al_ctx_t *, uint32_t site);               /* returns or traps */
+    void        (*arena_init)(al_ctx_t *, al_arena_t *, uint32_t elem_size, uint32_t elem_align);
+    void        (*arena_destroy)(al_ctx_t *, al_arena_t *);
+    al_handle_t (*arena_alloc)(al_ctx_t *, al_arena_t *, const void *elem, uint32_t elem_size, uint32_t site);
+    bool        (*arena_free)(al_ctx_t *, al_arena_t *, al_handle_t);
+    void        (*arena_clone_shape)(al_ctx_t *, const al_arena_t *src, al_arena_t *dst,
+                                     uint32_t elem_size, uint32_t elem_align, uint32_t site);
+} al_host_api_t;
 ```
 
-Which returns a static descriptor struct containing:
-- `uint32_t abi_version` (must equal `AL_RT_ABI_VERSION`)
-- `const char* cell_name`
-- `const char* state_type_hash`
-- `size_t state_size`, `size_t state_align`
-- `const char* manifest_json` (embedded verbatim so the running process is 100% self-describing even if files on disk move!)
-- Function pointers:
-  - `void (*init)(void* state_out)`
-  - `void (*step)(void* state, double dt)`
-  - `void (*destroy)(void* state)`
-  - `bool (*check_invariants)(const void* state, const char** failed_expr_out)`
-  - `int (*serialize_state_json)(const void* state, char* buf, size_t cap)`
-  - `int (*snapshot_clone)(const void* src_state, void* dst_state)` (deep-clones owned arenas + copies POD bytes for safe rollback!)
-  - `void (*snapshot_free)(void* state)`
-  - Optional migration hook (present on schema-evolving patches):
-    - `const char* migrate_from_hash`
-    - `bool (*migrate)(const void* old_state, void* new_state)`
+`_Noreturn` cannot be applied to a function pointer member, so the header wraps `api->trap` in `static inline _Noreturn void al_trap(...)`.
 
-### 7.2 Zero-Overhead Hot Path
+**Data layouts** (fixed for ABI 1, asserted in the header):
+
+```c
+typedef struct al_handle { uint32_t index; uint32_t gen; } al_handle_t;        /* 8 bytes, align 4 */
+typedef struct al_str    { const char *ptr; size_t len; } al_str_t;
+typedef struct al_arena {
+    void     *slots;      /* cap * stride bytes */
+    uint32_t *gens;       /* per-slot generation: odd = occupied, even = free, 0 = never used */
+    uint32_t  cap;        /* allocated slots */
+    uint32_t  high;       /* slots [0, high) have been used at least once */
+    uint32_t  len;        /* occupied slots */
+    uint32_t  free_head;  /* LIFO free list head, or AL_ARENA_NIL */
+    uint32_t  stride;     /* round_up(max(elem_size, 4), max(elem_align, 4)) */
+    uint32_t  align;
+} al_arena_t;                                                                  /* 40 bytes, align 8 */
+```
+
+A free slot stores the index of the next free slot in its first four bytes.
+
+**Inline helpers** provided by the header for generated code: `al_trap`, `al_safepoint`, `al_stack_check` (called at every function entry, followed by `al_safepoint`; uses the frame address, not the address of a local, so it is correct under AddressSanitizer), `al_arena_live`, `al_arena_slot`, `al_arena_at`, and one helper per operation and integer type for arithmetic (`al_add_i64`, `al_div_u32`, `al_neg_i8`), shifts (`al_shl_i32`), wrapping arithmetic (`al_wrapping_add_u8`), bitwise operations (`al_and_i16`, `al_not_u8`), checked casts (`al_cast_i64_to_u8`, `al_cast_f64_to_i32`, `al_cast_u32_to_enum`), and modular truncation (`al_trunc_u64_to_i8`). Generated code never applies a raw C operator to an integer: narrow operands are promoted to `int` by C, and bitwise operations and narrowing conversions of signed values are implementation-defined. Hot paths (generation check, element address, arithmetic) are inline; cold paths (growth, free, initialization) go through `al_host_api_t`.
+
+**Reflection and fault tables:**
+
+```c
+typedef struct al_field_desc { const char *name; uint32_t type; uint32_t offset; } al_field_desc_t;
+typedef struct al_type_desc {
+    uint32_t kind;                    /* AL_K_BOOL … AL_K_F64, AL_K_ENUM, AL_K_STRUCT, AL_K_ARRAY,
+                                         AL_K_OPTION, AL_K_HANDLE, AL_K_ARENA */
+    uint32_t size, align, is_copy;
+    const char *name, *type_hash;
+    uint32_t elem;                    /* ARRAY / OPTION / HANDLE / ARENA: element type index */
+    uint32_t count;                   /* ARRAY: length; STRUCT: fields; ENUM: variants */
+    uint32_t payload_offset;          /* OPTION: offset of the payload; the tag is a u8 at offset 0 */
+    const al_field_desc_t *fields;    /* STRUCT */
+    const char *const *variants;      /* ENUM */
+} al_type_desc_t;
+typedef struct al_trap_site { const char *fn; uint32_t line, col; const char *what; } al_trap_site_t;
+typedef struct al_import    { const char *name, *sig, *cap; } al_import_t;  /* cap == NULL: pure */
+```
+
+**Cell descriptor.** Every cell `.so` exports exactly one symbol:
+
+```c
+const al_cell_descriptor_t *al_cell_describe(void);
+
+typedef struct al_cell_descriptor {
+    uint32_t abi_version, descriptor_size;
+    const char *cell_name;
+    const char *ir_hash;              /* this program */
+    const char *base_ir_hash;         /* program this bundle was verified against; NULL if built from scratch */
+    const char *state_type_hash;
+    const char *manifest_json, *ir_json, *source_al;   /* ir.json and source.al verbatim; the manifest without its artifact fields (§6) */
+    const al_type_desc_t *types;      uint32_t type_count, state_type;
+    const al_trap_site_t *trap_sites; uint32_t trap_site_count;
+    const al_import_t *imports;       uint32_t import_count;
+    const char *const *caps;          uint32_t cap_count;
+    const char *const *invariants;    uint32_t invariant_count;      /* source text */
+    void    (*init)(al_ctx_t *, void *state_out);
+    void    (*step)(al_ctx_t *, void *state, double dt);
+    void    (*destroy)(al_ctx_t *, void *state);                     /* NULL if absent */
+    int32_t (*check_invariants)(al_ctx_t *, const void *state);      /* -1, or index of the first violated invariant */
+    const char *migrate_from_hash;                                    /* NULL for code-only bundles */
+    void    (*migrate)(al_ctx_t *, const void *old_state, void *new_state);
+} al_cell_descriptor_t;
+```
+
+All hooks may trap; the host always calls them under its guard. Imports receive `al_ctx_t *` as their first argument and are called through `ctx->imports[i]` cast to the import's C type: integer and float parameters and results map to the fixed-width C types (`uint64_t`, `double`, …), `bool` to `bool`, `in str` to `al_str_t` passed by value, `void` to `void`.
+
+**Trap codes** are `uint32_t` constants named `AL_TRAP_<NAME>` for the `TRAP_<NAME>` of §4.8, numbered from 1 in this order: `INT_OVERFLOW, DIV_ZERO, SHIFT_RANGE, CAST_RANGE, INDEX_OOB, STALE_HANDLE, UNWRAP_NONE, ASSERT, OOM, STACK_OVERFLOW, DEADLINE, INTERRUPT, INVALID_STATE`. Tier-2 events (§7.4) are reported as `AL_TRAP_SIGNAL_BASE (100) + signal number`.
+
+### 7.2 Hot Path
 
 ```c
 while (host->running) {
-    // Single predicted-not-taken atomic load at quiescent update_point:
-    if (atomic_load_explicit(&host->patch_pending, memory_order_acquire)) {
-        al_host_apply_pending_patch(host);
+    /* update point: one predicted-not-taken atomic load */
+    if (atomic_load_explicit(&host->pending, memory_order_acquire)) {
+        al_host_service_requests(host);            /* inspect, state, eval, patch, rollback, ... */
     }
-
-    // Straight native execution (no interpreter, no GC, no lock):
-    host->active->step(host->state, dt);
-    host->tick_count++;
+    if (host->status == AL_RUNNING) {
+        al_guard_result_t r;
+        al_guard_run(host->guard, call_step, host, host->step_deadline_ms, &r);
+        if (r.kind == AL_GUARD_OK) host->tick_count++;
+        else al_host_fault(host, &r);              /* park / exit / restore (§7.5) */
+    }
+    al_host_wait_next_tick(host);                  /* wakes early when a request arrives */
 }
 ```
 
-### 7.3 Six-Step Atomic Swap & Rollback State Machine
+`al_guard_run` arms a jump buffer with `sigsetjmp(env, 0)` inside its own frame — no system call — calls the function, and disarms; a trap `longjmp`s back into that frame (the buffer never outlives the function that set it).
 
-When the RPC thread receives a `patch` request (`bundle_so_path`, `expected_state_hash`, `probation_ticks`, `deadline_ms`), it queues the request, sets `patch_pending = 1`, and waits for the main cell thread to reach the next `update_point`:
+`dt` is in **seconds**. By default it is the nominal tick period (`tick_ms / 1000`), so runs are reproducible; `--dt measured` passes the measured time since the previous step started, clamped to `[0, 10 × nominal]`. Probation ticks always use the nominal value. If `init` traps or the invariants fail after `init`, there is no state to park: start-up fails with `E_INIT_FAILED` and a non-zero exit status.
 
-1. **Load & ABI Gate:** `dlopen(bundle_so_path, RTLD_NOW | RTLD_LOCAL)`, resolve `al_cell_describe()`, verify `abi_version == AL_RT_ABI_VERSION` and `cell_name == host->cell_name`.
-2. **Defense-in-Depth Hash Gate:** Verify `expected_state_hash == active->state_type_hash`. If `new->state_type_hash != active->state_type_hash`, verify `new->migrate != NULL` and `strcmp(new->migrate_from_hash, active->state_type_hash) == 0`.
-3. **Immutable Pre-Patch Snapshot:** Allocate snapshot buffer and run `active->snapshot_clone(host->state, snapshot)` (capturing POD state + any owned `Arena` slabs). Keep `active` handle & descriptor intact in the rollback history ring.
-4. **Guarded State Migration (if schema changed):**
-   - Allocate aligned `new_state` (`new->state_size`, `new->state_align`).
-   - Arm fault guard (`sigsetjmp` catching `SIGSEGV`, `SIGFPE`, `SIGABRT`, `SIGILL`, `SIGBUS`) and watchdog timer (`deadline_ms`, default 200 ms).
-   - Execute `new->migrate(host->state, new_state)`.
-   - Disarm guard. On fault, timeout, or `false` return → free `new_state`, `dlclose(new_handle)`, keep `V1` untouched, reply with `MIGRATION_FAULT` / `MIGRATION_TIMEOUT`.
-   - *(If schema unchanged: copy `host->state` into `new_state` via `snapshot_clone` so rollback always has a clean untouched `V1` copy!)*
-5. **Pre-Commit Invariant Gate:**
-   - Execute `new->check_invariants(new_state, &failed_expr)` under fault guard.
-   - If `false` → abort swap before executing a single new `step`, free `new_state`, `dlclose`, keep `V1`, reply with `INVARIANT_VIOLATION` + exact `failed_expr`.
-6. **Probation Window & Commit (or Auto-Rollback):**
-   - Swap `host->active = new`, `host->state = new_state`, `host->generation++`.
-   - Execute `probation_ticks` (default `1`) guarded by signal handler + per-tick deadline watchdog (`deadline_ms`), followed by `new->check_invariants(host->state)`.
-   - **If probation passes:** Push `V1` (descriptor + snapshot + `dlopen` handle) into the bounded rollback history ring (default capacity: 8 generations; evicting oldest via `snapshot_free` + `dlclose`) and reply `{ "ok": true, "old_gen": ..., "new_gen": ..., "migrated": ... }`.
-   - **If probation fails (crash, div-by-zero, timeout, or invariant violation):**
-     - Immediately destroy `new_state`, restore `host->active = V1` and `host->state = snapshot`, record failed attempt in history as `rolled_back`, `dlclose` failed candidate, and reply `{ "ok": false, "rolled_back": true, "error": { "code": "...", "detail": "..." } }`!
-     - **The host process never dies.**
+### 7.3 Atomic Swap State Machine
+
+A `patch` request carries `so_path`, `ir_hash`, `base_ir_hash`, `probation_ticks` (default 1), `deadline_ms` (default 200), `snapshot` (`full` | `none`, default `full`), optional `grant` list, and `note`. `probation_ticks` may be 0 (used by lineage replay, §7.8). The request is queued; at the next update point the cell thread copies the binary into the process's private generation directory (§7.9) and runs:
+
+1. **Load & ABI gate.** `dlopen` the private copy; resolve `al_cell_describe`; require `abi_version`, `descriptor_size`, and `cell_name` to match; require the loaded descriptor's `ir_hash` to equal the request's `ir_hash` (the loaded image is the one that was submitted, not a stale one).
+2. **Lineage, import & capability gates.** Require `request.base_ir_hash == active->ir_hash` **and** `new->base_ir_hash == active->ir_hash` (`E_PATCH_STALE_BASE`). If `new->state_type_hash != active->state_type_hash`, require `new->migrate` and `new->migrate_from_hash == active->state_type_hash`. Resolve every import against the platform table by name and canonical signature (`E_IMPORT_UNAVAILABLE`), and require every import capability and every declared cap to be granted (`E_CAP_NOT_GRANTED`).
+3. **Candidate state.**
+   - *Migrating swap* (`new->migrate != NULL`): create a new allocation domain and run `new->migrate(ctx, old_state, new_state)` under the guard with `deadline_ms`. The old state is read-only and **is the rollback snapshot**; nothing is cloned.
+   - *Code-only swap*: with `snapshot: full`, clone the live state into a new domain (reflective clone); the candidate is the live state in place. With `snapshot: none`, nothing is cloned.
+   - A trap or timeout here rejects the patch (`E_MIGRATION_TRAP`, `E_MIGRATION_TIMEOUT`); the active generation is untouched.
+4. **Pre-commit invariant gate.** `new->check_invariants` on the candidate, under the guard. A violation rejects the patch (`E_INVARIANT_VIOLATION` with the invariant's text) before any new `step` has run.
+5. **Activate & probation.** Make `new` active under the next generation number. Run `probation_ticks` steps, each under the guard with `deadline_ms`, each followed by `check_invariants`.
+6. **Outcome.**
+   - *Success — commit:* the previous generation enters the history ring as `superseded` together with its snapshot; with a store, the generation is made durable (§7.8). The reply's `result` is `{"old_gen", "new_gen", "migrated", "probation_ticks"}`.
+   - *Failure* (trap, timeout, invariant): restore the previous generation and the snapshot, discard the candidate's domain, record the attempt as `rolled_back` with the fault, unload the candidate. The reply is an error (`E_PROBATION_TRAP`, `E_PROBATION_TIMEOUT`, `E_INVARIANT_VIOLATION`) whose `details` contain `"rolled_back": true` and the fault record. The generation number of a failed attempt stays used: numbers are never reused. With `snapshot: none` on a code-only swap, only the code is reverted; the previous generation's invariants are then checked and the cell is parked if they fail.
+
+A patch refused by gates 1–4 never became active: it gets no generation number, its error `details` contain `"rolled_back": false`, and it is recorded in the history as `rejected`. A trap raised while evaluating an invariant counts as a violation of that invariant, with the trap in `details`.
+
+A parked cell (§7.5) can be patched; a successful patch resumes it.
+
+### 7.4 Fault Model: Three Tiers
+
+"Never crash the host on a bad patch" is delivered by three mechanisms with different strengths. The design never claims more than each can give.
+
+**Tier 1 — language traps (sound).** Every fault that verified `agentlang` code can cause is a trap of §4.8: a synchronous call to `api->trap` at a point where no runtime or libc function is active. The host implements it as a `longjmp` back to the guard. Because all of a cell's allocations belong to an allocation domain (§7.7), no unwinding is needed for memory. Tier 1 uses no signals and works identically in a freestanding environment.
+
+*Safepoints.* Generated code polls `ctx->poll` at every loop back-edge and at every function entry (one relaxed atomic load and a predicted-not-taken branch). Both are needed: loop-free code can still run practically forever through branching recursion (`f(n) = f(n-1) + f(n-1)`) without ever exhausting the stack. With both, the work between two polls is bounded by the size of a function body. To stop a running entry, the host sets a flag: the watchdog thread sets `AL_POLL_DEADLINE` when a guarded call exceeds its deadline; the RPC thread sets `AL_POLL_INTERRUPT` on an `interrupt` request. The next safepoint raises the trap. The flag is cleared whenever a guarded call starts, and `interrupt` is a no-op when no guarded call is running, so a request can never hit a later, unrelated invocation. This is cooperative, so it is exact and safe. (Wasmtime's epoch interruption and Go's original preemption are the same technique; strip-mining polls out of tight counted loops, and folding the entry poll into the stack-limit comparison as Go does, are later optimizations.)
+
+*Stack.* Every function entry compares the frame address with `ctx->stack_limit` and raises `TRAP_STACK_OVERFLOW` when it is below the limit.
+
+**Tier 2 — signal backstop (best effort, tainted).** `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`, and `SIGABRT` cannot be caused by verified code. They indicate a bug in a native provider, in the code generator, or in the runtime. The host installs handlers (`SA_SIGINFO | SA_ONSTACK`) on an alternate signal stack and, if a guard is armed on that thread, `siglongjmp`s out and treats the event like a trap. Because the guard is armed without saving the signal mask, the host restores the thread's mask explicitly after landing; otherwise the signal would stay blocked and a second fault would kill the process. It then marks the process **`tainted`**, reports it in every `inspect`, and recommends a restart. If a deadline expires and no safepoint is reached within a grace period (the entry is stuck inside native code), the watchdog interrupts the thread with a dedicated signal (`SIGUSR2` by default) through the same path. Leaving a signal handler that interrupted arbitrary code is undefined by POSIX; this tier exists to keep the conversation with the agent alive, not as a guarantee.
+
+**Tier 3 — process supervision (always works).** For anything else — `SIGKILL`, the OOM killer, power loss, a deadlock inside native code — the answer is the durable generation store and state checkpoints (§7.8): restart from the last committed generation and checkpoint.
+
+### 7.5 Parked Cells: Faults Outside Probation
+
+A trap, deadline, interrupt, or (when enabled) invariant violation in steady state does not kill the process and does not silently restart the cell. The cell becomes **parked**:
+
+- `step` is no longer called. The state is left exactly as the trap found it — possibly mid-update, but structurally valid, because traps are synchronous.
+- The fault is recorded and returned by `inspect`: kind, trap name, function, canonical source line and column, expression text, tick, generation, `tainted`.
+- All control-plane methods keep working. The agent can inspect state, `eval`, repair it with `exec` or a patch carrying a `migrate`, `rollback`, or `resume`.
+- `resume` re-checks invariants and continues.
+
+**Pausing and single-stepping.** `pause` stops stepping without a fault (status `paused`); `resume` continues. While a cell is paused, `tick` runs a given number of steps synchronously and returns after the last one (or with the fault that parked the cell). This gives an agent a single-step debugger — pause, `tick 1`, inspect, `eval` — and gives tests a deterministic way to observe the state after exactly *N* steps. `agentlang-host --paused` starts in this state, after `init`.
+
+This is the equivalent of landing in the Lisp debugger with the image intact. Policy is configurable: `--on-fault park` (default), `exit`, or `restore` (for unattended services: perform a `rollback` in snapshot mode to the newest retained snapshot — code and state together, §7.6; if none is retained, load the newest checkpoint when a store is configured; if neither exists, park). `--check-invariants never | tick | <N>` controls steady-state invariant checking (default `never`; invariants are always checked after `init`, after migration, during probation, and on `resume`). `--step-deadline-ms` (default off) arms the watchdog for every step.
+
+### 7.6 Generations, History, Rollback vs. Restore
+
+- The host numbers generations monotonically from 1. A rollback creates a *new* generation number that runs older code; history is append-only. Each history entry records a monotonic `seq`, `gen`, `ir_hash`, `state_type_hash`, `kind` (`start` | `patch` | `rollback` | `exec`), `parent_gen`, `status` (`active` | `superseded` | `rolled_back` | `rejected` | `applied`), timestamp, and `note`. A rejected patch has `gen: null`. An `exec` entry carries the generation it ran on, status `applied`, and its source text; it does not create a generation.
+- The **history ring** retains the code of the active generation and of the last 8 committed (`superseded`) generations, loaded and ready. Rolled-back and rejected candidates are unloaded immediately and occupy no slot. State snapshots are expensive, so they have their own budget: `--snapshots N` (default 1) keeps the pre-commit snapshots of the last `N` commits.
+- `rollback` has two modes, and the default must not lose data:
+  - **`mode: code`** (default) — reactivate an earlier generation's code on the **current** state. Requires equal `state_type_hash` (`E_ROLLBACK_NEEDS_MIGRATION` otherwise: write a forward patch that restores the old code with a `migrate`, or use snapshot mode). Runs through the same invariant gate and probation as a patch, with the same `probation_ticks` and `deadline_ms` parameters and defaults. When no generation is named, the target is the most recently superseded generation in the ring whose `ir_hash` differs from the active one (`E_ROLLBACK_UNAVAILABLE` if there is none, or if a named generation or its snapshot is no longer retained).
+  - **`mode: snapshot`** — restore an earlier generation's code **and** its retained snapshot. This discards every state change since that snapshot and must be requested explicitly; the reply reports `discarded_ticks`.
+- Automatic rollback after a failed probation restores the snapshot whenever one exists — always for migrating patches, and for code-only patches unless they were submitted with `snapshot: none` (§7.3): the window is short, and the state may have been modified by faulty code.
+
+### 7.7 Allocation Domains
+
+Every allocation made on behalf of a cell (arena buffers, the state block) is charged to an **allocation domain**. A state instance — live state, snapshot, migration candidate, eval scratch — owns one domain.
+
+- Destroying a domain frees everything in it without walking the state. This is how a rejected candidate, a superseded snapshot, or the owned locals of a trapped invocation are reclaimed without unwinding.
+- Every domain has a byte quota (`--mem-limit`, default unlimited, applied to each domain separately — so the live state, a snapshot, and a migration candidate may each use that much); exceeding it inside cell code is `TRAP_OOM`, not a system-wide failure. When the *host* cannot allocate while cloning or restoring (no cell code is running), the request fails with `E_OOM` and nothing changes. `inspect` reports bytes per domain.
+- **Reclaiming after a trap.** When an invocation traps and the cell continues on the same live state (a parked cell, a failed `eval`), arenas owned by the abandoned call's locals are still charged to the domain. The host then walks the state with the type tables, collects the blocks the state references (the state block and two buffers per arena — state has no other pointers), and frees every other block of the domain. This is exact, runs only on the fault path, and is not a collector: nothing is traced while code runs.
+- This is region-based memory management (*Tofte & Talpin*) applied at the granularity of a state instance.
+
+### 7.8 Durable Generation Store & Checkpoints
+
+Without durability every patch dies with the process. The store makes the running system reproducible:
+
+```text
+$XDG_STATE_HOME/agentlang/cells/<cell_name>/        (default ~/.local/state/agentlang/…)
+├── HEAD                         # ir_hash of the latest committed generation (atomic rename)
+├── journal.ndjson               # append-only: start, patch, rollback, exec, fault, checkpoint, grant
+├── gen/<ir_hash>/
+│   ├── ir.json, source.al       # written from the strings embedded in the binary
+│   └── from-<base_ir_hash[0..16] | root>/   # one per lineage edge that reached this program
+│       ├── manifest.json        # the embedded manifest
+│       └── cell.so
+├── lock                         # held by the one host that owns this store
+└── checkpoints/<seq>-<state_type_hash>.alstate
+```
+
+- Committing a generation (after probation) stores the generation, appends to the journal, and advances `HEAD` — in that order, each step durable — before the reply is sent. The host stores what it has: the binary it loaded and the files it can write from the binary's embedded strings; `generated.c` stays in the client's bundle directory. The same program reached from two different bases has two `from-…` entries, because their migration code differs. A failed patch is journaled as `rolled_back`.
+- A store belongs to one cell lineage and one running host at a time (`lock`; a second host fails with `E_STORE_LOCKED`). The default location is keyed by cell name; `--store DIR` selects another one, which is how two processes with the same cell name coexist. Starting a *file or bundle* with a non-empty store is allowed only if its `ir_hash` equals `HEAD` (`E_STORE_MISMATCH` otherwise); starting with only a cell name runs `HEAD`.
+- A **checkpoint** is a binary image of the state written by the reflective walker: header (magic, format version, target, `ir_hash`, `state_type_hash`), the state block, then each arena's buffers. Arena pointers are rebuilt on load. Checkpoints are written on clean shutdown (before `destroy` runs), on request, and every `N` ticks with `--checkpoint-every N`.
+- `agentlang run <cell> --store` starts the generation at `HEAD`; `--restore` loads the latest checkpoint. If the checkpoint is from an older schema, the host replays the journal's lineage: it loads each later generation in turn and runs its `migrate` until it reaches `HEAD` (**lineage replay**). If a link is missing, start-up fails with `E_CHECKPOINT_LINEAGE_BROKEN` rather than guessing.
+- Because state contains no pointers other than arena buffers, checkpointing is total: no type can opt out in v0.1.
+- The same mechanism will upgrade the host itself (v0.2): checkpoint, `exec` the new host binary, restore.
+
+### 7.9 Code Loading Rules
+
+Two failure modes of naive hot reloading were reproduced during design and are ruled out here:
+
+1. `dlopen` of a path whose previous contents are still loaded returns the **old** image, silently.
+2. Rewriting a loaded `.so` in place (as `cp` or a truncating write does) corrupts the running code and kills the process.
+
+Therefore:
+- The host loads code **only from its private generation directory** (`<runtime_dir>/host-<pid>.d/`, mode `0700`; the name does not contain the cell name, which is only known after the first image has been loaded from it), into which it copies each bundle under a unique name before loading. It never loads from a path a client controls.
+- Bundle file names are content-addressed, and the builder writes via temporary file and `rename`.
+- After loading, the host compares the descriptor's `ir_hash` with the one named in the request (gate 1 of §7.3).
+- A generation is unloaded only when it leaves the history ring; every string the host keeps from a descriptor is copied first.
 
 ---
 
-## 8. Agent Control Plane, Wire Protocol & Diagnostics
+## 8. Agent Control Plane, Wire Protocol, Trust Model & Diagnostics
 
 ### 8.1 Runtime Discovery & Socket Paths
-- Each running `agentlang` process listens on a private (`0600`) Unix domain socket:
-  - Directory: `$XDG_RUNTIME_DIR/agentlang/` (fallback `/tmp/agentlang-$UID/`).
-  - Socket path: `<dir>/<cell_name>-<pid>.sock` (strictly validated against Linux `UNIX_PATH_MAX` = 108 bytes).
-  - Sidecar metadata file: `<dir>/<cell_name>-<pid>.json` containing `{ pid, cell_name, socket, generation, state_type_hash, started_at, project_dir }`.
-  - Cleanly removed on exit; stale sidecars from dead PIDs are ignored/reaped by `agentlang list`.
+- Each process listens on a private Unix domain socket:
+  - Directory: `$XDG_RUNTIME_DIR/agentlang/` (fallback `/tmp/agentlang-$UID/`; both overridden by `--socket-dir` or the environment variable `AGENTLANG_RUNTIME_DIR`, which every `agentlang` command honors when it looks for processes), created `0700`; the host verifies with `lstat` that it is a real directory owned by the current user.
+  - Socket: `<dir>/<cell_name>-<pid>.sock`, mode `0600`, path length validated against `UNIX_PATH_MAX` (108).
+  - The peer's uid is checked on every connection (`SO_PEERCRED`); other users are refused.
+  - Sidecar: `<dir>/<cell_name>-<pid>.json` with only static facts `{ pid, cell_name, socket, started_at, project_dir, store_dir }` (`project_dir` is the host's working directory at launch; `store_dir` is null without a store). Everything dynamic comes from `inspect`.
+  - Both are removed on exit; `agentlang list` ignores and reaps sidecars of dead pids.
 
 ### 8.2 NDJSON Wire Protocol
-One JSON object per newline (`\n`) per request and response:
+One JSON object per line.
 
 - Request: `{"v": 1, "id": "req-1", "method": "<method>", "params": { ... }}`
-- Response: `{"v": 1, "id": "req-1", "ok": true, "result": { ... }}` or `{"v": 1, "id": "req-1", "ok": false, "error": { "code": "...", "message": "...", "details": { ... } }}`
+- Response: `{"v": 1, "id": "req-1", "ok": true, "result": { ... }}` or `{"v": 1, "id": "req-1", "ok": false, "error": { "code": "E_…", "message": "…", "details": { ... } }}`
+
+Requests are limited to 1 MiB. All methods except `ping` and `interrupt` are executed by the cell thread at an update point, which makes them mutually atomic. If the cell does not reach an update point within the request timeout (host flag `--request-timeout-ms`, default 5000; a request may override it with a top-level `"timeout_ms"`), the reply is `E_CELL_BUSY` (use `interrupt`).
 
 | Method | Purpose |
 |--------|---------|
-| `inspect` | Returns active `cell_name`, `generation`, `tick_count`, `state_type_hash`, full `manifest` (IDL), and rollback ring summary. |
-| `state` | Executes `serialize_state_json` at safe boundary and returns typed JSON of the live `cell.state` in RAM. |
-| `patch` | Queues verified bundle `.so` + expected `state_type_hash` + probation settings; blocks until quiescent swap + probation completes (or rolls back). |
-| `rollback` | Atomically restores the previous generation (or target `generation` ID) from the rollback history ring. |
-| `history` | Returns ordered list of generations (`gen`, `state_type_hash`, `status`: `active` / `superseded` / `rolled_back`, `timestamp`, `note`). |
-| `ping` / `shutdown` | Liveness check and clean graceful stop. |
+| `ping` | Liveness; answered by the RPC thread, reports how long the current step has been running. |
+| `inspect` | Status (`running` / `paused` / `parked`), generation, `ir_hash`, `state_type_hash`, tick count, tick timing, memory per domain, declared and granted caps, last fault, `tainted`, history summary; the full manifest unless `brief`. |
+| `source` | The canonical `.al` (`format: "al"`) or `ir.json` (`format: "ir"`) of the running generation, with its `ir_hash`. |
+| `state` | Typed JSON of the live state or of the sub-value at `path` (`count`, `parts`, `parts[3].pos`), with `offset` / `limit` for arrays and arenas (default limit 64) and optional `depth`. Never unbounded by default. |
+| `patch` | §7.3. Blocks until commit or rollback. |
+| `rollback` | §7.6: `{ "generation"?, "mode": "code" | "snapshot" }`. |
+| `resume` | Leave the parked state after re-checking invariants, or the paused state. |
+| `pause`, `tick` | §7.5: stop stepping; run `count` steps while paused. |
+| `interrupt` | Request `TRAP_INTERRUPT` at the next safepoint; answered by the RPC thread. |
+| `history` | Ordered generation history (§7.6). |
+| `eval`, `exec` | §8.6. |
+| `checkpoint` | Write a checkpoint now (§7.8). |
+| `shutdown` | Graceful stop, in this order: stop ticking; write the final checkpoint when a store is configured; run `destroy` under the guard if the cell is running (skipped for a parked cell, whose state may be mid-update); answer requests still queued with `E_SHUTTING_DOWN`; remove socket and sidecar. `SIGTERM` and `SIGINT` do the same. |
+
+Parameters (defaults in parentheses), results, and method-specific errors:
+
+| Method | `params` | `result` | Errors |
+|---|---|---|---|
+| `ping` | — | `pid`, `cell_name`, `status`, `step_running_ms` | |
+| `inspect` | `brief` (false) | see above | |
+| `source` | `format` (`"al"`) | `format`, `text`, `ir_hash` | |
+| `state` | `path` (`""` = root), `offset` (0), `limit` (64), `depth` (unlimited) | `type`, `type_hash`, `value`, `truncated`, `total` (arrays and arenas) | `E_PATH_INVALID`, `E_PATH_NONE` |
+| `patch` | `so_path`, `ir_hash`, `base_ir_hash`, `probation_ticks` (1), `deadline_ms` (200), `snapshot` (`"full"`), `grant` (`[]`), `note` (`""`) | `old_gen`, `new_gen`, `migrated`, `probation_ticks` | gates: `E_LOAD_FAILED`, `E_ABI_MISMATCH`, `E_CELL_MISMATCH`, `E_BUNDLE_MISMATCH`, `E_PATCH_STALE_BASE`, `E_STATE_HASH_MISMATCH`, `E_IMPORT_UNAVAILABLE`, `E_CAP_NOT_GRANTED`; then `E_MIGRATION_TRAP`, `E_MIGRATION_TIMEOUT`, `E_INVARIANT_VIOLATION`, `E_PROBATION_TRAP`, `E_PROBATION_TIMEOUT`, `E_STORE_WRITE` |
+| `rollback` | `generation` (see §7.6), `mode` (`"code"`), `probation_ticks` (1), `deadline_ms` (200) | `old_gen`, `new_gen`, `mode`, `discarded_ticks` (snapshot mode) | `E_ROLLBACK_NEEDS_MIGRATION`, `E_ROLLBACK_UNAVAILABLE`, and the probation errors of `patch` |
+| `resume` | — | `status` | `E_NOT_PARKED` (the cell is running), `E_INVARIANT_VIOLATION` |
+| `pause` | — | `status`, `tick` | |
+| `tick` | `count` (1) | `ticks_run`, `tick`, `status` | `E_NOT_PAUSED`; a fault during a step parks the cell and is returned as `E_STEP_TRAP` / `E_STEP_TIMEOUT` with `details.fault` |
+| `interrupt` | — | `interrupted` (false when no entry was running) | |
+| `history` | — | `entries` | |
+| `eval` | `so_path`, `base_ir_hash`, `deadline_ms` (200) | `type`, `type_hash`, `value` | `E_LOAD_FAILED`, `E_ABI_MISMATCH`, `E_CELL_MISMATCH`, `E_UNIT_STALE_BASE`, `E_IMPORT_UNAVAILABLE`, `E_CAP_NOT_GRANTED`, `E_EVAL_TRAP`, `E_EVAL_TIMEOUT` |
+| `exec` | as `eval` | as `eval` when the unit has a result, else empty | as `eval` with `E_EXEC_TRAP`, `E_EXEC_TIMEOUT`, plus `E_INVARIANT_VIOLATION`; `details.restored` is true |
+| `checkpoint` | — | `path`, `bytes`, `tick` | `E_NO_STORE`, `E_STORE_WRITE` |
+| `shutdown` | — | — | |
+
+Every method can also fail with `E_BAD_REQUEST`, `E_UNKNOWN_METHOD`, `E_CELL_BUSY`, `E_SHUTTING_DOWN`, or `E_OOM`. Fault-carrying errors put the fault record (trap name, function, line, column, expression text, or the violated invariant's text) in `details.fault`.
 
 ### 8.3 Unified CLI (`agentlang`)
-Every subcommand MUST support `--json` and emit valid JSON on **both** success and error paths:
 
-```bash
-agentlang check <file.al> [--json]                  # Static type/borrow/cap check
-agentlang fmt <file.al> [--check]                   # Canonical lossless formatter
-agentlang ir <file.al> [--json]                     # Emit canonical content-addressed IR + hashes
-agentlang build <file.al> [-o out.albundle] [--json]# Compile cell bundle (C17 + .so + manifest.json)
-agentlang run <file.al | bundle> [--tick-ms 16]     # Build (if .al) and run under live C17 host supervisor
-agentlang list [--json]                             # Discover running live agentlang processes
-agentlang inspect <target> [--json]                 # Fetch Live Schema IDL & runtime status
-agentlang state <target> [--json]                   # Inspect live typed state in RAM
-agentlang verify <target> <patch.al> [--json]       # Dry-run verify patch against live schema hash
-agentlang patch <target> <patch.al> [--json]        # Verify, compile, atomic swap + probation
-agentlang rollback <target> [--gen N] [--json]      # Roll back live process to prior generation
-agentlang history <target> [--json]                 # Show live patch/rollback history
+Every subcommand supports `--json` and then prints exactly one JSON object on stdout, on success and on failure:
+
+```json
+{ "ok": true,  "command": "check", "result": { }, "diagnostics": [ ] }
+{ "ok": false, "command": "patch", "error": { "code": "E_…", "message": "…", "details": { } }, "diagnostics": [ ] }
 ```
 
-### 8.4 Structured Compiler Diagnostics
-Every compiler error includes a stable error code, exact source span (`file`, `line`, `col`, `end_line`, `end_col`), human message, and machine-readable context (e.g., `expected_hash` vs. `actual_hash`, conflicting borrow paths, missing capability name) so an AI agent can self-correct in one turn.
+Exit codes: `0` success; `1` verification or compile diagnostics (nothing was sent to a process); `2` usage error; `3` target not found or transport failure; `4` the process refused the request or rolled it back — a host gate, a migration or probation failure, a restored `exec`, a trapped `eval` — and continues unchanged (`error.details.rolled_back` tells whether new code had already been activated). The compiler never panics on user input.
+
+```bash
+agentlang check <file.al>                     # full static verification
+agentlang fmt <file.al> [--check|--write]     # canonical lossless formatter
+agentlang ir <file.al> [--pseudocode]         # canonical IR + hashes
+agentlang build <file.al> [-o out.albundle]   # compile a cell bundle
+agentlang explain <CODE>                      # what a diagnostic or trap means and how to fix it
+agentlang run <file.al | bundle | cell> [--detach] [host flags, see below]
+agentlang list                                # discover running processes
+agentlang inspect <target> [--brief]
+agentlang source <target> [--ir]              # the code that is actually running
+agentlang state <target> [--path P] [--limit N] [--offset N] [--depth N]
+agentlang eval <target> '<expr>'              # typed, pure query against live state
+agentlang exec <target> '<stmts>' [--returns T]             # verified one-shot state transaction
+agentlang call <target> <fn> [json-args...]   # invoke an entry function
+agentlang verify <target> <patch.al>          # dry-run a patch against the live program
+agentlang patch <target> <patch.al> [--probation-ticks N] [--deadline-ms N] [--snapshot full|none] [--grant caps] [--note TEXT]
+agentlang apply <target> <program.al> --base #HASH [--migrate m.al]   # derive and apply the patch from an edited full source
+agentlang rollback <target> [--gen N] [--mode code|snapshot]
+agentlang resume <target>
+agentlang pause <target>
+agentlang tick <target> [N]                   # single-step a paused cell
+agentlang interrupt <target>
+agentlang history <target>
+agentlang checkpoint <target>
+agentlang stop <target>
+```
+
+A `<target>` is a cell name, `<name>-<pid>`, a pid, or a socket path. A name that matches several processes is `E_TARGET_AMBIGUOUS` with the candidates listed; no match is `E_TARGET_NOT_FOUND`.
+
+`apply --migrate m.al`: `m.al` is an ordinary `patch <cell> base #HASH { … }` file that contains only `migrate` blocks; they are added to the derived patch.
+
+**`agentlang run` and `agentlang-host`.** The host is a separate C binary. `agentlang run` builds the bundle when given a source file, starts `agentlang-host` with the flags it was given, and waits for the host's ready line (`{"ready": true, "pid", "cell_name", "socket"}` on stdout). In the foreground it stays attached; with `--detach` it returns once the socket is ready.
+
+```text
+agentlang-host [<cell.so>]                      (the cell may be omitted with --store: run the stored HEAD)
+    [--tick-ms 16] [--dt nominal|measured] [--max-ticks N]
+    [--socket-dir DIR] [--grant a,b]            (default grant: the cell's declared caps)
+    [--step-deadline-ms N] [--on-fault park|exit|restore] [--check-invariants never|tick|N]
+    [--snapshots 1] [--mem-limit BYTES] [--request-timeout-ms 5000]
+    [--paused] [--store [DIR]] [--restore] [--checkpoint-every N]      (DIR is the cell's store directory itself)
+agentlang-host --print-platform
+```
+
+### 8.4 Structured Diagnostics
+
+Every diagnostic has: a stable `code`, `severity`, a one-line `message`, a `span` (`file`, `line`, `col`, `end_line`, `end_col`), machine-readable `details` (expected vs. actual hash, both conflicting borrow paths, the missing capability, …), and optional `fixes` — machine-applicable edits (`span` + `replacement` + `description`) whenever the correction is unambiguous (the right hash, the missing `caps` entry, the missing `in` marker). All diagnostics of a run are reported, in source order.
+
+Positions are 1-based; columns count Unicode scalar values. Trap names appear in every JSON document and annotation in their `TRAP_<NAME>` spelling.
+
+**Code registry.** Code names are part of the specification, because the parser, the checker, the host, the conformance corpus, and the E2E suite are written independently. Codes named elsewhere in this document keep those names; the remaining ones are:
+
+| Area | Codes |
+|---|---|
+| Lexer | `E_LEX_UNEXPECTED_CHAR`, `E_LEX_INVALID_UTF8`, `E_LEX_UNTERMINATED_STRING`, `E_LEX_BAD_ESCAPE`, `E_LEX_BAD_NUMBER`, `E_LEX_BAD_HASH`, `E_LEX_BLOCK_COMMENT` (`/* */` does not exist) |
+| Parser | `E_PARSE_UNEXPECTED_TOKEN` (generic, with the expected tokens), `E_PARSE_TOO_DEEP`, `E_PARSE_EXPR_STMT`, `E_PARSE_CHAINED_COMPARISON`, `E_PARSE_STRUCT_LITERAL_IN_COND`, `E_PARSE_MISSING_RETURN_TYPE` (`-> void` is mandatory), `E_PARSE_LET_NEEDS_INIT`, `E_PARSE_NO_INCREMENT` (`x++`), `E_PARSE_TAIL_EXPR` (a block's last expression without `return`), `E_PARSE_CELL_MEMBER_SEP` (`,` instead of `;`), `E_NO_REFERENCE_TYPES` (`&T`, `&mut T`, `*T`, `&x` arguments), `E_NO_UPDATE_POINT_STMT`, `E_FILE_KIND` (a file is either a program or exactly one `patch`) |
+| Declarations (`al-ir`) | `E_UNKNOWN_TYPE`, `E_DUPLICATE_DEF`, `E_EMPTY_STRUCT`, `E_ARRAY_LEN_ZERO`, `E_OPTION_ELEM_NOT_COPY`, `E_STR_NOT_STORABLE`, `E_TARGET_UNSUPPORTED` |
+| Types (`al-check`) | `E_TYPE_MISMATCH`, `E_TYPE_ANNOTATION_NEEDED`, `E_CAST_INVALID`, `E_UNKNOWN_NAME`, `E_UNKNOWN_VARIANT`, `E_DUPLICATE_FIELD`, `E_ARG_COUNT`, `E_ARG_MODE_MISMATCH`, `E_MATCH_DUPLICATE_ARM`, `E_BREAK_OUTSIDE_LOOP`, `E_DIV_ZERO_CONST`, `E_INDEX_OOB_CONST`, `E_CELL_COUNT`, `E_HOOK_SIG`, `E_MIGRATE_ONLY_SYNTAX`, `E_NOT_COPY` (a by-value use of an `Owned` type where `move` cannot apply) |
+| Ownership | `E_MOVE_REQUIRED` (an `Owned` place used as a value without `move`) |
+| Mutability | `E_MUTATE_IN` covers every write or `inout` borrow through something immutable, including assignment to an immutable `let` |
+| Units and tools | `E_UNIT_STALE_BASE`, `E_EVAL_RESULT_NOT_COPY`, `E_CALL_ARG`, `E_CALL_ARG_UNSUPPORTED`, `E_APPLY_BASE_REQUIRED`, `E_APPLY_MIGRATE_FILE`, `E_CC_FAILED`, `E_INTERNAL`, `E_USAGE` |
+| Warnings | `W_UNUSED_VARIABLE`, `W_UNUSED_PARAM`, `W_CAP_UNUSED`, `W_MIGRATE_UNUSED` |
+
+Runtime error codes are listed per method in §8.2. A ticket that needs a code not listed here or elsewhere in this document adds it to this table in the same change.
+
+Each compiler crate publishes its codes in a table (code, title, explanation, minimal example, typical fix); `agentlang explain` prints them. Trap names and RPC error codes are documented the same way. An agent should be able to recover from any diagnostic in one step without guessing.
+
+### 8.5 Trust Model, Platform Manifest & Capability Grants
+
+**v0.1 trust model (stated, not hidden).** The trusted computing base is the compiler (`al-check`, `al-codegen-c`), the system C compiler, the host runtime, and the platform providers. The control socket accepts connections only from the same user, and a connected client is *fully trusted*: it submits native bundles, and the host checks only what it can check cheaply (ABI, lineage, imports, capabilities — §7.3). Verification happens in the CLI. This is acceptable for a prototype whose client is the user's own toolchain. It is **not** the security boundary of an agentic OS.
+
+**Target (v0.2 supervisor).** Agents submit patch *source or IR*, never native code. A trusted supervisor owns the store, verifies and compiles, and applies. Capability grants require operator approval. Everything is journaled. Then a compromised agent can at worst submit a well-typed patch within the capabilities the user granted.
+
+**Platform manifest.** The host exports a fixed table of imports; each has a name, a canonical signature string, and a capability or none. `agentlang-host --print-platform` emits it as JSON, and the copy checked into `runtime/platform/base.alplatform.json` is what the compiler verifies `extern` declarations against (a test keeps the two in sync). The v0.1 base platform:
+
+| Import | Capability |
+|---|---|
+| `al_clock_now_ns() -> u64` (monotonic) | `clock` |
+| `al_log_str(in str)`, `al_log_i64(i64)`, `al_log_f64(f64)` | `log` |
+| `al_sqrt_f32 / f64`, `al_floor_f32 / f64`, `al_ceil_f32 / f64` | none (pure, exactly rounded) |
+
+Adding native functionality (SDL3, Wayland, sockets) means adding a *provider* to the platform — a privileged, reviewed act — never an `extern` written by a patch.
+
+**Grants.** A process starts with the capabilities granted at launch (`--grant`; by default exactly the cell's declared `caps`). A patch may not need more than is granted. Extending the grant set requires an explicit `--grant` on the request, which is recorded in the history and the journal.
+
+### 8.6 The Live REPL: `eval`, `exec`, `call`
+
+Typed evaluation against a live process uses the same pipeline as a patch.
+
+- **`eval '<expr>'`** — the expression is wrapped as a pure function of the read-only state (`state` names it) and type-checked against the live program; it may call the program's pure functions. The CLI compiles a self-contained **unit** (`al_unit_describe`, containing the reachable definitions) and submits it. The host checks `base_ir_hash` and `state_type_hash`, runs it at an update point under the guard with a deadline, serializes the result with the reflection tables, and unloads the unit. Nothing is modified. The result type must be `Copy` (`E_EVAL_RESULT_NOT_COPY`). A unit built against another generation is refused with `E_UNIT_STALE_BASE`.
+- **`exec '<stmts>'`** — the statements are wrapped as a function with `inout` access to the state and capabilities within the cell's ceiling. The wrapper returns `void` unless the caller names a `Copy` result type (`--returns T`), in which case the statements must `return` a value of that type. The host takes a snapshot, runs the unit, checks invariants, and on a trap or violation restores the snapshot. A successful `exec` is recorded in the history and journal with its source text. It does not create a new code generation.
+- **`call <fn> args…`** — sugar: the CLI synthesizes a unit that makes that call, with arguments parsed from JSON by the parameter types (§8.7). It is an `eval` when the entry takes the state by `in`, is pure, and returns a `Copy` value; in every other case it is an `exec` whose result type is the entry's return type. Because the language has no expression that constructs a handle from raw numbers, parameters whose type contains a `Handle` cannot be passed in v0.1 (`E_CALL_ARG_UNSUPPORTED`); read the handle from state inside an `exec` instead.
+
+A unit is a shared object exporting one symbol, with its descriptor fixed by ABI 1:
+
+```c
+const al_unit_descriptor_t *al_unit_describe(void);
+
+typedef struct al_unit_descriptor {
+    uint32_t abi_version, descriptor_size;
+    uint32_t kind;                                       /* AL_UNIT_EVAL = 1, AL_UNIT_EXEC = 2 */
+    const char *cell_name, *base_ir_hash, *state_type_hash, *source;
+    const al_type_desc_t *types;      uint32_t type_count, result_type;   /* UINT32_MAX: no result */
+    const al_trap_site_t *trap_sites; uint32_t trap_site_count;
+    const al_import_t *imports;       uint32_t import_count;
+    void (*run_eval)(al_ctx_t *, const void *state, void *result_out);    /* kind == AL_UNIT_EVAL */
+    void (*run_exec)(al_ctx_t *, void *state, void *result_out);          /* kind == AL_UNIT_EXEC; result_out unused when there is no result */
+} al_unit_descriptor_t;
+```
+
+This is the equivalent of the Lisp REPL, with the difference that nothing runs unverified.
+
+### 8.7 JSON Value Encoding
+
+One normative encoding of values is used by `state`, `eval`, and checkpoint metadata:
+
+| Type | JSON |
+|---|---|
+| `bool` | `true` / `false` |
+| integers | number, exact decimal (all 64 bits; consumers must not parse them as doubles) |
+| floats | shortest decimal that round-trips; `"NaN"`, `"Infinity"`, `"-Infinity"` as strings |
+| enum | variant name string |
+| struct | object, fields in declaration order |
+| `[T; N]` | array |
+| `Option<T>` | `null` or `{"some": v}` |
+| `Handle<T>` | `{"index": i, "gen": g}` |
+| `Arena<T>` | `{"len": n, "slots": s, "items": [ {"handle": {…}, "value": v}, … ]}`, occupied slots in index order, paginated |
+
+Every reply states the value's type name and `type_hash`, and whether it was truncated.
 
 ---
 
 ## 9. Implementation Stack & Repository Layout
 
 ### Chosen Stack
-- **Compiler, Verifier & CLI (`compiler/`):** **Rust** (stable Cargo workspace) — chosen for exhaustive ADTs/pattern matching over AST/IR/borrow states, memory safety in the Trusted Computing Base, and direct future integration with **Cranelift** (pure-Rust multi-arch native JIT/AOT codegen for x86_64, ARM64, RISC-V).
-- **Target Runtime (`runtime/`):** **Pure C17** (zero external dependencies) — portable across all architectures, trivial C-FFI with SDL3/Vulkan/Wayland/POSIX, and clean future path to freestanding/bare-metal targets.
-- **v0.1 Codegen Target:** Warning-free C17 (`-std=c17 -Wall -Wextra -Wpedantic -Werror`) compiled via system `cc` (`clang`/`gcc`) into `.so` cell bundles.
+- **Compiler, Verifier & CLI (`compiler/`):** **Rust** (stable Cargo workspace) — exhaustive ADTs for AST/IR/borrow states, memory safety in the TCB, future integration with **Cranelift**.
+- **Runtime (`runtime/`):** **C17** with zero third-party dependencies — portable, trivially auditable, and a clean path to a freestanding port.
+- **v0.1 code generation:** C17 compiled by the system `cc` into `.so` bundles under the contract of §6.
 
-### Planned Repository Layout
+### Repository Layout
 
 ```text
 agentlang/
-├── README.md                  # Project overview & quickstart
-├── DESIGN.md                  # This document (Authoritative Single Source of Truth)
-├── AGENTS.md                  # Agent & swarm workflow rules + hard invariants
-├── Makefile                   # Top-level build, test, ASan/UBSan & E2E targets
-├── research/                  # Local copies of foundational papers + annotated index
-├── .tickets/                  # Ordered Prototype v0.1 tickets (managed via agenticket)
+├── README.md
+├── DESIGN.md                  # this document
+├── AGENTS.md                  # agent workflow rules + hard invariants
+├── Makefile                   # top-level build, test, ASan/UBSan & E2E targets
+├── research/                  # foundational papers + annotated index
+├── .tickets/                  # backlog (managed via agenticket)
 ├── compiler/                  # Rust workspace
 │   ├── Cargo.toml
 │   └── crates/
-│       ├── al-syntax/         # Lexer, recursive-descent parser, AST, lossless formatter
-│       ├── al-ir/             # Canonical typed IR, SHA-256/BLAKE3 hashing, Live Schema IDL
-│       ├── al-check/          # Type checker, 2nd-class borrow/ownership, caps, patch/migrate verifier
-│       ├── al-codegen-c/      # Deterministic C17 generator, _Static_asserts, serializer, bundle builder
-│       └── al-cli/            # Unified `agentlang` binary (build/run/inspect/state/patch/rollback)
-├── runtime/                   # Zero-dependency portable C17 host runtime
+│       ├── al-syntax/         # lexer, parser, AST with trivia, lossless formatter, Diagnostic type
+│       ├── al-ir/             # typed IR, canonical JSON, hashing, layout engine, manifest, source rendering
+│       ├── al-check/          # types, ownership/borrows, caps, platform check, patch merge, migration planning
+│       ├── al-codegen-c/      # C17 generator, layout proofs, reflection tables, bundle builder
+│       └── al-cli/            # the `agentlang` binary
+├── runtime/                   # zero-dependency C17 host runtime
 │   ├── Makefile
-│   ├── include/
-│   │   └── agentlang_rt.h     # Versioned ABI (AL_RT_ABI_VERSION), vtable, Arena/Handle API
+│   ├── include/agentlang_rt.h # the ABI (§7.1)
+│   ├── platform/base.alplatform.json
 │   ├── src/
-│   │   ├── arena.c            # Generational Arena<T> + snapshot clone/destroy
-│   │   ├── guard.c            # POSIX signal fault guard (sigsetjmp) + deadline watchdog
-│   │   ├── host.c             # Cell runner, update_point, 6-step atomic swap & rollback ring
-│   │   ├── rpc.c              # Non-blocking Unix socket NDJSON RPC server + registry sidecar
-│   │   └── main.c             # Standalone `agentlang-host` runner binary
-│   └── tests/                 # C17 unit tests run under ASan + UBSan
-├── examples/
-│   ├── counter/               # Minimal living cell + schema-migration patch demo
-│   └── live_sim/              # Interactive real-time particle/physics simulation (optional SDL3 hook)
-└── tests/
-    └── e2e/                   # End-to-end tests against real running native processes
+│   │   ├── domain.c           # allocation domains
+│   │   ├── arena.c            # generational Arena<T>
+│   │   ├── guard.c            # traps, safepoints, deadline watchdog, signal backstop
+│   │   ├── json.c             # JSON writer + minimal reader
+│   │   ├── reflect.c          # type-table walker: JSON, paths, clone, destroy
+│   │   ├── platform.c         # base platform providers + import registry
+│   │   ├── host.c             # cell runner, swap state machine, history, parking
+│   │   ├── rpc.c              # Unix-socket NDJSON server + registry sidecar
+│   │   ├── unit.c             # eval/exec units
+│   │   ├── store.c            # generation store, journal, checkpoints
+│   │   └── main.c             # `agentlang-host`
+│   └── tests/                 # C17 unit tests under ASan + UBSan
+├── examples/                  # counter, live_sim
+├── tests/
+│   ├── conformance/           # executable language specification (.al + expected outcomes)
+│   └── e2e/                   # end-to-end tests against real processes
+├── bench/                     # overhead and latency benchmarks
+└── skill/agentlang/SKILL.md   # operating guide for AI agents
 ```
 
 ---
 
-## 10. Long-Term Roadmap (User-Space to Self-Evolving Kernel Seed)
+## 10. Long-Term Roadmap (User-Space to Agentic Operating System)
 
 | Milestone | Scope | Key Unlock |
 |-----------|-------|------------|
-| **v0.1 — User-Space Living Prototype** *(current ticket backlog)* | Single-cell native apps, Rust verifier + C17 codegen + C17 host runtime, 2nd-class borrows, `Arena<T>`/`Handle<T>`, Live Schema IDL, atomic `migrate`, `invariant` + watchdog auto-rollback, agent CLI, E2E suite & living demos. | Proves zero-GC, statically verified, crash-resistant live code + state evolution in native binaries. |
-| **v0.2 — Desktop, Multi-Cell & Rich Types** | Multiple cells communicating via typed contract channels (*Singularity* model), payload-carrying tagged `enum` + exhaustive `match`, automatic `Arena<OldT> -> Arena<NewT>` element migration, capability-gated SDL3/Vulkan/Wayland C-FFI bindings, global `SKILL.md` installer for AI harnesses. | Build real interactive desktop applications (editors, agent UIs, visual tools) directly in `agentlang` and evolve them live. |
-| **v0.3 — Native Multi-Arch Backend (Cranelift)** | Replace external `cc`/`.so` compilation with in-process **Cranelift** native JIT/AOT codegen (x86_64, ARM64, RISC-V) and custom in-memory code page loading (`mmap` W^X + trampoline/vtable swap). | Sub-15 ms live-patch latency; zero external C compiler dependency; single standalone binary. |
-| **v0.4+ — Proof-Carrying Patches & Bare-Metal Seed** | Standalone verifiable patch certificates (*PCC* / *TAL* inspired), tiny auditable TCB verifier, `no_std`/freestanding port of `runtime/` onto QEMU x86_64/RISC-V with hardware watchdog + IOMMU-isolated driver cells. | A minimal Ring-0 kernel seed whose drivers, scheduler, and subsystems can be live-synthesized, verified, swapped, and evolved by an agent safely. |
+| **v0.1 — User-Space Living Prototype** *(current backlog)* | One cell per process; verifier + C17 codegen + C17 host; second-class borrows; arenas and handles; defined-behavior traps and safepoints; reflective IDL; `migrate` with derivation; probation, parking, rollback; typed `eval` / `exec` / `call`; durable store, checkpoints, lineage replay; `apply`; conformance corpus, E2E suite, benchmarks, demos, agent skill. | Proves that a statically verified native program can be connected to, read, evaluated, patched, migrated, and recovered live — durably. |
+| **v0.2 — Supervisor, Multi-Cell & Desktop** | `agentlangd` supervisor (trusted verification and compilation, operator grants, restart policy); multiple cells with typed interfaces, in-state mailboxes, and atomic multi-cell patch sets; native capability providers with host-owned resource handles (SDL3 / Wayland / sockets); language growth: payload enums and full `match`, `Vec<T>` / `String` / second-class slices, modules, generics, second-class closures; deterministic record / replay and shadow probation; MCP server; content-addressed object cache; host self-upgrade through checkpoint and re-exec. | Real interactive desktop software and system services, evolved live by an untrusted agent under operator-granted capabilities. |
+| **v0.3 — Native Multi-Arch Backend (Cranelift)** | In-process native code generation and W^X code loading; safepoint strip-mining; sub-15 ms patch latency; no external C compiler. | A single standalone toolchain; patch latency low enough for frame-synchronous updates. |
+| **v0.4+ — Proof-Carrying Patches & Bare-Metal Seed** | Verifiable patch certificates (*PCC* / *TAL*); a tiny auditable verifier; a freestanding port of the runtime on QEMU with timer-driven safepoint flags and isolated driver cells. | A kernel seed whose subsystems can be synthesized, verified, swapped, and evolved by an agent. |
+
+### Constraints v0.1 Must Not Violate (so that v0.2 is an extension, not a rewrite)
+
+- **Nothing may assume one cell per process.** Context passing instead of globals, per-instance allocation domains, and per-instance guards exist for this reason.
+- **A cell's mailbox will be part of its root state.** In-flight messages are then covered by snapshot, migration, rollback, and checkpoint without a new mechanism (*No State Spill*). Delivery happens at update points.
+- **A cell has an interface hash** (its entries and message types). A patch that changes it is only committable together with patches for every peer that depends on it: a *patch set* is an atomic transaction over several parked cells. v0.1's single-cell swap is the one-element case.
+- **External resources will be host-owned and referenced by handles**, never by pointers in state. After a restart every resource handle is stale and code must reacquire — the same discipline as arena handles.
+- **No code address may ever become data.** When function values arrive, they are content-addressed function ids resolved per generation.
+
+---
+
+## 11. Amendment Log (Revision 2)
+
+Revision 1 was the initial canon. Revision 2 changed the following. *Verified* means the mechanism or failure was reproduced in a throwaway C experiment with gcc 16 and clang 23 before being written down.
+
+| # | Change | Why |
+|---|--------|-----|
+| A1 | **Removed the `update_point` statement**; update points exist only between entry invocations (§4.4). | Any function that can reach the statement holds the state borrow, directly or through its callers, so the quiescence rule was unsatisfiable; and swapping under live frames needs control-flow migration, which was never designed. |
+| A2 | **Language-defined traps instead of hardware faults** (§4.8, §7.4). | The original relied on `SIGFPE` / `SIGSEGV`. Integer division by zero does not trap on ARM64 or RISC-V; signed overflow, oversized shifts, and out-of-range float casts are C undefined behavior. *Verified* (the checked helpers, warning-free under gcc and clang, clean under ASan/UBSan). |
+| A3 | **Safepoint polls + cooperative deadline; signals demoted to a tainted backstop** (§7.4). | The original interrupted hung code with `SIGALRM` + `siglongjmp`. Leaving a handler that interrupted `malloc` or native code is undefined and corrupts the host; it also has no bare-metal equivalent. *Verified* (cooperative path, alt-stack backstop, repeated recovery, under ASan/UBSan). |
+| A4 | **Three explicit fault tiers and the parked state** (§7.4–7.5). | Faults after probation were undefined: the process would die and a hung cell could never be patched. |
+| A5 | **`extern` restricted to the platform manifest; imports through a host table; no ambient authority** (§4.3, §8.5, principle 9). | A patch could declare any C symbol under any capability name (`system` under `clock`), which made the capability system decorative. |
+| A6 | **Stated trust model + supervisor target** (§8.5). | The host loaded any `.so` from any socket client, so "static safety before execution" held only if the client was honest. |
+| A7 | **Patches anchored to `base #ir_hash`** (§4.3, §5.6, §7.3). | Only the state type hash was checked, so two agents patching the same cell silently overwrote each other's code. |
+| A8 | **Complete grammar and semantics** (§4.5, §4.7): expressions, precedence, literals, enum values, `match`, `for`, `break` / `continue`, `assert`, compound assignment, call-site modes, `move`, built-ins. | The original grammar never defined `expr`; `Option` values could not be consumed, enums could not be inspected, arenas could not be iterated. Parallel tickets would have diverged. |
+| A9 | **Arena access redesigned** (§4.7, §5.4): `a[h]` places, `arena_get` copies out, elements are `Copy`. | `arena_get` was specified to return a borrow, which the second-class rules forbid. |
+| A10 | **Migration derivation, `..old`, element migration, read-only `old`** (§4.9). | The E2E ticket required migrating arena elements, which v0.1 could not express. `move`-style migration destroyed the old state, forcing a full copy for rollback anyway; a read-only view gives rollback by construction at the same cost. *Verified* (slot-preserving arena migration). |
+| A11 | **Rollback split into `code` and `snapshot` modes; snapshot retention separated from code retention** (§7.6). | "Rollback" restored a pre-patch state snapshot, silently discarding everything since. Eight deep snapshots also cost 8× the state size. |
+| A12 | **Durable generation store, checkpoints, lineage replay** (§7.8, principle 10). | Every live patch and all state were lost on process exit. |
+| A13 | **Typed `eval` / `exec` / `call`** (§8.6). | Live evaluation — the other half of the Lisp experience — was missing entirely. |
+| A14 | **Process carries its IR and canonical source; comments are preserved** (§3, §6, §8.2). | `verify` needed the live IR, which neither the ABI nor the protocol provided; comments (intent) were dropped. |
+| A15 | **Reflection tables replace generated serializer and clone functions; addressable, paginated `state`; normative JSON encoding** (§6, §7.1, §8.2, §8.7). | A whole-state dump into a fixed buffer cannot serve large states or agent context limits; `NaN` produced invalid JSON. *Verified* (table-driven dump). |
+| A16 | **Context-passing ABI, allocation domains, memory quotas** (§7.1, §7.7). | Needed for leak-free recovery without unwinding, for several cells per process, and for the freestanding path. |
+| A17 | **Code loading rules** (§7.9). | `dlopen` returned stale code for a reused path, and rewriting a loaded `.so` killed the process. *Verified* (both). |
+| A18 | **Generated-code contract and warning policy** (§6). | `-Werror` rejected valid programs: the canonical `counter.step` has an unused parameter. Six further warning classes depend on the user's program, and `-Wpedantic` rejects the embedded IR string. *Verified.* Also: `_Noreturn` on function-pointer members is invalid C; the address-of-local stack check is wrong under ASan. *Verified.* |
+| A19 | **Hashing made well-defined**: canonical JSON, SHA-256 only, `Handle<T>` hashed by name, shallow function hashes (§3). | The original `type_hash` was circular for self-referential handle types, the common case for trees and graphs. |
+| A20 | **Principles 8–10, rubric questions 6–7, extended non-goals** (§2). | To make A2, A5, and A12 binding on future features. |
+| A21 | **Cell members and patch items share one syntax (`;`-terminated)** (§4.5). | Copying an invariant between a cell and a patch produced a syntax error. |
+| A22 | **Roadmap extended with the supervisor, multi-cell constraints, resource handles, and replay** (§10). | The path from the prototype to an agentic operating system was not laid out. |
+| A23 | **Corrections from an independent consistency audit of revision 2**: nested-call exclusivity and late resolution of borrowed places (§4.7, §5.3); function entry is a safepoint (§7.4); a repair `migrate` for a nested type is always reached (§4.9); explicit signal-mask restore after a tier-2 landing (§7.4); post-trap reclamation (§7.7); store layout per lineage edge (§7.8); per-method parameters, results, and error codes (§8.2); host command line (§8.3); `exec` results and the `call` rules (§8.6); `pause` / `tick` (§7.5); the diagnostic code registry (§8.4); injective name mangling and the bitwise and truncation helpers (§6, §7.1). | A call nested in an argument could free or reallocate a place the enclosing call had borrowed. Loop-free branching recursion never reached a safepoint. A same-hash root type made the derivation skip nested repair blocks. The remaining items were contradictions or gaps that parallel implementers would have resolved differently. |

@@ -2,16 +2,24 @@
 
 **A statically verified, zero-GC, agent-native systems language for living software.**
 
-`agentlang` closes the 50-year split between **live-evolvable runtimes** (Common Lisp/SBCL, Smalltalk, Erlang) and **statically verified native systems languages** (Rust, C, Zig). Instead of compiling source code into a frozen, opaque binary blob, `agentlang` compiles programs into **self-describing living cells** that an AI agent (or human) can inspect, hot-patch, schema-migrate, and safely roll back while running — at native C speed and with zero garbage collection.
+`agentlang` closes the 50-year split between **live-evolvable runtimes** (Common Lisp/SBCL, Smalltalk, Erlang) and **statically verified native systems languages** (Rust, C, Zig). Instead of compiling source code into a frozen, opaque binary, `agentlang` compiles programs into **self-describing living cells**: an AI agent (or a human) can connect to the running process, read its source, evaluate expressions against its state, patch its code, migrate its data layout, and roll back — with no garbage collector, and with every change verified before it runs.
+
+The long-term goal is an **agentic operating system**: one in which the compositor, the desktop, system services, and eventually kernel subsystems are living cells, so that "change my system so that …" is a verified live patch rather than a script that edits configuration files and restarts things.
+
+> **Status:** design canon (revision 2) and implementation backlog. No compiler or runtime code exists yet; see the roadmap below.
 
 ---
 
 ## Core Ideas at a Glance
 
-1. **Cells, Not Tangled Globals (*Theseus OS*):** Every stateful unit (`cell`) explicitly owns its root `state` struct and declares its capability ceiling (`caps: [clock, gpu, ...]`). Zero hidden mutable globals, zero state spill.
-2. **Zero-GC Safety Without `'a` Lifetime Soup (*2nd-Class Values & Hylo*):** Single ownership + strictly non-escaping second-class borrows (`in` / `inout`) + generational `Arena<T>` / `Handle<T>`. At every `update_point`, zero live borrows exist on cell state — making live memory migration provably free of dangling pointers.
-3. **Self-Describing Artifacts (Code + Live Schema IDL):** Every build emits native code paired with a canonical content-addressed **Live Schema IDL (`manifest.json`)** containing exact `type_hash`es, byte sizes, alignments, field offsets (checked with `_Static_assert`), function hashes, and capabilities.
-4. **First-Class Typed State Migration (`migrate`) & Auto-Rollback (`invariant`):** Changing a live struct layout requires a compiler-checked `migrate Old#hash -> New` function anchored to the exact running `type_hash`. Runtime `invariant` predicates plus a signal/deadline watchdog automatically roll back both code and state snapshot if a patch violates invariants, crashes, or hangs.
+1. **Cells with no state spill (*Theseus OS*).** Every `cell` owns its entire persistent state in one root `state` type and declares its capability ceiling (`caps: [clock, log]`). No hidden globals, no pointers or code addresses in state — so state can always be cloned, serialized, migrated, and checkpointed.
+2. **Zero-GC safety without lifetime annotations (*second-class values*, *Hylo*).** Single ownership, borrows (`in` / `inout`) that exist only for the duration of a call, and generational `Arena<T>` / `Handle<T>` for graphs. Code is swapped only between entry invocations, when no cell code is on the stack, so no borrow and no old stack frame can survive a patch.
+3. **No undefined behavior.** Every operation yields a value or a **trap** — overflow, division by zero, out-of-bounds, stale handle. A trap is contained: during a patch's probation it rolls the patch back; in steady state it **parks** the cell with its state intact, like landing in the Lisp debugger.
+4. **The process is its own source of truth.** A running cell carries its canonical IR, its source (comments included), and a **Live Schema IDL** with content hashes, sizes, and offsets of every type. `agentlang source <cell>` returns the code that is actually running.
+5. **Typed live evaluation.** `eval` runs a type-checked, pure expression against live state; `exec` runs a verified one-shot transaction that is undone if it traps or breaks an invariant.
+6. **Typed, non-destructive state migration.** Changing a live type requires a `migrate` that is checked against the exact running `type_hash`. It reads the old state and builds the new one; the untouched old state is the rollback snapshot. Unchanged fields are derived (`..old`), including the elements of arenas, with handles preserved.
+7. **Patches cannot be lost or misapplied.** Each patch names the `base` hash of the program it was written against; a stale patch is rejected instead of overwriting someone else's change. Every committed generation is journaled in a durable store, and a restart resumes the latest one from a checkpoint.
+8. **No ambient authority.** A cell reaches native code only through capabilities resolved by the host. A patch cannot bind arbitrary C symbols or widen its capabilities without an explicit grant.
 
 ---
 
@@ -20,15 +28,16 @@
 Initial running cell (`counter.al`):
 
 ```text
+/// Persistent state of the counter cell.
 struct CounterState {
     count: i64,
     step_size: i64,
 }
 
 cell counter {
-    state: CounterState,
-    caps: [clock],
-    invariant: state.step_size > 0,
+    state: CounterState;
+    caps: [];
+    invariant: state.step_size > 0;
 }
 
 fn counter.init() -> CounterState {
@@ -40,10 +49,10 @@ fn counter.step(inout s: CounterState, dt: f64) -> void {
 }
 ```
 
-Live schema-evolving patch (`patch_v2.al`) applied **without restarting or losing live state**:
+A schema-evolving patch (`patch_v2.al`), applied **without restarting or losing state**:
 
 ```text
-patch counter {
+patch counter base #4be1c0a7 {
     struct CounterState {
         count: i64,
         step_size: i64,
@@ -54,56 +63,82 @@ patch counter {
     invariant: state.multiplier >= 1;
 
     migrate CounterState#9f3a8c12 -> CounterState (old) {
-        return CounterState {
-            count: old.count,
-            step_size: old.step_size,
-            multiplier: 2,
-        };
+        return CounterState { multiplier: 2, ..old };
     }
 
     fn counter.step(inout s: CounterState, dt: f64) -> void {
-        s.count = s.count + (s.step_size * s.multiplier);
+        s.count = s.count + s.step_size * s.multiplier;
     }
 }
 ```
 
+The agent's loop:
+
 ```bash
-agentlang run examples/counter/counter.al
-agentlang inspect counter --json
-agentlang state counter --json
-agentlang patch counter examples/counter/patch_v2.al --json
-agentlang rollback counter --json
+agentlang run examples/counter/counter.al --detach
+agentlang inspect counter --json            # status, generation, hashes, last fault
+agentlang source counter                    # the code that is actually running
+agentlang eval counter 'state.count * 2'    # typed query against live state
+agentlang verify counter patch_v2.al --json # dry run against the live program
+agentlang patch counter patch_v2.al --json  # verify, build, migrate, probation, commit
+agentlang pause counter && agentlang tick counter 1   # single-step the live process
+agentlang state counter --path count --json
+agentlang rollback counter --mode snapshot  # generation 1 again: its code and its state
+                                            # (the default code mode keeps the current state and
+                                            #  applies when the state type did not change)
 ```
+
+Every command prints one JSON object with `--json`; every diagnostic has a stable code, an exact span, and a machine-applicable fix where one exists (`agentlang explain <CODE>`).
 
 ---
 
 ## Architecture & Implementation Stack (v0.1)
 
-- **Compiler, Verifier & CLI (`compiler/`):** **Rust** workspace (`al-syntax`, `al-ir`, `al-check`, `al-codegen-c`, `al-cli`) — exhaustive static checks, structured JSON diagnostics, and clean upgrade path to native **Cranelift** codegen in v0.3.
-- **Target Runtime (`runtime/`):** **Pure C17** (zero external dependencies) — portable across x86_64/ARM64/RISC-V, seamless C-FFI (SDL3, Vulkan, Wayland), quiescent `update_point` swapping, signal/watchdog probation, and atomic rollback ring.
+- **Compiler, verifier & CLI (`compiler/`):** Rust workspace (`al-syntax`, `al-ir`, `al-check`, `al-codegen-c`, `al-cli`).
+- **Runtime (`runtime/`):** pure C17, zero dependencies: allocation domains, generational arenas, the trap guard with safepoints and a deadline watchdog, a reflective state walker (JSON, paths, clone, checkpoints), the swap state machine with probation and parking, a Unix-socket control plane, and a durable generation store.
+- **Code generation:** deterministic, UB-free C17 compiled by the system `cc` into a content-addressed Cell Bundle; every layout is proven with `_Static_assert`. A native backend (Cranelift) replaces the C compiler in v0.3.
 
 ---
 
 ## Repository Guide
 
-- **[DESIGN.md](DESIGN.md)** — **Authoritative Architecture & Language Canon.** Read this first; every feature and ticket is evaluated against the principles and rubric defined here.
-- **[AGENTS.md](AGENTS.md)** — Instructions, hard invariants, and `agenticket` workflow for AI coding agents building `agentlang`.
-- **[research/](research/README.md)** — Local PDF copies of the 8 foundational CS papers (Theseus, Kitsune, 2nd-Class Values, Mutable Value Semantics, Typed Assembly Language, Foundational PCC, Proof-Carrying Code, Region-Based Memory Management) with an explicit adoption/rejection map.
-- **[.tickets/](.tickets/)** — Ordered, phase-structured backlog (`[P0]` → `[P1]` → `[P2]` → `[P3]` → `[P4]`) to build the complete v0.1 prototype step by step via `agenticket`.
+- **[DESIGN.md](DESIGN.md)** — the authoritative architecture and language canon. Read this first. Section 11 lists what revision 2 changed and why.
+- **[AGENTS.md](AGENTS.md)** — hard invariants and the `agenticket` workflow for agents building `agentlang`.
+- **[research/](research/README.md)** — local copies of the foundational papers, with an adoption/rejection map.
+- **[.tickets/](.tickets/)** — the backlog, managed with `agenticket`.
 
 ---
 
 ## Prototype v0.1 Roadmap (via `agenticket`)
-
-Inspect available tickets:
 
 ```bash
 agenticket stats --json
 agenticket list --available --json
 ```
 
-- **`[P0]` Foundation:** Rust workspace + portable C17 runtime scaffold, `Makefile`, shared ABI header (`tk-c9575b`).
-- **`[P1]` Frontend & Low-Level Runtime (parallel):** Lexer/parser/formatter (`tk-8db467`), C17 generational `Arena` + signal/watchdog guard (`tk-2c263f`).
-- **`[P2]` Canonical IR & Live Host (parallel):** Content-addressed IR, layout engine & Live Schema IDL (`tk-032412`), C17 live host supervisor + atomic swap + rollback ring + Unix-socket RPC (`tk-9d3982`).
-- **`[P3]` Verification & Codegen:** Type + 2nd-class borrow + capability verifier (`tk-ef54da`), live-patch & `migrate` verifier (`tk-2192cf`), deterministic C17 codegen + `_Static_assert` layout proofs + `.albundle` builder (`tk-b077e4`).
-- **`[P4]` CLI, E2E Proof & Living Demos:** Unified `agentlang` CLI with `--json` on every path (`tk-be4cdb`), real-process E2E verification suite + runnable living demos + agent `SKILL.md` (`tk-a42307`).
+Tickets within a phase have disjoint file ownership and can be built in parallel. Each ticket's `## Dependencies` section is authoritative.
+
+| Phase | Ticket | Scope |
+|---|---|---|
+| **P0** | `tk-c9575b` | Workspace, build system, the complete ABI header, shared diagnostic type |
+| **P1** | `tk-8db467` | `al-syntax`: lexer, parser, AST with comments, canonical formatter |
+| | `tk-2c263f` | Runtime: allocation domains and generational arena |
+| | `tk-5deedf` | Runtime: trap guard, safepoints, deadline watchdog, signal backstop |
+| | `tk-6e139b` | Runtime: base platform providers, import resolver, platform manifest |
+| | `tk-1f0411` | Conformance corpus — the executable language specification |
+| **P2** | `tk-032412` | `al-ir`: typed IR, canonical hashing, layouts, manifest, source rendering |
+| | `tk-22f831` | Runtime: JSON and the reflective state walker |
+| **P3** | `tk-ef54da` | `al-check`: types, ownership, borrows, capabilities, platform check |
+| | `tk-9d3982` | Runtime: host core — swap state machine, parking, history, rollback |
+| **P4** | `tk-2192cf` | Patch verifier: merge, base anchor, grants, migration planning |
+| | `tk-b077e4` | Code generator core: UB-free C17, layout proofs, reflection tables, bundles |
+| | `tk-8274c3` | Runtime: NDJSON socket server and the `agentlang-host` binary |
+| **P5** | `tk-c935fa` | Migration lowering and patch bundles |
+| **P6** | `tk-be4cdb` | The `agentlang` CLI and the E2E test runner |
+| **P7** | `tk-3398c4` | Typed live REPL: `eval`, `exec`, `call` |
+| | `tk-9abf8f` | Durable generation store, checkpoints, lineage replay |
+| | `tk-f05768` | `agentlang apply`: derive the patch from an edited full source |
+| **P8** | `tk-a42307` | End-to-end proofs, living demos, agent skill |
+| | `tk-fe5ae0` | Benchmarks: steady-state overhead, patch latency, snapshot cost |
+
+Beyond the prototype (`v0.2` idea tickets, each needing a design amendment first): the `agentlangd` supervisor (`tk-92844c`), multi-cell systems with atomic patch sets (`tk-549aab`), native providers and resource handles for real desktop software (`tk-955a52`), payload enums (`tk-ef6eae`), `Vec` / `String` / slices (`tk-8ac186`), modules, generics, and second-class closures (`tk-19b2b0`), record/replay and shadow probation (`tk-f05561`), an MCP server (`tk-60de4e`), an object cache (`tk-0355a2`), and host self-upgrade (`tk-c10e10`). `DESIGN.md` §10 describes the path from there to a native backend and a bare-metal seed.
