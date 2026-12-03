@@ -1,0 +1,31 @@
+#ifndef AGENTLANG_MEM_H
+#define AGENTLANG_MEM_H
+
+#include "agentlang_rt.h"
+
+/* A domain is used by one thread at a time. Quotas count live payload bytes;
+ * zero quota is unlimited. Free/realloc accept NULL or a block of this domain. */
+typedef struct al_domain al_domain_t;
+
+al_domain_t *al_domain_create(size_t quota_bytes);
+void al_domain_destroy(al_domain_t *domain);
+void *al_domain_alloc(al_domain_t *domain, size_t size, size_t align);
+void *al_domain_realloc(al_domain_t *domain, void *ptr, size_t size, size_t align);
+void al_domain_free(al_domain_t *domain, void *ptr);
+size_t al_domain_bytes(const al_domain_t *domain);
+size_t al_domain_count(const al_domain_t *domain);
+size_t al_domain_retain_only(al_domain_t *domain, void *const *keep, size_t n);
+
+/* Element sizes and natural alignments are supplied by the verified layout.
+ * Growth stages both new buffers before releasing either old buffer. */
+void al_arena_init_in(al_arena_t *arena, uint32_t elem_size, uint32_t elem_align);
+bool al_arena_alloc_in(al_domain_t *domain, al_arena_t *arena, const void *elem,
+                       uint32_t elem_size, al_handle_t *out);
+bool al_arena_free_in(al_arena_t *arena, al_handle_t handle);
+void al_arena_destroy_in(al_domain_t *domain, al_arena_t *arena);
+/* dst owns no buffers on entry and is unchanged on failure. */
+bool al_arena_clone_in(al_domain_t *dst_domain, const al_arena_t *src, al_arena_t *dst);
+bool al_arena_clone_shape_in(al_domain_t *dst_domain, const al_arena_t *src, al_arena_t *dst,
+                             uint32_t elem_size, uint32_t elem_align);
+
+#endif
