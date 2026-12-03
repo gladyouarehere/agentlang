@@ -1,11 +1,11 @@
 ---
 id: tk-5deedf
 type: task
-status: open
+status: done
 priority: high
 title: [P1] runtime: trap guard, safepoints, deadline watchdog & signal backstop (guard.c)
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T19:52:34Z
+updated_at: 2026-12-03T22:21:03Z
 created_by: design-review
 tags: phase-1, runtime, c17, faults, watchdog
 ---
@@ -87,3 +87,10 @@ Split out of ``tk-2c263f``, and redesigned (`DESIGN.md` §11 A2, A3, A4). The or
 - 2026-12-03T16:35:49Z [codex] updated
 - 2026-12-03T18:37:08Z [codex] updated
 - 2026-12-03T19:52:34Z [codex-plan] note: Acceptance (stack.host-profile): include the actual linked providers, libc and dispatch/trap paths in the H qualification report; pin compiler, runtime and sanitizer profile. A guarded sentinel call after a near-limit synchronous trap checks recovery but is not a proof of native stack bounds.
+- 2026-12-03T20:42:26Z [codex] claimed (ttl=1h, pid=951820)
+- 2026-12-03T20:43:18Z [codex] note: A28 takes precedence over the old size parameter: create on the executing cell pthread, query its actual fixed stack, reject the initial auto-growing Linux stack, and treat a nonzero usable_stack_bytes as a smaller budget within those bounds (0 = whole stack). Dispatcher site 0. Taint is process-wide and sticky; forced describes this event only. Ordinary deadlines remain cooperative. The watchdog serializes delivery with disarm and drains a late forced notification before reuse.
+- 2026-12-03T20:52:05Z [codex] note: A28 qualification report (x86-64 Linux, 4 KiB pages): GCC 16.2.1 / Clang 23.1.3, glibc 2.44 build ID d320029ad1a23be2f4bce117fd321cbd23a2014b, libm 0bfcc0196d8a6c5c136f692de4532583239a5dae, ld.so c609e8ec75de304410d3c69f79d96c7bd4d4fdf8, vDSO f4829126618f311e96bb67ee5f18c5a617e9a250. Strict C17 -O2 and separately -O1 -fsanitize=address,undefined -fno-omit-frame-pointer. GCC libasan b8a4241051a1621937fdc46e867ba7ecb56d96ea, libubsan 92c7a5e3280fcfa1e0425bbd4b31f0ac22cb02ca; Clang compiler-rt 23.1.3. Temporary linked platform/arena/domain probes and guard object inspected: GCC/Clang normal then GCC/Clang sanitized dispatch sample to callback ENTRY 424/344/568/<=744 bytes, not a bound to a wrapper sample. sigsetjmp(buf,0) pinned libc leaf; siglongjmp additionally takes <=96 bytes ONLY when no NPTL cleanup callback is crossed. Eagerly bound ordinary clock success <=160 bytes, resolved libc memory helpers leaves. H remains UNKNOWN: arbitrary replaceable log_sink and stdio stream/printf dispatch, allocator s
+- 2026-12-03T20:56:59Z [codex] release: Guard implementation and acceptance tests in runtime/src/guard.c, runtime/include/agentlang_guard.h and runtime/tests/test_guard.c are present in the working tree. make -C runtime test asan check-compilers passed, and the Clang ASan+UBSan test_guard passed separately. All required normal, cooperative, forced, repeated-signal, stack-boundary, concurrent request, and throughput cases ran. Kept open: §6/A28 positive qualification of the final linked host and all reachable native paths is not established (see qualification note); the host does not yet exist. Do not equate passing these tests with admission.
+- 2026-12-03T22:16:37Z [claude] claimed (ttl=1h)
+- 2026-12-03T22:21:03Z [claude] note: Split: the H qualification of the final linked host (log sink, stdio/snprintf formatting, allocator behind the host API, every import with its libc/sanitizer callees) moved to tk-9a431f, which depends on tk-9d3982 and tk-8274c3. Keeping this ticket open until a host exists would deadlock tk-9d3982, which depends on it. The guard's own obligations (requirements 1-6, all acceptance tests) are met; this closes the implementation, not v0.1 admission of a profile. Watchdog change on review: it polled every 250 us even when idle (~3300 wakeups/s measured); it now sleeps until the next deadline/escalation event and otherwise polls at a quarter of the latest deadline, bounded to 0.25-10 ms (idle: ~100 wakeups/s measured).
+- 2026-12-03T22:21:03Z [claude] done: Implemented in ad696bb. make -C runtime test asan check-compilers and a clang ASan+UBSan build pass from a clean tree; test_guard passed 100 consecutive runs (25 each in gcc, gcc-asan, clang, clang-asan). Host-profile H qualification continues in tk-9a431f.
