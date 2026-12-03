@@ -1,0 +1,438 @@
+//! Bundle builder and code generator acceptance tests (ticket tk-b077e4).
+
+mod common;
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+
+use al_codegen_c::{BuildOptions, StackPolicy, SYMBOL_ALLOW_LIST};
+use common::*;
+use serde_json::Value;
+
+const COUNTER: &str = include_str!("../../al-syntax/tests/fmt/counter.al");
+
+fn line_col(source: &str, needle: &str) -> (u64, u64) {
+    let at = source.find(needle).unwrap_or_else(|| panic!("{needle} not in source"));
+    let before = &source[..at];
+    let line = before.matches('\n').count() as u64 + 1;
+    let col = before.rsplit('\n').next().unwrap().chars().count() as u64 + 1;
+    (line, col)
+}
+
+#[test]
+fn counter_builds_cleanly_with_each_compiler() {
+    let ir = program(COUNTER);
+    let ccs = compilers();
+    assert!(!ccs.is_empty(), "no C compiler found");
+    for cc in ccs {
+        let dir = TempDir::new("counter-clean");
+        let r = build(&ir, dir.path(), cc, "-O2", &[]).unwrap_or_else(|e| panic!("{cc}: {e} {}", e.details));
+        assert_eq!(r.cc_output, "", "{cc} printed diagnostics");
+        assert!(r.flags.join(" ").starts_with("-std=c17 -O2 -fPIC -shared -fvisibility=hidden -fno-strict-aliasing -ffp-contract=off -Wall -Wextra -Wpedantic -Werror"));
+        if r.symbols.checked {
+            assert_eq!(r.symbols.exported, ["al_cell_describe"]);
+            for s in &r.symbols.undefined {
+                assert!(SYMBOL_ALLOW_LIST.contains(&s.as_str()) || s.starts_with("__cxa_finalize") || s.starts_with("_ITM_")
+                    || s == "__gmon_start__", "{cc}: unexpected undefined symbol {s}");
+            }
+        } else {
+            eprintln!("notice: nm not found; symbol check skipped");
+        }
+        let stack = r.stack.as_ref().expect("qualified build has a stack report");
+        assert!(stack.max_bound <= stack.limit && !stack.checked.is_empty());
+        for f in ["manifest.json", "ir.json", "source.al", "generated.c", "agentlang_rt.h"] {
+            assert!(dir.path().join(f).is_file(), "{f} missing");
+        }
+        assert_eq!(r.binary.file_name().unwrap().to_string_lossy(), format!("cell-{}.so", &r.bundle_hash[..16]));
+        let manifest: Value = serde_json::from_slice(&std::fs::read(dir.path().join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["bundle_hash"], r.bundle_hash.as_str());
+        assert_eq!(manifest["trap_site_count"], r.generated.trap_sites.len());
+        assert_eq!(manifest["target"]["triple"], "x86_64-unknown-linux-gnu");
+        let run = run_cell(&r.binary, false, &["--ticks".into(), "3".into()]);
+        assert_eq!(run.json["status"], "running", "{}", run.stderr);
+        assert_eq!(run.json["state"]["count"], 3);
+    }
+}
+
+#[test]
+fn bundle_hash_is_sha256_of_generated_c() {
+    use sha2::{Digest, Sha256};
+    let ir = program(COUNTER);
+    let dir = TempDir::new("hash");
+    let r = build(&ir, dir.path(), compilers()[0], "-O2", &[]).unwrap();
+    let c = std::fs::read(dir.path().join("generated.c")).unwrap();
+    let hex: String = Sha256::digest(&c).iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex, r.bundle_hash);
+    assert_eq!(std::fs::read_to_string(dir.path().join("agentlang_rt.h")).unwrap(), al_codegen_c::RT_HEADER);
+}
+
+#[test]
+fn builds_are_deterministic() {
+    let src = std::fs::read_to_string(repo().join("tests/conformance/run/enum_option_match.al")).unwrap();
+    let a = TempDir::new("det-a");
+    let b = TempDir::new("det-b");
+    let ra = build(&program(&src), a.path(), compilers()[0], "-O2", &[]).unwrap();
+    let rb = build(&program(&src), b.path(), compilers()[0], "-O2", &[]).unwrap();
+    assert_eq!(ra.bundle_hash, rb.bundle_hash);
+    for f in ["generated.c", "manifest.json", "ir.json", "source.al"] {
+        assert_eq!(std::fs::read(a.path().join(f)).unwrap(), std::fs::read(b.path().join(f)).unwrap(), "{f} differs");
+    }
+}
+
+const SHORT_CIRCUIT: &str = "\
+fn bomb() -> bool {
+    assert false;
+    return true;
+}
+
+fn later() -> i32 {
+    assert false;
+    return 1;
+}
+
+struct State {
+    x: i32,
+    zero: i32,
+    a: bool,
+    b: bool,
+}
+
+cell counter {
+    state: State;
+    caps: [];
+}
+
+fn counter.init() -> State {
+    return State { x: 0, zero: 0, a: true, b: false };
+}
+
+fn counter.step(inout s: State, dt: f64) -> void {
+    s.a = false && bomb();
+    s.b = true || bomb();
+    s.x = s.x + 1;
+    s.x = s.x / s.zero + later();
+}
+";
+
+#[test]
+fn short_circuit_skips_traps_and_first_trap_has_its_position() {
+    let ir = program(SHORT_CIRCUIT);
+    for cc in compilers() {
+        for opt in ["-O0", "-O2"] {
+            let dir = TempDir::new("short");
+            let r = build(&ir, dir.path(), cc, opt, &[]).unwrap();
+            let run = run_cell(&r.binary, false, &[]);
+            let j = &run.json;
+            assert_eq!(j["status"], "parked", "{cc} {opt}: {j}");
+            assert_eq!(j["trap"]["code"], "TRAP_DIV_ZERO", "{cc} {opt}: {j}");
+            assert_eq!(j["trap"]["fn"], "counter.step");
+            let (line, col) = line_col(&r.generated.source, "s.x / s.zero");
+            assert_eq!((j["trap"]["line"].as_u64().unwrap(), j["trap"]["col"].as_u64().unwrap()), (line, col));
+            assert_eq!(j["trap"]["what"], "s.x / s.zero");
+            // Mutations before the trap stay; the skipped operands never ran.
+            assert_eq!(j["state"]["x"], 1);
+            assert_eq!(j["state"]["a"], false);
+            assert_eq!(j["state"]["b"], true);
+        }
+    }
+}
+
+const RICH: &str = "\
+enum Kind { Small, Large, Huge }
+
+struct Item {
+    kind: Kind,
+    weight: i32,
+    tags: [[u8; 3]; 2],
+}
+
+struct Bag {
+    items: Arena<Item>,
+    best: Option<Handle<Item>>,
+}
+
+struct State {
+    bags: [Bag; 2],
+    grid: [[i32; 4]; 3],
+    last: Option<Item>,
+    kinds: [Kind; 3],
+    spare: Bag,
+    total: i64,
+    ticks: i32,
+}
+
+cell counter {
+    state: State;
+    caps: [];
+    invariant: state.ticks >= 0;
+}
+
+fn classify(weight: i32) -> Kind {
+    if weight < 10 {
+        return Kind::Small;
+    } else if weight < 100 {
+        return Kind::Large;
+    }
+    return Kind::Huge;
+}
+
+fn make(weight: i32) -> Item {
+    return Item { kind: classify(weight), weight: weight, tags: [[1, 2, 3], [4, 5, 6]] };
+}
+
+fn fill(inout bag: Bag, base: i32) -> void {
+    let mut scratch = Bag { items: arena_new(), best: None };
+    arena_alloc(inout scratch.items, make(base));
+    for i in 0..3 {
+        let h = arena_alloc(inout bag.items, make(base * cast<i32>(i)));
+        bag.best = Some(h);
+    }
+}
+
+fn weigh(in bag: Bag) -> i64 {
+    let mut total: i64 = 0;
+    for h in handles(in bag.items) {
+        total += cast<i64>(bag.items[h].weight);
+        match bag.items[h].kind {
+            Kind::Huge => { total += 1000; },
+            _ => {},
+        }
+    }
+    return total;
+}
+
+fn counter.init() -> State {
+    return State {
+        bags: [Bag { items: arena_new(), best: None }, Bag { items: arena_new(), best: None }],
+        grid: [[0; 4]; 3],
+        last: None,
+        kinds: [Kind::Small; 3],
+        spare: Bag { items: arena_new(), best: None },
+        total: 0,
+        ticks: 0,
+    };
+}
+
+fn counter.step(inout s: State, dt: f64) -> void {
+    fill(inout s.bags[0], 7);
+    fill(inout s.bags[1], 60);
+    match s.bags[1].best {
+        Some(h) => {
+            s.last = arena_get(in s.bags[1].items, h);
+            assert arena_free(inout s.bags[1].items, h);
+        },
+        None => {},
+    }
+    s.grid[cast<usize>(s.ticks) % 3][1] += cast<i32>(s.bags[0].items[unwrap(s.bags[0].best)].tags[1][2]);
+    s.kinds[cast<usize>(s.ticks) % 3] = unwrap(s.last).kind;
+    s.total = weigh(in s.bags[0]) + weigh(in s.bags[1]);
+    let mut moved = Bag { items: arena_new(), best: None };
+    arena_alloc(inout moved.items, make(1));
+    swap(inout s.spare, inout s.bags[0]);
+    swap(inout s.spare, inout s.bags[1]);
+    s.ticks += 1;
+}
+";
+
+#[test]
+fn rich_cell_runs_clean_under_sanitizers() {
+    let ir = program(RICH);
+    let cc = compilers()[0];
+    let dir = TempDir::new("rich-asan");
+    let r = build(&ir, dir.path(), cc, "-O1", SANITIZE).unwrap_or_else(|e| panic!("{e} {}", e.details));
+    assert!(r.stack.is_none(), "a sanitized build claims no stack bound");
+    let run = run_cell(&r.binary, true, &["--ticks".into(), "4".into()]);
+    assert_eq!(run.code, Some(0), "{}\n{}", run.json, run.stderr);
+    assert_eq!(run.json["status"], "running", "{}", run.json);
+    assert_eq!(run.json["state"]["ticks"], 4);
+    assert_eq!(run.json["state"]["last"]["some"]["kind"], "Huge");
+    assert_eq!(run.json["state"]["last"]["some"]["weight"], 120);
+    assert_eq!(run.json["state"]["grid"], serde_json::json!([[0, 12, 0, 0], [0, 6, 0, 0], [0, 6, 0, 0]]));
+    // Owned locals are destroyed at scope exit: the state and the slot and generation blocks of its
+    // three arenas remain, nothing from the scratch bags.
+    assert_eq!(run.json["domain_blocks"], 7);
+    // Plain build: same observable result.
+    let dir2 = TempDir::new("rich");
+    let r2 = build(&ir, dir2.path(), cc, "-O2", &[]).unwrap();
+    let run2 = run_cell(&r2.binary, false, &["--ticks".into(), "4".into()]);
+    assert_eq!(run.json["state"], run2.json["state"]);
+}
+
+#[test]
+fn invalid_enum_in_state_traps() {
+    let src = "\
+enum Mode { Off, On }
+
+struct State {
+    mode: Mode,
+    n: i32,
+}
+
+cell counter {
+    state: State;
+    caps: [];
+}
+
+fn counter.init() -> State {
+    return State { mode: Mode::Off, n: 0 };
+}
+
+fn counter.step(inout s: State, dt: f64) -> void {
+    match s.mode {
+        Mode::Off => { s.n = 1; },
+        Mode::On => { s.n = 2; },
+    }
+}
+";
+    let ir = program(src);
+    let dir = TempDir::new("enum-poke");
+    let r = build(&ir, dir.path(), compilers()[0], "-O2", &[]).unwrap();
+    let run = run_cell(&r.binary, false, &["--poke".into(), "0=7".into()]);
+    assert_eq!(run.json["trap"]["code"], "TRAP_INVALID_STATE", "{}", run.json);
+    assert_eq!(run.json["trap"]["fn"], "counter.step");
+    assert_eq!(run.json["status"], "parked");
+}
+
+#[test]
+fn violated_invariant_is_reported_by_index() {
+    let src = COUNTER.replace("step_size: 1 }", "step_size: 0 }");
+    let ir = program(&src);
+    let dir = TempDir::new("inv");
+    let r = build(&ir, dir.path(), compilers()[0], "-O2", &[]).unwrap();
+    let run = run_cell(&r.binary, false, &[]);
+    assert_eq!(run.json["status"], "init_failed", "{}", run.json);
+    assert_eq!(run.json["invariant"], 0);
+}
+
+#[test]
+fn rebuilding_a_loaded_bundle_does_not_disturb_the_process() {
+    let ir = program(COUNTER);
+    let dir = TempDir::new("reload");
+    let cc = compilers()[0];
+    let first = build(&ir, dir.path(), cc, "-O2", &[]).unwrap();
+    let mut child = Command::new(mini_host(false)).arg(&first.binary).args(["--ticks", "5", "--wait"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert!(line.contains("\"loaded\":true"), "{line}");
+    let inode = |p: &std::path::Path| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(p).unwrap());
+    let before = inode(&first.binary);
+    // The same program again (same file name, replaced by rename) and a different program.
+    let again = build(&ir, dir.path(), cc, "-O2", &[]).unwrap();
+    assert_eq!(again.binary, first.binary);
+    assert_ne!(inode(&again.binary), before, "the loaded .so was rewritten in place");
+    let other = build(&program(&COUNTER.replace("step_size: 1 }", "step_size: 2 }")), dir.path(), cc, "-O2", &[]).unwrap();
+    assert_ne!(other.binary, first.binary);
+    child.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    line.clear();
+    out.read_line(&mut line).unwrap();
+    assert!(child.wait().unwrap().success());
+    let j: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(j["status"], "running");
+    assert_eq!(j["state"]["count"], 5, "{j}");
+}
+
+#[test]
+fn compiler_failure_is_e_cc_failed_with_output() {
+    let ir = program(COUNTER);
+    let dir = TempDir::new("ccfail");
+    let cc = format!("{} -DAL_RT_ABI_VERSION=al_missing_helper", compilers()[0]);
+    let e = build(&ir, dir.path(), &cc, "-O2", &[]).unwrap_err();
+    assert_eq!(e.code, "E_CC_FAILED");
+    assert!(e.details["output"].as_str().unwrap().contains("AL_RT_ABI_VERSION"), "{}", e.details);
+    assert!(!dir.path().join("manifest.json").exists(), "a failed build publishes nothing");
+}
+
+#[test]
+fn unknown_profiles_are_unsupported() {
+    let ir = program(COUNTER);
+    let dir = TempDir::new("profile");
+    let cc = compilers()[0];
+    let e = build(&ir, dir.path(), &format!("{cc} -U__GNUC__ -U__clang__"), "-O2", &[]).unwrap_err();
+    assert_eq!(e.code, "E_TARGET_UNSUPPORTED", "{e}");
+    let opts = BuildOptions { cc: Some(cc.into()), extra_cflags: vec!["-fno-inline".into()], stack: StackPolicy::Qualify, ..BuildOptions::default() };
+    let e = al_codegen_c::build_bundle(&ir, al_check::Platform::base(), dir.path(), &opts).unwrap_err();
+    assert_eq!(e.code, "E_TARGET_UNSUPPORTED");
+    let opts = BuildOptions { cc: Some(cc.into()), opt: "-Ofast".into(), ..BuildOptions::default() };
+    let e = al_codegen_c::build_bundle(&ir, al_check::Platform::base(), dir.path(), &opts).unwrap_err();
+    assert_eq!(e.code, "E_TARGET_UNSUPPORTED");
+}
+
+#[test]
+fn stack_reports_without_a_bound_are_rejected() {
+    let dir = TempDir::new("su");
+    let e = al_codegen_c::qualify_stack(dir.path(), &["f".into()], "test").unwrap_err();
+    assert_eq!(e.code, "E_CC_FAILED");
+    std::fs::write(dir.path().join("g.su"), "generated.c:3:5:f\t48\tdynamic\n").unwrap();
+    let e = al_codegen_c::qualify_stack(dir.path(), &["f".into()], "test").unwrap_err();
+    assert_eq!(e.code, "E_CC_FAILED");
+    assert_eq!(e.details["qualifier"], "dynamic");
+    std::fs::write(dir.path().join("g.su"), "generated.c:3:5:f\t48\tstatic\ngenerated.c:9:5:h\t100\tdynamic,bounded\n").unwrap();
+    let r = al_codegen_c::qualify_stack(dir.path(), &["f".into()], "test").unwrap();
+    assert_eq!(r.checked[0].bound, 48 + 8 + 8 + 128 + 116);
+    // A frame whose bound exceeds F is unproved.
+    std::fs::write(dir.path().join("g.su"), "generated.c:3:5:f\t262001\tstatic\n").unwrap();
+    let e = al_codegen_c::qualify_stack(dir.path(), &["f".into()], "test").unwrap_err();
+    assert_eq!(e.code, "E_CC_FAILED");
+    assert_eq!(e.details["function"], "f");
+    assert_eq!(e.details["bound"], 262001 + 8 + 8 + 128);
+}
+
+#[test]
+fn diag_codes_are_registered() {
+    let codes: Vec<_> = al_codegen_c::DIAG_CODES.iter().map(|c| c.code).collect();
+    assert_eq!(codes, ["E_CC_FAILED", "E_TARGET_UNSUPPORTED", "E_INTERNAL"]);
+}
+
+#[test]
+fn discarded_results_and_owned_locals_are_destroyed() {
+    let src = "\
+struct Pool {
+    items: Arena<i32>,
+}
+
+struct State {
+    pool: Pool,
+    pools: [Pool; 2],
+    n: usize,
+}
+
+cell counter {
+    state: State;
+    caps: [];
+}
+
+fn fresh(seed: i32) -> Pool {
+    let mut p = Pool { items: arena_new() };
+    arena_alloc(inout p.items, seed);
+    return move p;
+}
+
+fn size(in p: Pool) -> usize {
+    return arena_len(in p.items);
+}
+
+fn counter.init() -> State {
+    return State { pool: fresh(1), pools: [fresh(2), fresh(3)], n: 0 };
+}
+
+fn counter.step(inout s: State, dt: f64) -> void {
+    fresh(4);
+    let temp = [fresh(5), fresh(6)];
+    s.pool = fresh(7);
+    s.pools[0] = fresh(8);
+    s.n += size(in fresh(9)) + size(in temp[1]);
+}
+";
+    let ir = program(src);
+    let cc = compilers()[0];
+    let dir = TempDir::new("owned");
+    let r = build(&ir, dir.path(), cc, "-O1", SANITIZE).unwrap_or_else(|e| panic!("{e} {}", e.details));
+    let run = run_cell(&r.binary, true, &["--ticks".into(), "3".into()]);
+    assert_eq!(run.code, Some(0), "{}\n{}", run.json, run.stderr);
+    assert_eq!(run.json["status"], "running", "{}", run.json);
+    assert_eq!(run.json["state"]["n"], 6);
+    // The state block plus two blocks for each of the three live arenas.
+    assert_eq!(run.json["domain_blocks"], 7, "{}", run.json);
+}

@@ -1,0 +1,1072 @@
+//! Lowering of verified function bodies to C17 in A-normal form (DESIGN.md §4.7, §4.8, §6).
+//!
+//! Every operand that can trap, call or read state is evaluated into a fresh temporary in source
+//! order, so C's unspecified evaluation order is never observable. Integer operations go through
+//! the checked helpers of `agentlang_rt.h`; comparisons of two operands of the same type are the
+//! only C operators applied to integers. Places are resolved in two phases: index expressions are
+//! evaluated first (left to right), and the bounds and handle checks run afterwards, immediately
+//! before the address is used.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write;
+
+use al_ir::DropPlan;
+use al_syntax::{
+    Arg, AssignOp, BinaryOp, Block, Else, Expr, ExprKind, ForIter, IntegerLiteral, MatchArm, Mode, Pattern, Radix,
+    Span, Stmt, StmtKind, UnaryOp,
+};
+
+use crate::names;
+use crate::types::CTypes;
+
+/// One entry of the descriptor's trap-site table. Its index is the site id passed to every helper
+/// that can trap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrapSite {
+    pub func: String,
+    pub line: usize,
+    pub col: usize,
+    pub what: String,
+}
+
+/// Bytes of expression text kept in a trap site (ticket tk-b077e4).
+pub const WHAT_LIMIT: usize = 120;
+
+/// The C-level signature of a callable: a user function or a platform import.
+#[derive(Debug, Clone)]
+pub struct Callee {
+    pub c_name: String,
+    pub params: Vec<(Mode, String)>,
+    pub ret: Option<String>,
+    /// Slot in `ctx->imports` for platform imports.
+    pub import: Option<usize>,
+}
+
+/// Program-wide state shared by all function lowerings.
+pub struct Program<'a> {
+    pub ct: &'a CTypes<'a>,
+    /// Canonical source; every span refers to it.
+    pub source: &'a str,
+    pub slots: HashMap<usize, usize>,
+    pub expr_types: &'a [Option<String>],
+    pub callees: BTreeMap<String, Callee>,
+    pub sites: Vec<TrapSite>,
+    pub error: Option<String>,
+}
+
+impl<'a> Program<'a> {
+    /// The canonical text of a span, on one line and cut to `WHAT_LIMIT` bytes.
+    pub fn text(&self, span: &Span) -> String {
+        let raw = self.source.get(span.start..span.end).unwrap_or("");
+        let mut out = String::with_capacity(raw.len());
+        let mut lines = raw.split('\n');
+        if let Some(first) = lines.next() { out.push_str(first.trim_end()); }
+        for line in lines { out.push(' '); out.push_str(line.trim()); }
+        truncate(out, WHAT_LIMIT)
+    }
+
+    pub fn site(&mut self, func: &str, span: &Span, what: String) -> u32 {
+        self.sites.push(TrapSite { func: func.into(), line: span.line, col: span.col, what: truncate(what, WHAT_LIMIT) });
+        (self.sites.len() - 1) as u32
+    }
+
+    fn fail(&mut self, message: String) {
+        if self.error.is_none() { self.error = Some(message); }
+    }
+}
+
+fn truncate(mut s: String, limit: usize) -> String {
+    if s.len() > limit {
+        let mut end = limit;
+        while !s.is_char_boundary(end) { end -= 1; }
+        s.truncate(end);
+    }
+    s
+}
+
+/// How a binding is named in C.
+#[derive(Debug, Clone)]
+struct Binding {
+    /// An lvalue: `v_x`, or `(*v_x)` for a parameter passed by pointer.
+    lv: String,
+    ty: String,
+}
+
+enum Proj {
+    Field(String),
+    Index { idx: String, len: u32, site: u32 },
+    Arena { handle: String, elem: String, site: u32 },
+}
+
+/// A place whose index expressions have been evaluated but whose checks have not run yet.
+struct Plan {
+    root: String,
+    projs: Vec<Proj>,
+    /// Owned temporaries the place was projected from; destroyed after the place is read.
+    drops: Vec<(String, String)>,
+}
+
+enum ArgVal {
+    Value(String),
+    Place(Plan, Mode, String),
+    /// An `in` argument that is not a place, evaluated into an addressable temporary.
+    InTemp(String, String),
+}
+
+/// What a function returns in C.
+#[derive(Clone)]
+enum Ret {
+    Void,
+    Scalar,
+    /// Aggregates are built in place through the hidden `al_ret` pointer.
+    Aggregate,
+}
+
+/// Lowers one function-like body. Units and migrations reuse it with their own parameters.
+pub struct FnLower<'p, 'a> {
+    pub prog: &'p mut Program<'a>,
+    /// Function name recorded in trap sites.
+    func: String,
+    drops: &'p DropPlan,
+    out: String,
+    indent: usize,
+    next_temp: usize,
+    next_label: usize,
+    scopes: Vec<Vec<(String, Binding)>>,
+    /// Break label of each enclosing loop and whether it is used.
+    loops: Vec<(String, bool)>,
+    ret: Ret,
+}
+
+/// A parameter of a lowered body, with its C declaration.
+pub struct Param {
+    pub mode: Mode,
+    pub name: String,
+    pub ty: String,
+}
+
+impl<'p, 'a> FnLower<'p, 'a> {
+    pub fn new(prog: &'p mut Program<'a>, func: &str, drops: &'p DropPlan) -> Self {
+        FnLower { prog, func: func.into(), drops, out: String::new(), indent: 1, next_temp: 1, next_label: 1,
+            scopes: vec![Vec::new()], loops: Vec::new(), ret: Ret::Void }
+    }
+
+    fn ct(&self) -> &'a CTypes<'a> { self.prog.ct }
+
+    /// The C parameter list (after `al_ctx_t *ctx`) of a function with these parameters and result.
+    pub fn c_params(ct: &CTypes, params: &[Param], ret: Option<&str>) -> String {
+        let mut out = String::from("al_ctx_t *ctx");
+        if let Some(r) = ret && ct.is_aggregate(r) { write!(out, ", {} *al_ret", ct.c(r)).unwrap(); }
+        for p in params { write!(out, ", {}", Self::c_param(ct, p.mode, &p.ty, &names::local(&p.name))).unwrap(); }
+        out
+    }
+
+    fn c_param(ct: &CTypes, mode: Mode, ty: &str, name: &str) -> String {
+        if ty == "str" { return format!("al_str_t {name}"); }
+        let c = ct.c(ty);
+        match mode {
+            Mode::InOut => format!("{c} *{name}"),
+            Mode::In if ct.is_aggregate(ty) => format!("const {c} *{name}"),
+            _ => format!("{c} {name}"),
+        }
+    }
+
+    pub fn c_return(ct: &CTypes, ret: Option<&str>) -> String {
+        match ret { Some(r) if !ct.is_aggregate(r) => ct.c(r), _ => "void".into() }
+    }
+
+    /// Binds the parameters, emits the entry check and the body. Returns the statements of the body.
+    pub fn function(mut self, params: &[Param], ret: Option<&str>, body: &Block, entry_site: u32) -> String {
+        let ct = self.ct();
+        self.ret = match ret { None => Ret::Void, Some(r) if ct.is_aggregate(r) => Ret::Aggregate, Some(_) => Ret::Scalar };
+        for p in params {
+            let local = names::local(&p.name);
+            let by_pointer = p.mode == Mode::InOut || (p.mode == Mode::In && ct.is_aggregate(&p.ty));
+            let lv = if by_pointer { format!("(*{local})") } else { local };
+            self.bind(&p.name, lv, &p.ty);
+        }
+        self.line(&format!("al_stack_check(ctx, {entry_site}u);"));
+        self.line(&format!("al_safepoint(ctx, {entry_site}u);"));
+        self.block_body(body);
+        if matches!(self.ret, Ret::Scalar) {
+            // Unreachable for a verified program (every path returns); keeps C's flow analysis exact.
+            self.line(&format!("al_trap(ctx, AL_TRAP_INVALID_STATE, {entry_site}u);"));
+        }
+        self.out
+    }
+
+    /// Lowers a `bool` expression with `state` (or other names) bound, for invariants and units.
+    pub fn bind_extra(&mut self, name: &str, lv: String, ty: &str) { self.bind(name, lv, ty); }
+
+    /// Evaluates a condition and returns the C name of its value.
+    pub fn condition(&mut self, e: &Expr) -> String { self.value(e, false) }
+
+    pub fn emit(&mut self, line: &str) { self.line(line); }
+
+    /// Opens a C block with its own binding scope.
+    pub fn open_block(&mut self) { self.open("{"); self.scopes.push(Vec::new()); }
+
+    pub fn close_block(&mut self) { self.scopes.pop(); self.close("}"); }
+
+    pub fn into_code(self) -> String { self.out }
+
+    // ----- output ------------------------------------------------------------------------------
+
+    fn line(&mut self, s: &str) {
+        for _ in 0..self.indent { self.out.push_str("    "); }
+        self.out.push_str(s);
+        self.out.push('\n');
+    }
+
+    fn open(&mut self, s: &str) { self.line(s); self.indent += 1; }
+
+    fn close(&mut self, s: &str) { self.indent -= 1; self.line(s); }
+
+    fn temp(&mut self) -> String {
+        let t = names::temp(self.next_temp);
+        self.next_temp += 1;
+        t
+    }
+
+    /// Declares `T t = init;` and returns `t`.
+    fn let_temp(&mut self, ty: &str, init: &str) -> String {
+        let t = self.temp();
+        let c = self.c_ty(ty);
+        self.line(&format!("{c} {t} = {init};"));
+        t
+    }
+
+    /// Declares an uninitialized temporary to be built in place.
+    fn decl_temp(&mut self, ty: &str) -> String {
+        let t = self.temp();
+        let c = self.c_ty(ty);
+        self.line(&format!("{c} {t};"));
+        t
+    }
+
+    fn c_ty(&self, ty: &str) -> String { self.ct().c(ty) }
+
+    fn site(&mut self, span: &Span) -> u32 {
+        let what = self.prog.text(span);
+        let func = self.func.clone();
+        self.prog.site(&func, span, what)
+    }
+
+    fn site_what(&mut self, span: &Span, what: String) -> u32 {
+        let func = self.func.clone();
+        self.prog.site(&func, span, what)
+    }
+
+    /// The canonical text of a statement without its final `;`.
+    fn stmt_text(&self, s: &Stmt) -> String {
+        self.prog.text(&s.span).trim_end_matches(';').trim_end().to_string()
+    }
+
+    /// The header of a loop or match: its text up to the byte offset where its body starts.
+    fn header(&self, s: &Stmt, body_start: usize) -> String {
+        let span = Span { end: body_start.max(s.span.start), ..s.span.clone() };
+        self.prog.text(&span).trim_end().to_string()
+    }
+
+    // ----- scopes ------------------------------------------------------------------------------
+
+    fn bind(&mut self, name: &str, lv: String, ty: &str) {
+        self.scopes.last_mut().expect("scope").push((name.into(), Binding { lv, ty: ty.into() }));
+    }
+
+    fn lookup(&mut self, name: &str) -> Binding {
+        for scope in self.scopes.iter().rev() {
+            if let Some((_, b)) = scope.iter().rev().find(|(n, _)| n == name) { return b.clone(); }
+        }
+        self.prog.fail(format!("unbound name {name} in {}", self.func));
+        Binding { lv: "0".into(), ty: "i64".into() }
+    }
+
+    fn ty(&mut self, e: &Expr) -> String {
+        let slot = self.prog.slots.get(&(e as *const Expr as usize)).copied();
+        match slot.and_then(|s| self.prog.expr_types.get(s).cloned().flatten()) {
+            Some(t) => t,
+            None => {
+                self.prog.fail(format!("expression without a type in {}", self.func));
+                "i64".into()
+            }
+        }
+    }
+
+    fn drop_names(&mut self, names: &[String]) {
+        for name in names {
+            let b = self.lookup(name);
+            let stmt = self.ct().drop_stmt(&b.ty, &b.lv);
+            self.line(&stmt);
+        }
+    }
+
+    // ----- statements --------------------------------------------------------------------------
+
+    fn block_body(&mut self, b: &Block) {
+        for s in &b.kind { self.stmt(s); }
+        if let Some(names) = self.drops.block_exits.get(&b.span.start).cloned() { self.drop_names(&names); }
+    }
+
+    fn block(&mut self, b: &Block) {
+        self.open("{");
+        self.scopes.push(Vec::new());
+        self.block_body(b);
+        self.scopes.pop();
+        self.close("}");
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        match &s.kind {
+            StmtKind::Let { name, ty, value, .. } => {
+                let ty = match ty { Some(t) => al_ir::type_name(t), None => self.ty(value) };
+                let local = names::local(name);
+                if self.ct().is_aggregate(&ty) {
+                    let c = self.c_ty(&ty);
+                    self.line(&format!("{c} {local};"));
+                    self.build(value, &local);
+                } else {
+                    let v = self.value(value, false);
+                    let c = self.c_ty(&ty);
+                    self.line(&format!("{c} {local} = {v};"));
+                }
+                self.bind(name, local, &ty);
+            }
+            StmtKind::Assign { place, op, value } => self.assign(s, place, *op, value),
+            StmtKind::If { cond, then, otherwise } => self.if_stmt(cond, then, otherwise.as_ref()),
+            StmtKind::While { cond, body } => {
+                let site = self.site_what(&s.span, self.header(s, body.span.start));
+                let label = self.loop_open(site);
+                let c = self.value(cond, false);
+                self.line(&format!("if (!{c}) break;"));
+                self.block(body);
+                self.loop_close(label);
+            }
+            StmtKind::For { name, iter, body } => self.for_stmt(s, name, iter, body),
+            StmtKind::Match { value, arms } => self.match_stmt(s, value, &arms.kind, arms.span.start),
+            StmtKind::Return(value) => self.return_stmt(s, value.as_deref()),
+            StmtKind::Break => {
+                if let Some(names) = self.drops.jumps.get(&s.span.start).cloned() { self.drop_names(&names); }
+                match self.loops.last_mut() {
+                    Some((label, used)) => { *used = true; let l = label.clone(); self.line(&format!("goto {l};")); }
+                    None => self.prog.fail("break outside a loop".into()),
+                }
+            }
+            StmtKind::Continue => {
+                if let Some(names) = self.drops.jumps.get(&s.span.start).cloned() { self.drop_names(&names); }
+                // A C `continue` is never captured by a `switch`, and every loop polls at its top.
+                self.line("continue;");
+            }
+            StmtKind::Assert(e) => {
+                let c = self.value(e, false);
+                let site = self.site_what(&s.span, self.stmt_text(s));
+                self.line(&format!("if (!{c}) al_trap(ctx, AL_TRAP_ASSERT, {site}u);"));
+            }
+            StmtKind::Call(e) => {
+                let ty = self.ty(e);
+                if let ExprKind::Call(q, args) = &e.kind {
+                    let result = self.call(e, &al_ir::qname(q), args, false, None);
+                    if let Some(r) = result && !self.ct().is_copy(&ty) {
+                        // A discarded owned result is destroyed at once.
+                        let stmt = self.ct().drop_stmt(&ty, &r);
+                        self.line(&stmt);
+                    }
+                }
+            }
+        }
+    }
+
+    fn loop_open(&mut self, site: u32) -> usize {
+        let label = self.next_label;
+        self.next_label += 1;
+        self.loops.push((format!("al_g_brk{label}"), false));
+        self.open("for (;;) {");
+        // Every back-edge returns here, `continue` included.
+        self.line(&format!("al_safepoint(ctx, {site}u);"));
+        label
+    }
+
+    fn loop_close(&mut self, _label: usize) {
+        self.close("}");
+        let (label, used) = self.loops.pop().expect("loop");
+        if used { self.line(&format!("{label}: ;")); }
+    }
+
+    fn if_stmt(&mut self, cond: &Expr, then: &Block, otherwise: Option<&Else>) {
+        let c = self.value(cond, false);
+        self.open(&format!("if ({c}) {{"));
+        self.scopes.push(Vec::new());
+        self.block_body(then);
+        self.scopes.pop();
+        match otherwise {
+            None => self.close("}"),
+            Some(e) => {
+                self.indent -= 1;
+                self.line("} else {");
+                self.indent += 1;
+                match e {
+                    Else::Block(b) => {
+                        self.scopes.push(Vec::new());
+                        self.block_body(b);
+                        self.scopes.pop();
+                    }
+                    Else::If(s) => self.stmt(s),
+                }
+                self.close("}");
+            }
+        }
+    }
+
+    fn for_stmt(&mut self, s: &Stmt, name: &str, iter: &ForIter, body: &Block) {
+        let site = self.site_what(&s.span, self.header(s, body.span.start));
+        self.open("{");
+        match iter {
+            ForIter::Range(lo, hi) => {
+                let ty = self.ty(lo);
+                let tag = names::int_tag(&ty).unwrap_or("i64");
+                let l = self.value(lo, true);
+                let h = self.value(hi, false);
+                let i = self.let_temp(&ty, &l);
+                let label = self.loop_open(site);
+                self.line(&format!("if (!({i} < {h})) break;"));
+                let c = self.c_ty(&ty);
+                self.line(&format!("{c} {} = {i};", names::local(name)));
+                // Cannot overflow: i < h.
+                self.line(&format!("{i} = al_wrapping_add_{tag}({i}, 1);"));
+                self.scopes.push(Vec::new());
+                self.bind(name, names::local(name), &ty);
+                self.block(body);
+                self.scopes.pop();
+                self.loop_close(label);
+            }
+            ForIter::Handles(place) => {
+                let plan = self.plan(place);
+                let lv = self.resolve(&plan);
+                let a = self.temp();
+                self.line(&format!("const al_arena_t *{a} = &({lv});"));
+                let n = self.let_temp("u32", &format!("{a}->high"));
+                let i = self.let_temp("u32", "0u");
+                let label = self.loop_open(site);
+                self.line(&format!("if (!({i} < {n})) break;"));
+                // The slot bound is fixed at the start; each slot is tested when reached. The
+                // generation array has `high` entries, so the read is in bounds.
+                let g = self.let_temp("u32", &format!("{i} < {a}->high ? {a}->gens[{i}] : 0u"));
+                let h = names::local(name);
+                self.line(&format!("al_handle_t {h} = {{{i}, {g}}};"));
+                self.line(&format!("{i} = al_wrapping_add_u32({i}, 1u);"));
+                self.open(&format!("if (al_and_u32({g}, 1u) != 0u) {{"));
+                let ty = format!("Handle<{}>", self.ct().elem(&self.ty(place)));
+                self.scopes.push(Vec::new());
+                self.bind(name, h, &ty);
+                self.scopes.push(Vec::new());
+                self.block_body(body);
+                self.scopes.pop();
+                self.scopes.pop();
+                self.close("}");
+                self.loop_close(label);
+            }
+        }
+        self.close("}");
+    }
+
+    fn match_stmt(&mut self, s: &Stmt, value: &Expr, arms: &[MatchArm], body_start: usize) {
+        let ty = self.ty(value);
+        let v = self.value(value, true);
+        let site = self.site_what(&s.span, self.header(s, body_start));
+        let layout = self.ct().layout(&ty);
+        let option = layout.kind == "option";
+        // Every valid discriminant gets a case; anything else is TRAP_INVALID_STATE.
+        let all: Vec<(u32, String)> = if option {
+            vec![(1, "Some".into()), (0, "None".into())]
+        } else {
+            layout.variants.iter().enumerate().map(|(i, v)| (i as u32, v.clone())).collect()
+        };
+        let mut covered: Vec<bool> = vec![false; all.len()];
+        let scrutinee = if option { format!("{v}.tag") } else { v.clone() };
+        self.open(&format!("switch ({scrutinee}) {{"));
+        for arm in arms {
+            let (pattern, body) = &arm.kind;
+            let wanted: Vec<usize> = match pattern {
+                Pattern::Variant(_, name) => all.iter().position(|(_, n)| n == name).into_iter().collect(),
+                Pattern::Some(_) => vec![0],
+                Pattern::None => vec![1],
+                Pattern::Wildcard => (0..all.len()).filter(|i| !covered[*i]).collect(),
+            };
+            let wanted: Vec<usize> = wanted.into_iter().filter(|i| !covered[*i]).collect();
+            if wanted.is_empty() { continue; }
+            let labels: Vec<String> = wanted.iter().map(|i| { covered[*i] = true; format!("case {}u:", all[*i].0) }).collect();
+            self.line(&labels.join(" "));
+            self.open("{");
+            self.scopes.push(Vec::new());
+            if let Pattern::Some(x) = pattern {
+                let elem = self.ct().elem(&ty).to_string();
+                let c = self.c_ty(&elem);
+                self.line(&format!("{c} {} = {v}.value;", names::local(x)));
+                self.bind(x, names::local(x), &elem);
+            }
+            self.block_body(body);
+            self.scopes.pop();
+            self.close("}");
+            self.line("break;");
+        }
+        self.line(&format!("default: al_trap(ctx, AL_TRAP_INVALID_STATE, {site}u);"));
+        self.close("}");
+    }
+
+    fn return_stmt(&mut self, s: &Stmt, value: Option<&Expr>) {
+        let jumps = self.drops.jumps.get(&s.span.start).cloned().unwrap_or_default();
+        match (self.ret.clone(), value) {
+            (Ret::Scalar, Some(e)) => {
+                // A scalar value is a constant or a temporary, unaffected by the destruction below.
+                let v = self.value(e, false);
+                self.drop_names(&jumps);
+                self.line(&format!("return {v};"));
+            }
+            (Ret::Aggregate, Some(e)) => {
+                self.build(e, "(*al_ret)");
+                self.drop_names(&jumps);
+                self.line("return;");
+            }
+            _ => {
+                self.drop_names(&jumps);
+                self.line("return;");
+            }
+        }
+    }
+
+    fn assign(&mut self, s: &Stmt, place: &Expr, op: AssignOp, value: &Expr) {
+        let ty = self.ty(place);
+        match op {
+            AssignOp::Set => {
+                // The right-hand side first, then the place, then the store (§4.7).
+                let drops_old = self.drops.assignments.contains(&s.span.start);
+                let v = if self.ct().is_aggregate(&ty) {
+                    // A place is read directly unless the place expression can change it, or the
+                    // old value is destroyed first (the source might lie inside it).
+                    if is_place(value) && !mutates(place) && !drops_old {
+                        self.value(value, false)
+                    } else {
+                        let t = self.decl_temp(&ty);
+                        self.build(value, &t);
+                        t
+                    }
+                } else {
+                    self.value(value, mutates(place))
+                };
+                let plan = self.plan(place);
+                let lv = self.resolve(&plan);
+                if drops_old {
+                    let stmt = self.ct().drop_stmt(&ty, &lv);
+                    self.line(&stmt);
+                }
+                self.line(&format!("{lv} = {v};"));
+            }
+            AssignOp::Compound(op) => {
+                let v = self.value(value, false);
+                let plan = self.plan(place);
+                let lv = self.resolve(&plan);
+                let p = self.temp();
+                let c = self.c_ty(&ty);
+                self.line(&format!("{c} *{p} = &({lv});"));
+                let site = self.site_what(&s.span, self.stmt_text(s));
+                let r = self.binary_op(op, &ty, &format!("(*{p})"), &v, site);
+                self.line(&format!("*{p} = {r};"));
+            }
+        }
+    }
+
+    // ----- places ------------------------------------------------------------------------------
+
+    /// Evaluates the index expressions of a place (or the base value of a projection of a
+    /// temporary) and returns the plan; no check runs yet.
+    fn plan(&mut self, e: &Expr) -> Plan {
+        match &e.kind {
+            ExprKind::Name(n) => {
+                let b = self.lookup(n);
+                Plan { root: b.lv, projs: Vec::new(), drops: Vec::new() }
+            }
+            ExprKind::Move(inner) => self.plan(inner),
+            ExprKind::Field(base, f) => {
+                let mut p = self.plan(base);
+                p.projs.push(Proj::Field(names::field(f)));
+                p
+            }
+            ExprKind::Index(base, idx) => {
+                let base_ty = self.ty(base);
+                let mut p = self.plan(base);
+                let i = self.value(idx, true);
+                let site = self.site(&e.span);
+                let layout = self.ct().layout(&base_ty);
+                if layout.kind == "arena" {
+                    p.projs.push(Proj::Arena { handle: i, elem: layout.elem.clone().unwrap_or_default(), site });
+                } else {
+                    p.projs.push(Proj::Index { idx: i, len: layout.count.unwrap_or(0), site });
+                }
+                p
+            }
+            _ => {
+                // A projection of a value: evaluate it into an addressable temporary.
+                let ty = self.ty(e);
+                let t = self.decl_temp(&ty);
+                self.build(e, &t);
+                let drops = if self.ct().is_copy(&ty) { Vec::new() } else { vec![(t.clone(), ty)] };
+                Plan { root: t, projs: Vec::new(), drops }
+            }
+        }
+    }
+
+    /// Runs the checks of a plan in order and returns its lvalue.
+    fn resolve(&mut self, plan: &Plan) -> String {
+        let mut cur = plan.root.clone();
+        for proj in &plan.projs {
+            match proj {
+                Proj::Field(f) => cur = format!("{cur}.{f}"),
+                Proj::Index { idx, len, site } => {
+                    let t = self.let_temp("usize", &format!("al_index(ctx, {idx}, {len}u, {site}u)"));
+                    cur = format!("{cur}.e[{t}]");
+                }
+                Proj::Arena { handle, elem, site } => {
+                    let t = self.temp();
+                    let c = self.c_ty(elem);
+                    self.line(&format!("{c} *{t} = ({c} *)al_arena_at(ctx, &({cur}), {handle}, {site}u);"));
+                    cur = format!("(*{t})");
+                }
+            }
+        }
+        cur
+    }
+
+    /// The value of an lvalue at this point: scalars are always copied; aggregates are copied when
+    /// something evaluated later in the same expression could change them.
+    fn read(&mut self, lv: String, ty: &str, later: bool) -> String {
+        if !self.ct().is_aggregate(ty) || later { self.let_temp(ty, &lv) } else { lv }
+    }
+
+    // ----- expressions -------------------------------------------------------------------------
+
+    /// Evaluates `e` now and returns a side-effect-free C expression of its value. `later` says
+    /// whether an operand evaluated after `e`, before the value is consumed, may mutate state.
+    fn value(&mut self, e: &Expr, later: bool) -> String {
+        let ty = self.ty(e);
+        match &e.kind {
+            ExprKind::Integer(lit) => self.int_lit(&ty, lit, false),
+            ExprKind::Float(f) => self.float_lit(&ty, &f.decimal, false),
+            ExprKind::Bool(b) => b.to_string(),
+            ExprKind::String(s) => format!("((al_str_t){{{}, {}}})", names::c_string(s), names::int_const("usize", s.len() as i128).unwrap()),
+            ExprKind::Unary(UnaryOp::Neg, inner) if matches!(inner.kind, ExprKind::Integer(_)) => {
+                let ExprKind::Integer(lit) = &inner.kind else { unreachable!() };
+                self.int_lit(&ty, lit, true)
+            }
+            ExprKind::Unary(UnaryOp::Neg, inner) if matches!(inner.kind, ExprKind::Float(_)) => {
+                let ExprKind::Float(f) = &inner.kind else { unreachable!() };
+                self.float_lit(&ty, &f.decimal, true)
+            }
+            ExprKind::Name(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Move(_) => {
+                let plan = self.plan(e);
+                let lv = self.resolve(&plan);
+                let v = self.read(lv, &ty, later || !plan.drops.is_empty());
+                for (t, tty) in &plan.drops {
+                    let stmt = self.ct().drop_stmt(tty, t);
+                    self.line(&stmt);
+                }
+                v
+            }
+            ExprKind::Call(q, args) => match self.call(e, &al_ir::qname(q), args, later, None) {
+                Some(v) => v,
+                None => { self.prog.fail("a void call used as a value".into()); "0".into() }
+            },
+            ExprKind::Variant(_, v) => {
+                let layout = self.ct().layout(&ty);
+                let index = layout.variants.iter().position(|x| x == v).unwrap_or(0);
+                names::int_const("u32", index as i128).unwrap()
+            }
+            ExprKind::Struct { .. } | ExprKind::Array(_) | ExprKind::Repeat(..) | ExprKind::Some(_) | ExprKind::None => {
+                let t = self.decl_temp(&ty);
+                self.build(e, &t);
+                t
+            }
+            ExprKind::Cast { truncate, value, .. } => {
+                let from = self.ty(value);
+                let v = self.value(value, later);
+                let expr = self.cast(&from, &ty, &v, *truncate, &e.span);
+                if expr == v { v } else { self.let_temp(&ty, &expr) }
+            }
+            ExprKind::Unary(op, inner) => {
+                let v = self.value(inner, later);
+                let expr = match op {
+                    UnaryOp::Not => format!("!{v}"),
+                    UnaryOp::Neg if names::is_float(&ty) => format!("-({v})"),
+                    UnaryOp::Neg => {
+                        let site = self.site(&e.span);
+                        format!("al_neg_{}(ctx, {v}, {site}u)", self.tag(&ty))
+                    }
+                    UnaryOp::BitNot => format!("al_not_{}({v})", self.tag(&ty)),
+                };
+                self.let_temp(&ty, &expr)
+            }
+            ExprKind::Binary(op @ (BinaryOp::And | BinaryOp::Or), l, r) => {
+                let a = self.value(l, later || mutates(r));
+                let t = self.let_temp("bool", &a);
+                let test = if *op == BinaryOp::And { t.clone() } else { format!("!{t}") };
+                self.open(&format!("if ({test}) {{"));
+                let b = self.value(r, later);
+                self.line(&format!("{t} = {b};"));
+                self.close("}");
+                t
+            }
+            ExprKind::Binary(op, l, r) => {
+                let operand = self.ty(l);
+                let a = self.value(l, later || mutates(r));
+                let b = self.value(r, later);
+                let site = if traps(*op, &operand) { self.site(&e.span) } else { 0 };
+                let expr = self.binary_op(*op, &operand, &a, &b, site);
+                self.let_temp(&ty, &expr)
+            }
+            ExprKind::Migrate(_) => {
+                self.prog.fail("migrate(…) outside a migration".into());
+                "0".into()
+            }
+        }
+    }
+
+    /// Evaluates `e` into the fresh lvalue `dest`, building aggregates in place. `dest` must not be
+    /// observable by the program until the value is complete (a new binding, a temporary, the
+    /// result slot), so a trap part-way leaves no visible partial value.
+    fn build(&mut self, e: &Expr, dest: &str) {
+        let ty = self.ty(e);
+        match &e.kind {
+            ExprKind::Struct { fields, rest, .. } => {
+                if rest.is_some() { self.prog.fail("..rest outside a migration".into()); }
+                for (name, value) in fields { self.build(value, &format!("{dest}.{}", names::field(name))); }
+            }
+            ExprKind::Array(items) => {
+                for (i, item) in items.iter().enumerate() { self.build(item, &format!("{dest}.e[{i}]")); }
+            }
+            ExprKind::Repeat(item, _) => {
+                let v = self.value(item, false);
+                let count = self.ct().layout(&ty).count.unwrap_or(0);
+                self.line(&format!("for (size_t i = 0; i < {count}u; i = al_wrapping_add_usize(i, 1u)) {dest}.e[i] = {v};"));
+            }
+            ExprKind::Some(inner) => {
+                self.line(&format!("{dest}.tag = 1;"));
+                self.build(inner, &format!("{dest}.value"));
+            }
+            ExprKind::None => {
+                let c = self.c_ty(&ty);
+                self.line(&format!("{dest} = ({c}){{0}};"));
+            }
+            ExprKind::Call(q, args) if self.ct().is_aggregate(&ty) => {
+                // Calls build into `dest`; built-ins that produce a value elsewhere are copied.
+                if let Some(r) = self.call(e, &al_ir::qname(q), args, false, Some(dest)) && r != dest {
+                    self.line(&format!("{dest} = {r};"));
+                }
+            }
+            _ => {
+                let v = self.value(e, false);
+                self.line(&format!("{dest} = {v};"));
+            }
+        }
+    }
+
+    fn tag(&mut self, ty: &str) -> &'static str {
+        match names::int_tag(ty) {
+            Some(t) => t,
+            None => { self.prog.fail(format!("integer operation on {ty}")); "i64" }
+        }
+    }
+
+    fn int_lit(&mut self, ty: &str, lit: &IntegerLiteral, negate: bool) -> String {
+        let radix = match lit.radix { Radix::Binary => 2, Radix::Decimal => 10, Radix::Hex => 16 };
+        let parsed = i128::from_str_radix(&lit.digits, radix).ok();
+        if names::is_float(ty) {
+            // An integer literal never has a float type; be safe anyway.
+            self.prog.fail(format!("integer literal of type {ty}"));
+            return "0".into();
+        }
+        match parsed.map(|v| if negate { -v } else { v }).and_then(|v| names::int_const(ty, v)) {
+            Some(c) => c,
+            None => { self.prog.fail(format!("literal {} does not fit {ty}", lit.digits)); "0".into() }
+        }
+    }
+
+    fn float_lit(&mut self, ty: &str, decimal: &str, negate: bool) -> String {
+        let text = if negate { format!("-{decimal}") } else { decimal.to_string() };
+        match ty {
+            "f32" => match text.parse::<f32>() { Ok(v) if v.is_finite() => names::float_const(f64::from(v), true), _ => { self.prog.fail(format!("bad f32 literal {text}")); "0.0f".into() } },
+            _ => match text.parse::<f64>() { Ok(v) if v.is_finite() => names::float_const(v, false), _ => { self.prog.fail(format!("bad f64 literal {text}")); "0.0".into() } },
+        }
+    }
+
+    fn binary_op(&mut self, op: BinaryOp, ty: &str, a: &str, b: &str, site: u32) -> String {
+        use BinaryOp::*;
+        if let Some(rel) = relation(op) {
+            if self.ct().try_layout(ty).is_some_and(|t| t.kind == "handle") {
+                let eq = format!("({a}.index == {b}.index && {a}.gen == {b}.gen)");
+                return if op == Eq { eq } else { format!("!{eq}") };
+            }
+            return format!("({a} {rel} {b})");
+        }
+        if names::is_float(ty) {
+            let o = match op { Add => "+", Sub => "-", Mul => "*", Div => "/", _ => { self.prog.fail(format!("float operator {op:?}")); "+" } };
+            return format!("({a} {o} {b})");
+        }
+        let tag = self.tag(ty);
+        match op {
+            Add => format!("al_add_{tag}(ctx, {a}, {b}, {site}u)"),
+            Sub => format!("al_sub_{tag}(ctx, {a}, {b}, {site}u)"),
+            Mul => format!("al_mul_{tag}(ctx, {a}, {b}, {site}u)"),
+            Div => format!("al_div_{tag}(ctx, {a}, {b}, {site}u)"),
+            Rem => format!("al_rem_{tag}(ctx, {a}, {b}, {site}u)"),
+            BitAnd => format!("al_and_{tag}({a}, {b})"),
+            BitOr => format!("al_or_{tag}({a}, {b})"),
+            BitXor => format!("al_xor_{tag}({a}, {b})"),
+            Shl => format!("al_shl_{tag}(ctx, {a}, {b}, {site}u)"),
+            Shr => format!("al_shr_{tag}(ctx, {a}, {b}, {site}u)"),
+            _ => { self.prog.fail(format!("operator {op:?}")); "0".into() }
+        }
+    }
+
+    /// The C expression converting `v` of type `from` to `to` (§4.8). Narrower integer arguments
+    /// are widened by the helper's parameter type, which preserves every value.
+    fn cast(&mut self, from: &str, to: &str, v: &str, truncate: bool, span: &Span) -> String {
+        if from == to { return v.into(); }
+        let from_layout = self.ct().try_layout(from).map(|t| t.kind.clone()).unwrap_or_default();
+        let to_layout = self.ct().try_layout(to).map(|t| t.kind.clone()).unwrap_or_default();
+        let wide = |t: &str| if names::is_signed(t) { "i64" } else { "u64" };
+        if truncate {
+            return match names::int_tag(to) {
+                Some(tag) => format!("al_trunc_{}_to_{tag}({v})", wide(from)),
+                None => { self.prog.fail(format!("truncate to {to}")); v.into() }
+            };
+        }
+        if from_layout == "enum" { return format!("al_cast_enum_to_u32({v})"); }
+        if to_layout == "enum" {
+            let count = self.ct().layout(to).variants.len();
+            let site = self.site(span);
+            return format!("al_cast_u32_to_enum(ctx, {v}, {count}u, {site}u)");
+        }
+        if from == "bool" { return format!("al_cast_bool_to_{}({v})", self.tag(to)); }
+        match (names::is_float(from), names::is_float(to)) {
+            (true, true) => format!("al_cast_{from}_to_{to}({v})"),
+            (false, true) => format!("al_cast_{}_to_{to}({v})", wide(from)),
+            (true, false) => { let site = self.site(span); format!("al_cast_{from}_to_{}(ctx, {v}, {site}u)", self.tag(to)) }
+            (false, false) => { let site = self.site(span); format!("al_cast_{}_to_{}(ctx, {v}, {site}u)", wide(from), self.tag(to)) }
+        }
+    }
+
+    // ----- calls -------------------------------------------------------------------------------
+
+    /// Lowers a call. Argument expressions are evaluated left to right (including the index
+    /// expressions of `in` / `inout` places); the borrowed places are resolved afterwards,
+    /// immediately before control transfers (§4.7). Returns the result, if any.
+    fn call(&mut self, e: &Expr, name: &str, args: &[Arg], later: bool, dest: Option<&str>) -> Option<String> {
+        if !name.contains('.') && BUILTINS.contains(&name) { return self.builtin(e, name, args, later, dest); }
+        let Some(callee) = self.prog.callees.get(name).cloned() else {
+            self.prog.fail(format!("unknown callee {name}"));
+            return None;
+        };
+        let ct = self.ct();
+        let mut vals = Vec::with_capacity(args.len());
+        for (i, (arg, (mode, pty))) in args.iter().zip(&callee.params).enumerate() {
+            let later_i = later || args[i + 1..].iter().any(|a| mutates(&a.value));
+            vals.push(match mode {
+                Mode::Value | Mode::Move => ArgVal::Value(self.value(&arg.value, later_i)),
+                Mode::In if pty == "str" => ArgVal::Value(self.value(&arg.value, later_i)),
+                Mode::In | Mode::InOut if is_place(&arg.value) => ArgVal::Place(self.plan(&arg.value), *mode, pty.clone()),
+                _ if ct.is_aggregate(pty) => {
+                    let t = self.decl_temp(pty);
+                    self.build(&arg.value, &t);
+                    ArgVal::InTemp(t, pty.clone())
+                }
+                _ => ArgVal::Value(self.value(&arg.value, later_i)),
+            });
+        }
+        let mut c_args = vec!["ctx".to_string()];
+        let mut owned_temps = Vec::new();
+        for v in &vals {
+            c_args.push(match v {
+                ArgVal::Value(v) => v.clone(),
+                ArgVal::Place(plan, mode, ty) => {
+                    let lv = self.resolve(plan);
+                    if *mode == Mode::InOut || ct.is_aggregate(ty) { format!("&({lv})") } else { lv }
+                }
+                ArgVal::InTemp(t, ty) => {
+                    if !ct.is_copy(ty) { owned_temps.push((t.clone(), ty.clone())); }
+                    format!("&{t}")
+                }
+            });
+        }
+        let ret = callee.ret.as_deref();
+        let aggregate = ret.is_some_and(|r| ct.is_aggregate(r));
+        let mut result = None;
+        if aggregate {
+            let d = match dest { Some(d) => d.to_string(), None => self.decl_temp(ret.unwrap()) };
+            c_args.insert(1, format!("&({d})"));
+            result = Some(d);
+        }
+        let target = match callee.import {
+            Some(slot) => {
+                let params: Vec<String> = std::iter::once("al_ctx_t *".to_string())
+                    .chain(callee.params.iter().map(|(m, t)| Self::c_param(ct, *m, t, "").trim_end().to_string()))
+                    .collect();
+                format!("(({} (*)({}))ctx->imports[{slot}])", Self::c_return(ct, ret), params.join(", "))
+            }
+            None => callee.c_name.clone(),
+        };
+        let call = format!("{target}({})", c_args.join(", "));
+        match ret {
+            Some(r) if !aggregate => result = Some(self.let_temp(r, &call)),
+            _ => self.line(&format!("{call};")),
+        }
+        for (t, ty) in owned_temps {
+            let stmt = ct.drop_stmt(&ty, &t);
+            self.line(&stmt);
+        }
+        result
+    }
+
+    /// The address of an `in` arena argument of a built-in, resolved now (after the other
+    /// arguments), and an owned temporary to destroy afterwards.
+    fn builtin(&mut self, e: &Expr, name: &str, args: &[Arg], later: bool, dest: Option<&str>) -> Option<String> {
+        let ty = self.ty(e);
+        let ct = self.ct();
+        let arg_later = |i: usize| later || args[i + 1..].iter().any(|a| mutates(&a.value));
+        match name {
+            "arena_new" => {
+                let d = match dest { Some(d) => d.to_string(), None => self.decl_temp(&ty) };
+                let elem = ct.layout(ct.elem(&ty));
+                self.line(&format!("ctx->api->arena_init(ctx, &({d}), {}u, {}u);", elem.size, elem.align));
+                Some(d)
+            }
+            "arena_alloc" | "arena_free" | "arena_contains" | "arena_get" | "arena_len" => {
+                let arena_ty = self.ty(&args[0].value);
+                let elem = ct.elem(&arena_ty).to_string();
+                let (plan, owned) = if is_place(&args[0].value) {
+                    (self.plan(&args[0].value), None)
+                } else {
+                    let t = self.decl_temp(&arena_ty);
+                    self.build(&args[0].value, &t);
+                    (Plan { root: t.clone(), projs: Vec::new(), drops: Vec::new() }, Some(t))
+                };
+                let second = if name == "arena_alloc" {
+                    // The element must be addressable for the host call.
+                    if ct.is_aggregate(&elem) {
+                        let t = self.decl_temp(&elem);
+                        self.build(&args[1].value, &t);
+                        Some(t)
+                    } else {
+                        let v = self.value(&args[1].value, false);
+                        Some(self.let_temp(&elem, &v))
+                    }
+                } else if args.len() > 1 {
+                    Some(self.value(&args[1].value, arg_later(1)))
+                } else { None };
+                let lv = self.resolve(&plan);
+                let result = match name {
+                    "arena_alloc" => {
+                        let site = self.site(&e.span);
+                        let size = ct.layout(&elem).size;
+                        self.let_temp(&ty, &format!("ctx->api->arena_alloc(ctx, &({lv}), &{}, {size}u, {site}u)", second.unwrap()))
+                    }
+                    "arena_free" => self.let_temp("bool", &format!("ctx->api->arena_free(ctx, &({lv}), {})", second.unwrap())),
+                    "arena_contains" => self.let_temp("bool", &format!("al_arena_live(&({lv}), {})", second.unwrap())),
+                    "arena_len" => self.let_temp("usize", &format!("({lv}).len")),
+                    _ => {
+                        let h = second.unwrap();
+                        let t = match dest { Some(d) => d.to_string(), None => self.decl_temp(&ty) };
+                        let c = self.c_ty(&ty);
+                        let ce = self.c_ty(&elem);
+                        self.line(&format!("{t} = ({c}){{0}};"));
+                        self.open(&format!("if (al_arena_live(&({lv}), {h})) {{"));
+                        self.line(&format!("{t}.tag = 1;"));
+                        self.line(&format!("{t}.value = *(const {ce} *)al_arena_slot(&({lv}), {h}.index);"));
+                        self.close("}");
+                        t
+                    }
+                };
+                if let Some(t) = owned {
+                    let stmt = ct.drop_stmt(&arena_ty, &t);
+                    self.line(&stmt);
+                }
+                Some(result)
+            }
+            "is_some" | "is_none" => {
+                let o = self.value(&args[0].value, later);
+                let rel = if name == "is_some" { "!=" } else { "==" };
+                Some(self.let_temp("bool", &format!("({o}.tag {rel} 0)")))
+            }
+            "unwrap" => {
+                let o = self.value(&args[0].value, later);
+                let site = self.site(&e.span);
+                self.line(&format!("if ({o}.tag == 0) al_trap(ctx, AL_TRAP_UNWRAP_NONE, {site}u);"));
+                Some(self.read(format!("{o}.value"), &ty, true))
+            }
+            "unwrap_or" => {
+                let o = self.value(&args[0].value, arg_later(0));
+                let d = self.value(&args[1].value, later);
+                Some(self.let_temp(&ty, &format!("{o}.tag != 0 ? {o}.value : {d}")))
+            }
+            "wrapping_add" | "wrapping_sub" | "wrapping_mul" => {
+                let a = self.value(&args[0].value, arg_later(0));
+                let b = self.value(&args[1].value, later);
+                let tag = self.tag(&ty);
+                Some(self.let_temp(&ty, &format!("al_{name}_{tag}({a}, {b})")))
+            }
+            "swap" => {
+                let item = self.ty(&args[0].value);
+                let p = self.plan(&args[0].value);
+                let q = self.plan(&args[1].value);
+                let lp = self.resolve(&p);
+                let lq = self.resolve(&q);
+                let t = self.let_temp(&item, &lp);
+                self.line(&format!("{lp} = {lq};"));
+                self.line(&format!("{lq} = {t};"));
+                None
+            }
+            _ => { self.prog.fail(format!("unknown built-in {name}")); None }
+        }
+    }
+}
+
+pub const BUILTINS: &[&str] = &[
+    "arena_new", "arena_alloc", "arena_free", "arena_contains", "arena_get", "arena_len", "is_some", "is_none",
+    "unwrap", "unwrap_or", "wrapping_add", "wrapping_sub", "wrapping_mul", "swap",
+];
+
+pub fn is_place(e: &Expr) -> bool {
+    match &e.kind { ExprKind::Name(_) => true, ExprKind::Field(b, _) | ExprKind::Index(b, _) => is_place(b), _ => false }
+}
+
+/// Whether evaluating `e` may change state the program can observe: only calls with an `inout`
+/// argument can (there are no globals; imports do not touch cell state).
+pub fn mutates(e: &Expr) -> bool {
+    let mut found = false;
+    al_ir::visit_exprs(e, |x| if let ExprKind::Call(_, args) = &x.kind && args.iter().any(|a| a.mode == Mode::InOut) { found = true; });
+    found
+}
+
+fn relation(op: BinaryOp) -> Option<&'static str> {
+    use BinaryOp::*;
+    Some(match op { Eq => "==", Ne => "!=", Lt => "<", Le => "<=", Gt => ">", Ge => ">=", _ => return None })
+}
+
+fn traps(op: BinaryOp, ty: &str) -> bool {
+    use BinaryOp::*;
+    !names::is_float(ty) && matches!(op, Add | Sub | Mul | Div | Rem | Shl | Shr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_cut_at_a_char_boundary() {
+        assert_eq!(truncate("abc".into(), 120), "abc");
+        let long = "é".repeat(100);
+        let cut = truncate(long, WHAT_LIMIT);
+        assert_eq!(cut.len(), 120);
+        assert!(cut.chars().all(|c| c == 'é'));
+        let odd = format!("a{}", "é".repeat(100));
+        assert_eq!(truncate(odd, WHAT_LIMIT).len(), 119);
+    }
+}

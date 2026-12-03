@@ -1,0 +1,219 @@
+//! C declarations of the program's types, their layout proofs, the reflection table, and the
+//! destruction helpers of owned types (DESIGN.md §6 "Compile-Time Layout Proof", "Reflection
+//! Tables"; §7.1).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+use al_ir::{TypeLayout, TypeTable};
+
+use crate::names;
+
+/// The C view of a type table. Types are indexed in table (name) order; that index is both the
+/// reflection-table index and part of the C name of anonymous composites.
+pub struct CTypes<'a> {
+    pub table: &'a TypeTable,
+    index: BTreeMap<&'a str, u32>,
+}
+
+impl<'a> CTypes<'a> {
+    pub fn new(table: &'a TypeTable) -> Self {
+        let index = table.keys().enumerate().map(|(i, k)| (k.as_str(), i as u32)).collect();
+        CTypes { table, index }
+    }
+
+    pub fn layout(&self, name: &str) -> &'a TypeLayout {
+        self.table.get(name).unwrap_or_else(|| panic!("type {name} has no layout"))
+    }
+
+    pub fn try_layout(&self, name: &str) -> Option<&'a TypeLayout> { self.table.get(name) }
+
+    pub fn index(&self, name: &str) -> u32 { self.index[name] }
+
+    /// The C spelling of a value of this type.
+    pub fn c(&self, name: &str) -> String {
+        if let Some(p) = names::primitive_c(name) { return p.into(); }
+        let t = self.layout(name);
+        match t.kind.as_str() {
+            "struct" | "enum" => names::type_name(name),
+            "handle" => "al_handle_t".into(),
+            "arena" => "al_arena_t".into(),
+            _ => format!("al_g_t{}", self.index(name)),
+        }
+    }
+
+    /// Whether the type is passed and returned as a C aggregate (by pointer for `in`, `inout` and
+    /// results). Handles are 8-byte structs but behave as scalars.
+    pub fn is_aggregate(&self, name: &str) -> bool {
+        self.try_layout(name).is_some_and(|t| matches!(t.kind.as_str(), "struct" | "array" | "option" | "arena"))
+    }
+
+    pub fn is_copy(&self, name: &str) -> bool { self.try_layout(name).is_none_or(|t| t.copy) }
+
+    pub fn elem(&self, name: &str) -> &'a str { self.layout(name).elem.as_deref().expect("composite element") }
+
+    /// Names in an order in which every type follows the types it contains by value.
+    fn dependency_order(&self) -> Vec<&'a str> {
+        fn visit<'a>(ct: &CTypes<'a>, name: &'a str, done: &mut BTreeSet<&'a str>, out: &mut Vec<&'a str>) {
+            if !done.insert(name) { return; }
+            let t = ct.layout(name);
+            match t.kind.as_str() {
+                "struct" => for f in &t.fields { visit(ct, ct.key(&f.ty), done, out); },
+                "array" | "option" => visit(ct, ct.key(ct.elem(name)), done, out),
+                _ => {}
+            }
+            out.push(name);
+        }
+        let mut done = BTreeSet::new();
+        let mut out = Vec::new();
+        for name in self.table.keys() { visit(self, name, &mut done, &mut out); }
+        out
+    }
+
+    fn key(&self, name: &str) -> &'a str {
+        self.table.get_key_value(name).map(|(k, _)| k.as_str()).unwrap_or_else(|| panic!("type {name} has no layout"))
+    }
+
+    /// Type definitions followed by the `_Static_assert` proof of every aggregate (§6).
+    pub fn declarations(&self) -> String {
+        let mut out = String::new();
+        let mut asserts = String::new();
+        for name in self.dependency_order() {
+            let t = self.layout(name);
+            let c = self.c(name);
+            match t.kind.as_str() {
+                "enum" => { writeln!(out, "typedef uint32_t {c}; /* enum {name} */").unwrap(); }
+                "struct" => {
+                    writeln!(out, "typedef struct {c} {{").unwrap();
+                    for f in &t.fields { writeln!(out, "    {} {};", self.c(&f.ty), names::field(&f.name)).unwrap(); }
+                    writeln!(out, "}} {c};").unwrap();
+                }
+                "array" => {
+                    let count = t.count.expect("array count");
+                    writeln!(out, "typedef struct {c} {{ {} e[{count}]; }} {c}; /* {name} */", self.c(self.elem(name))).unwrap();
+                }
+                "option" => {
+                    writeln!(out, "typedef struct {c} {{ uint8_t tag; {} value; }} {c}; /* {name} */", self.c(self.elem(name))).unwrap();
+                }
+                _ => continue,
+            }
+            if t.kind == "enum" {
+                writeln!(asserts, "_Static_assert(sizeof({c}) == {} && _Alignof({c}) == {}, \"IDL layout mismatch: {}\");",
+                    t.size, t.align, escape_msg(name)).unwrap();
+                continue;
+            }
+            let label = escape_msg(name);
+            writeln!(asserts, "_Static_assert(sizeof({c}) == {}, \"IDL sizeof mismatch: {label}\");", t.size).unwrap();
+            writeln!(asserts, "_Static_assert(_Alignof({c}) == {}, \"IDL alignof mismatch: {label}\");", t.align).unwrap();
+            let mut offset = |member: &str, at: u32, what: &str| {
+                writeln!(asserts, "_Static_assert(offsetof({c}, {member}) == {at}, \"IDL offsetof mismatch: {label}{}\");",
+                    escape_msg(what)).unwrap();
+            };
+            match t.kind.as_str() {
+                "struct" => for f in &t.fields { offset(&names::field(&f.name), f.offset, &format!(".{}", f.name)); },
+                "array" => offset("e", 0, "[0]"),
+                "option" => {
+                    offset("tag", 0, ".tag");
+                    offset("value", t.payload_offset.expect("option payload"), ".value");
+                }
+                _ => {}
+            }
+        }
+        out.push('\n');
+        out.push_str(&asserts);
+        out
+    }
+
+    /// The reflection table `al_g_types` and its field and variant arrays (§7.1).
+    pub fn reflection(&self) -> String {
+        let mut out = String::new();
+        let mut rows = Vec::new();
+        for (i, (name, t)) in self.table.iter().enumerate() {
+            let (kind, elem, count, payload) = match t.kind.as_str() {
+                "primitive" => (primitive_kind(name), 0, 0, 0),
+                "enum" => ("AL_K_ENUM", 0, t.variants.len() as u32, 0),
+                "struct" => ("AL_K_STRUCT", 0, t.fields.len() as u32, 0),
+                "array" => ("AL_K_ARRAY", self.index(self.elem(name)), t.count.unwrap_or(0), 0),
+                "option" => ("AL_K_OPTION", self.index(self.elem(name)), 0, t.payload_offset.unwrap_or(0)),
+                "handle" => ("AL_K_HANDLE", self.index(self.elem(name)), 0, 0),
+                "arena" => ("AL_K_ARENA", self.index(self.elem(name)), 0, 0),
+                other => panic!("unknown layout kind {other}"),
+            };
+            let mut fields = "NULL".to_string();
+            let mut variants = "NULL".to_string();
+            if t.kind == "struct" {
+                fields = format!("al_g_fields{i}");
+                writeln!(out, "static const al_field_desc_t {fields}[] = {{").unwrap();
+                for f in &t.fields {
+                    writeln!(out, "    {{{}, {}u, {}u}},", names::c_string(&f.name), self.index(&f.ty), f.offset).unwrap();
+                }
+                writeln!(out, "}};").unwrap();
+            }
+            if t.kind == "enum" {
+                variants = format!("al_g_variants{i}");
+                let list: Vec<_> = t.variants.iter().map(|v| names::c_string(v)).collect();
+                writeln!(out, "static const char *const {variants}[] = {{{}}};", list.join(", ")).unwrap();
+            }
+            rows.push(format!("    {{{kind}, {}u, {}u, {}u, {}, \"{}\", {elem}u, {count}u, {payload}u, {fields}, {variants}}},",
+                t.size, t.align, u32::from(t.copy), names::c_string(name), t.type_hash));
+        }
+        writeln!(out, "static const al_type_desc_t al_g_types[] = {{\n{}\n}};", rows.join("\n")).unwrap();
+        out
+    }
+
+    /// Destruction helpers of the owned (non-`Copy`) structs and arrays: they release every arena
+    /// they contain through the host API. They have no loops over unbounded data and are not
+    /// recursive (types contain each other acyclically), so they need no safepoints.
+    pub fn drop_helpers(&self) -> String {
+        let mut protos = String::new();
+        let mut out = String::new();
+        for name in self.dependency_order() {
+            let t = self.layout(name);
+            // Options are always Copy (E_OPTION_ELEM_NOT_COPY), so only structs and arrays own.
+            if t.copy || !matches!(t.kind.as_str(), "struct" | "array") { continue; }
+            let c = self.c(name);
+            let f = self.drop_fn(name);
+            writeln!(protos, "static void {f}(al_ctx_t *ctx, {c} *p);").unwrap();
+            writeln!(out, "static void {f}(al_ctx_t *ctx, {c} *p)\n{{").unwrap();
+            if t.kind == "struct" {
+                for field in &t.fields {
+                    if !self.is_copy(&field.ty) {
+                        writeln!(out, "    {}", self.drop_stmt(&field.ty, &format!("p->{}", names::field(&field.name)))).unwrap();
+                    }
+                }
+            } else {
+                let count = t.count.expect("array count");
+                writeln!(out, "    for (size_t i = 0; i < {count}u; i = al_wrapping_add_usize(i, 1u))").unwrap();
+                writeln!(out, "        {}", self.drop_stmt(self.elem(name), "p->e[i]")).unwrap();
+            }
+            writeln!(out, "}}\n").unwrap();
+        }
+        protos.push('\n');
+        protos.push_str(&out);
+        protos
+    }
+
+    fn drop_fn(&self, name: &str) -> String { format!("al_g_drop{}", self.index(name)) }
+
+    /// A statement that destroys the owned value at lvalue `lv`.
+    pub fn drop_stmt(&self, name: &str, lv: &str) -> String {
+        if self.layout(name).kind == "arena" {
+            format!("ctx->api->arena_destroy(ctx, &({lv}));")
+        } else {
+            format!("{}(ctx, &({lv}));", self.drop_fn(name))
+        }
+    }
+}
+
+fn primitive_kind(name: &str) -> &'static str {
+    match name {
+        "bool" => "AL_K_BOOL", "i8" => "AL_K_I8", "i16" => "AL_K_I16", "i32" => "AL_K_I32", "i64" => "AL_K_I64",
+        "u8" => "AL_K_U8", "u16" => "AL_K_U16", "u32" => "AL_K_U32", "u64" => "AL_K_U64", "usize" => "AL_K_USIZE",
+        "f32" => "AL_K_F32", "f64" => "AL_K_F64",
+        other => panic!("unknown primitive {other}"),
+    }
+}
+
+/// Text inside the message of a `_Static_assert`; type names contain no quotes or backslashes, but
+/// a `?` could form a trigraph.
+fn escape_msg(s: &str) -> String { s.replace('?', "\\077") }
