@@ -5,7 +5,7 @@ status: open
 priority: critical
 title: [P3] al-check: types, ownership, second-class borrows, capabilities & platform check
 created_at: 2026-12-02T23:23:48Z
-updated_at: 2026-12-03T21:43:41Z
+updated_at: 2026-12-03T22:08:02Z
 created_by: architect
 tags: phase-3, compiler, typecheck, borrowcheck, capabilities
 ---
@@ -14,6 +14,7 @@ tags: phase-3, compiler, typecheck, borrowcheck, capabilities
 Implement the static verifier (`al-check`) for complete programs: every rule of `DESIGN.md` §4.7, the static parts of §4.8, and §5.1–5.5. It type-checks and elaborates the IR, checks ownership and second-class borrows, and enforces capabilities against the platform manifest. Its diagnostics must let an agent fix a program in one step.
 
 ## Dependencies
+- tk-dd0085 (cell and hook contracts), tk-272af7 (returns and loop control); integrate the structural pass.
 - tk-2dc597 (platform import checking) and tk-acc2b3 (capability checking); integrate their existing pass rather than duplicating requirement 4.
 - ``tk-032412`` (`[P2]` `al-ir`)
 - ``tk-6e139b`` (`[P1]` platform manifest `runtime/platform/base.alplatform.json`)
@@ -74,3 +75,6 @@ The language of revision 1 could not be checked as written: expressions were und
 - 2026-12-03T21:40:15Z [codex] note: Requirement 4 split into tk-2dc597 (platform/extern) and tk-acc2b3 (effects/ceilings). Shared touch: source-only capability locations and AST traversal if needed for exact diagnostics. The parent stays open for the full program verifier.
 - 2026-12-03T21:43:09Z [codex] note: The previous UNSPECIFIED syntax/fail/invalid_ffi_abi.al is now check/fail/extern-non-c-abi.al: STRING is grammar-valid; a known import with the wrong calling convention fails platform checking with E_EXTERN_SIG_MISMATCH. The corpus index points at the new oracle.
 - 2026-12-03T21:43:41Z [codex] updated
+- 2026-12-03T22:08:02Z [codex] claimed (ttl=30m, pid=937061)
+- 2026-12-03T22:08:02Z [codex] updated
+- 2026-12-03T22:08:02Z [codex] release: Split two structural checks into tk-dd0085 and tk-272af7; parent remains open.
