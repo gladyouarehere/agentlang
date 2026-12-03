@@ -10,6 +10,10 @@
 
 enum { AL_GUARD_OK, AL_GUARD_TRAP, AL_GUARD_SIGNAL };
 
+/* Site of the stack check on the guard's own frame before the guarded call.
+ * It is never an index into a trap-site table. */
+#define AL_GUARD_DISPATCH_SITE UINT32_MAX
+
 typedef struct al_guard al_guard_t;
 typedef void (*al_guard_fn)(al_ctx_t *ctx, void *arg);
 typedef struct al_guard_result {

@@ -224,7 +224,7 @@ static void test_stack(al_guard_t *guard, al_ctx_t *ctx, uintptr_t high) {
     ctx->stack_limit = high;
     unsigned entered = 0;
     al_guard_run(guard, healthy, &entered, 0, &out);
-    expect_trap(&out, AL_TRAP_STACK_OVERFLOW, 0);
+    expect_trap(&out, AL_TRAP_STACK_OVERFLOW, AL_GUARD_DISPATCH_SITE);
     assert(entered == 0);
     ctx->stack_limit = limit;
     expect_healthy(guard, false);

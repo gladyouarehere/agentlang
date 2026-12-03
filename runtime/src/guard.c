@@ -273,7 +273,7 @@ void al_guard_run(al_guard_t *g, al_guard_fn fn, void *arg, uint32_t deadline_ms
         atomic_store(&g->deadline, deadline_ms ? start + NS_PER_MS * deadline_ms : 0);
         atomic_store(&g->ctx->poll, 0);
         atomic_store(&g->epoch, epoch);
-        al_stack_check(g->ctx, 0);
+        al_stack_check(g->ctx, AL_GUARD_DISPATCH_SITE);
         fn(g->ctx, arg);
         atomic_store(&g->jump_ready, false);
     }
