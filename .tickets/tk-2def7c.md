@@ -1,11 +1,11 @@
 ---
 id: tk-2def7c
 type: idea
-status: open
+status: done
 priority: medium
 title: Specify and check the ownership and quiescence theorem for a small language core
 created_at: 2026-12-03T16:17:54Z
-updated_at: 2026-12-03T16:17:54Z
+updated_at: 2026-12-03T20:41:10Z
 created_by: codex
 tags: research, verification
 ---
@@ -25,3 +25,5 @@ A small reference semantics under research/ and a summary of assumptions in rese
 
 ## Log
 - 2026-12-03T16:17:54Z [codex] created
+- 2026-12-03T20:36:54Z [codex] claimed (ttl=45m, pid=948383)
+- 2026-12-03T20:41:10Z [codex] done: Implemented in bea78a719d. Ownership/quiescence proof and corpus witnesses in research/ownership-core.md; python3 research/ownership_core.py passed examples and 20,449 bounded cases. No native refinement claim.
