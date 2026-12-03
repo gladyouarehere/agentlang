@@ -875,6 +875,7 @@ Every allocation made on behalf of a cell (arena buffers, the state block) is ch
 
 - Destroying a domain frees everything in it without walking the state. This is how a rejected candidate, a superseded snapshot, or the owned locals of a trapped invocation are reclaimed without unwinding.
 - Every domain has a byte quota (`--mem-limit`, default unlimited, applied to each domain separately — so the live state, a snapshot, and a migration candidate may each use that much); exceeding it inside cell code is `TRAP_OOM`, not a system-wide failure. When the *host* cannot allocate while cloning or restoring (no cell code is running), the request fails with `E_OOM` and nothing changes. `inspect` reports bytes per domain.
+- Restore charges the root block and reconstructed arena buffers to a fresh domain. A checkpoint supplies values, never allocation addresses or native buffer sizes.
 - **Reclaiming after a trap.** When an invocation traps and the cell continues on the same live state (a parked cell, a failed `eval`), arenas owned by the abandoned call's locals are still charged to the domain. The host then walks the state with the type tables, collects the blocks the state references (the state block and two buffers per arena — state has no other pointers), and frees every other block of the domain. This is exact, runs only on the fault path, and is not a collector: nothing is traced while code runs.
 - This is region-based memory management (*Tofte & Talpin*) applied at the granularity of a state instance.
 
@@ -903,13 +904,60 @@ $XDG_STATE_HOME/agentlang/cells/<cell_name>/        (or --store DIR)
 
 **Records and counters.** A generation commit records `gen`, parent, artifact, program and state hashes, transition (`start`, `patch`, `rollback-code`, `rollback-snapshot`), rollback target commit when applicable, resulting tick, full granted set and any checkpoint reference. Store-backed activation durably reserves the generation number before use; even a failed probation or crash consumes it. Reservations do not advance the active commit. Resume numbering above all surviving reservations/generations and `seq` above all surviving records. Rejected, rolled-back, fault and `exec` records are history, not commits. Only committed grants carry forward. Restart uses the stored grants; an explicit launch grant set that differs is `E_STORE_MISMATCH`, not a silent authority change.
 
-**State anchors.** A checkpoint records its exact `commit_id`, generation, program and state hashes and tick; the journal binds it to its immutable file. The pointer-free payload format is a separate [checkpoint encoding decision](.tickets/tk-2f79e7.md). Write one on request, every `--checkpoint-every N` ticks, and before `destroy` on clean shutdown. Also bind a **result checkpoint** in the commit record for the root and every snapshot rollback. A patch or code rollback needs one if any mutating invocation or state replacement occurred since the parent commit (including an ordinary step, `exec`, reinitialization, or a trap on live state), or if it ran any probation steps. Taking an optional checkpoint does not clear this condition. Thus recovery from an older valid checkpoint never runs a migration on an approximation of its actual input. Retain the anchors and artifacts needed on every path from a retained checkpoint to the active commit; retention of optional checkpoints cannot remove a required discontinuity.
+**State anchors.** A checkpoint records its exact `commit_id`, generation, program and state hashes and tick; the journal binds it to its immutable file. Write one on request, every `--checkpoint-every N` ticks, and before `destroy` on clean shutdown. Also bind a **result checkpoint** in the commit record for the root and every snapshot rollback. A patch or code rollback needs one if any mutating invocation or state replacement occurred since the parent commit (including an ordinary step, `exec`, reinitialization, or a trap on live state), or if it ran any probation steps. Taking an optional checkpoint does not clear this condition. Thus recovery from an older valid checkpoint never runs a migration on an approximation of its actual input. Retain the anchors and artifacts needed on every path from a retained checkpoint to the active commit; retention of optional checkpoints cannot remove a required discontinuity.
 
 **Restart.** With a file/bundle and a non-empty store, require its program hash to match the active record (`E_STORE_MISMATCH`) and use the *stored artifact*. With just a cell name use the stored artifact directly. `--restore` selects the newest valid published checkpoint on the parent chain, then visits each child commit in order, even when hashes agree. Load its exact private artifact, verify digest, descriptor, recorded grants and imports. Install a bound result checkpoint when present; otherwise a patch passes the original lineage/source-type gates and runs its pure migration (if any) once under the guard, or carries the state across unchanged. Code rollback carries state across equal schemas; snapshot rollback requires its bound state, never an inverse migration. Validate state, invariants and counters before publishing the recovered head. A broken link, missing artifact or unrecoverable required anchor fails startup (`E_CHECKPOINT_LINEAGE_BROKEN`); a bad optional checkpoint may fall back to an older valid one. Replay never submits a live request, reserves a generation, repeats probation or effects, or appends a historical event.
 
 Ordinary steps and `exec` after the last recoverable state are **not** replayed: restore its tick and report the skipped `exec` records, not a fabricated live tick. Without `--restore`, run `init` on the active code and publish a fresh checkpoint on that same commit (tick 0) before accepting work. A live `--on-fault restore` checkpoint fallback is likewise a new state anchor, not a rewrite of history.
 
 **Recovery examples** (zero probation ticks). Start at generation 1, program P, checkpoint `count=2`. A P→P repair `+1` commits generation 2; a distinct P→P artifact `×2` commits generation 3. From that checkpoint follow the two parent links: `2 → 3 → 6`, stop at generation 3 despite three equal program hashes. Restarting again gives 6, not 12. For A→B→A the last A has B as parent, even if its artifact equals the first A. A code rollback to A on a compatible state keeps the current value; a snapshot rollback from B to an older A schema loads the recorded A snapshot under a **new** commit and generation. Neither rollback executes A's original incoming migration.
+
+#### Checkpoint wire format (`ALSTATE1`, ABI 1)
+
+Every multibyte number is little-endian. Concatenate the following fields with **no** alignment, terminators or optional extensions. The trusted schema comes from the journal-selected artifact, never from the file.
+
+| Bytes, in order | Contents |
+|---|---|
+| 8 | ASCII `ALSTATE1` (format version 1, LP64 little-endian ABI 1) |
+| `u16 n`, then `n` bytes | Exact UTF-8 `target.triple` from the manifest |
+| Three `u64` | `commit_id`, `gen`, `tick` of this state anchor, not the checkpoint filename's sequence |
+| 64 + 64 | Full lowercase ASCII hex `ir_hash`, then `state_type_hash` |
+| `u64 m`, then `m` bytes | Length and encoding of exactly one root value |
+| `u32` | CRC-32/ISO-HDLC over **all preceding bytes** (reflected polynomial `0xedb88320`, initial and final XOR `0xffffffff`); EOF follows |
+
+Encode with the reflective walker at an update point. An integer uses its declared width (two's complement for signed; `usize` is 64 bits); a float uses its exact IEEE bits, including signed zero and NaN payloads. A `bool` is one byte, 0 or 1; an enum is its `u32` discriminant. A handle is two `u32`s, index then generation; stale handles are values, not links to validate. Concatenate struct fields in declaration order and array elements in index order, without counts or padding. An option is one tag byte (`0` or `1`); only `1` is followed by its value.
+
+An arena begins with `u32 high, free_head` (`NIL = 0xffffffff`). For each slot below `high`, in index order, write its `u32` generation:
+
+| Generation | Bytes following it |
+|---|---|
+| Odd, below `NIL` | One recursively encoded occupied element |
+| `0xfffffffe` | None: retired, never allocatable |
+| Any other nonzero even | One `u32` next free index or `NIL` |
+| `0` or `NIL` | Invalid below `high` |
+
+`len` is the number of occupied slots. Capacity is 0 for `high == 0`; otherwise start at 8 and double, saturating at `0xfffffffe`, until capacity covers `high` (ABI 1 growth schedule). Slots at or above `high` start with generation zero. Stride and alignment come only from the element descriptor (§7.1). Never write either buffer pointer, spare slots, free-slot tails, struct padding or inactive payloads. Two states differing only in those bytes or addresses have identical encodings under the same anchor.
+
+**Decode order.**
+
+1. Use the immutable file bound by the journal. Bound each read by remaining file bytes using checked subtraction, including the variable header; require exact payload length and EOF, then verify CRC. Stream the checksum; no allocation based on the file length is necessary. A valid checksum is not structural validation.
+2. Check magic, target against the verified manifest and host (`E_CHECKPOINT_TARGET` for a different target), and every anchor field against the journal. Only then interpret the payload with that artifact's type table. Reject invalid bools, option tags and enum discriminants. Check `high < NIL` and `high <= remaining_bytes / 4` before iterating or allocating; bounds-check each generation, link and occupied value. Require exact payload consumption.
+3. Use checked counts, multiplication and addition for all native sizes, including `cap * stride`, `cap * sizeof(uint32_t)` and the cumulative root-plus-buffer charge. Enforce the domain quota before allocation. Build privately in zero-initialized, aligned domain storage; no file bytes are cast to native structs. For each arena, follow `free_head` only through in-range reusable slots, reading at most the number of reusable slots. Require termination at `NIL` after **exactly** that many links: this rejects cycles, omissions, and links to occupied or retired slots without a visited bitmap.
+4. On malformed data return `E_CHECKPOINT_INVALID`; on insufficient quota or allocation failure return `E_OOM`. Discard the candidate on any failure; do not change the live domain, counters or journal. Only after complete structural validation may cell code run (the guarded invariant check); publish only on success. Optional-file fallback and required-anchor failures follow the restart rules above.
+
+**Golden fixture.** Root fields in order: `z: f32`, `matrix: [[u16; 2]; 2]`, `maybe: Option<u32>`, `empty: Arena<u8>`, `slots: Arena<u16>`. Use target `x86_64-unknown-linux-gnu`, commit/generation/tick `1/1/7`, test hashes of 64 ASCII `1`s and 64 ASCII `2`s respectively. Payload length is 55; each row below continues the preceding bytes:
+
+```text
+00 00 00 80  01 00 02 00 03 00 04 00  00   # -0.0, [[1,2],[3,4]], None
+00 00 00 00  ff ff ff ff                  # empty
+04 00 00 00  02 00 00 00                  # slots: high 4, free head 2
+02 00 00 00  ff ff ff ff                  # slot 0 free -> NIL
+03 00 00 00  34 12                        # slot 1 occupied: 0x1234
+04 00 00 00  00 00 00 00                  # slot 2 free -> 0
+fe ff ff ff                               # slot 3 retired
+```
+
+The four trailer bytes are `1a b8 e2 fd`. Poison unused native bytes and relocate both buffers: the entire file must stay identical. Restore and allocate three times: expect `(index,gen)` = `(2,5)`, `(0,3)`, `(4,1)`. Negative fixtures: cut off the last payload byte; declare `m = UINT64_MAX`; append a byte; and, **with a recomputed CRC**, change the option tag to `2`, `high` to `NIL`, or slot 2's link to `2`, `1`, `3`, `4` or `NIL` (cycle, occupied, retired, out of range, omission). None may reach cell code. With the valid file, deny the second arena-buffer allocation: expect `E_OOM`, both partial allocations and the candidate root reclaimed as applicable, and the previous live state unchanged.
 
 ### 7.9 Code Loading Rules
 
@@ -1231,3 +1279,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A27 | Require zero probation ticks for a code-only swap without a snapshot (§7.3) and atomic cancellation of timed-out queued requests (§8.2). | A failed patch could otherwise leave mutations visible, and retrying an `exec` after a busy reply could apply it twice. |
 | A28 | Bound checked native frames and native calls separately; reserve both frames of an entry transition on the actual cell stack (§§5.1, 6, 7.1, 7.4). | A callee-entry comparison alone is too late to protect its prologue. The guarded-thread experiment in [tk-db5d5d](.tickets/tk-db5d5d.md) measures the compiler-dependent difference and exercises synchronous recovery; the per-build bounds, not the measurements, establish safety. |
 | A29 | Separate program, binary artifact and committed occurrence; make the synced journal authoritative and anchor non-replayable state changes (§§7.3, 7.6–7.8, 8.2). | Repair bodies are absent from `ir_hash`; two P→P repairs and cross-schema snapshot rollback cannot be recovered by looking up a hash pair. |
+| A30 | Specify the pointer-free `ALSTATE1` checkpoint and validate before running cell code (§§7.7–7.8). | Native arena addresses, padding and inactive bytes are not values. Generations and free-list order are: omitting them changes which handles work after restart. A checksum alone cannot establish either structure or safe allocation sizes. |

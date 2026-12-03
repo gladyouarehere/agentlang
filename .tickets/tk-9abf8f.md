@@ -5,7 +5,7 @@ status: open
 priority: high
 title: [P7] Durable generation store, state checkpoints & lineage replay
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T18:59:38Z
+updated_at: 2026-12-03T19:50:05Z
 created_by: design-review
 tags: durability, store, checkpoint, runtime, phase-7
 ---
@@ -69,3 +69,4 @@ Revision 1 had no persistence: the bundle on disk stayed at version 1 while the 
 - 2026-12-03T16:17:54Z [codex] updated
 - 2026-12-03T16:35:49Z [codex] updated
 - 2026-12-03T18:59:38Z [codex] updated
+- 2026-12-03T19:50:05Z [codex] note: Use DESIGN.md §7.8 ALSTATE1 golden file and negative vectors verbatim in test_store.c. Compare encodings after relocation and poisoning unused bytes; compare all three subsequent handles. Recompute the checksum for structural corruptions. Cover quota and second-buffer allocation failure without publication.
