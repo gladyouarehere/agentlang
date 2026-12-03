@@ -5,7 +5,7 @@ status: open
 priority: high
 title: [P1] runtime: trap guard, safepoints, deadline watchdog & signal backstop (guard.c)
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T16:35:49Z
+updated_at: 2026-12-03T18:37:08Z
 created_by: design-review
 tags: phase-1, runtime, c17, faults, watchdog
 ---
@@ -56,7 +56,7 @@ Implement the fault guard of `DESIGN.md` §7.4: the mechanism that turns every f
    - If no guard is armed, restore the default disposition and re-raise: a fault outside guarded code must still terminate the process.
    - Every tier-2 result has `tainted = true`.
    - Restore the previous handlers when the last guard is destroyed.
-5. **Stack limit:** `al_guard_create` sets `ctx->stack_limit` to the creating frame's address minus `usable_stack_bytes`, plus a 64 KiB reserve that stays available to runtime and libc calls made below the limit.
+5. **Stack limit:** Follow A28 (§7.4): derive the actual writable interval on the executing cell thread, outside guard pages. Reject unknown or insufficient bounds. Set the passing frame limit at least 2*F+H above the writable floor (768 KiB); never infer the floor from the creating frame. Arm the guard and sample the dispatcher frame before the first wrapper call. Qualify dispatch, trap and native service paths including library callees. Test near-limit recursion, refusal before initial dispatch, and a healthy subsequent invocation.
 6. **Hygiene:** needs `_XOPEN_SOURCE 700` (for `sigaltstack`, `SA_ONSTACK`); warning-free under the strict flags with gcc and clang; clean under ASan + UBSan.
 
 ## Acceptance Criteria
@@ -85,3 +85,4 @@ Split out of ``tk-2c263f``, and redesigned (`DESIGN.md` §11 A2, A3, A4). The or
 - 2026-12-03T05:26:12Z [design-review] updated
 - 2026-12-03T05:26:12Z [design-review] note: Updated after the consistency audit of DESIGN.md (see DESIGN.md section 11, A23).
 - 2026-12-03T16:35:49Z [codex] updated
+- 2026-12-03T18:37:08Z [codex] updated
