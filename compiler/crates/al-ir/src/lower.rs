@@ -91,7 +91,7 @@ pub fn lower(ast: Program) -> (ProgramIr, Vec<Diagnostic>) {
     diagnostics.sort_by_key(|d| d.span.start);
     let frames = frames(&ast);
     let expression_types = wire::slots(&ast);
-    (ProgramIr { ast, types, signatures, expression_types, frames }, diagnostics)
+    (ProgramIr { ast, types, signatures, expression_types, frames, drops: BTreeMap::new() }, diagnostics)
 }
 
 /// The layout of inferred bindings is known only after the checker fills their expression slots.

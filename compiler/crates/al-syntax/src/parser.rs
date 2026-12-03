@@ -60,6 +60,10 @@ struct Parser<'s> {
     last: Span,
     loose: Vec<Comment>,
     errors: Vec<Diagnostic>,
+    /// Name locations of the signature being parsed.
+    params: Vec<Span>,
+    /// Name location of the binding introduced by the statement or pattern just parsed.
+    binding: Option<Span>,
 }
 
 struct NodeStart {
@@ -80,7 +84,7 @@ impl<'s> Parser<'s> {
             }
         }).collect();
         let last = tokens[0].token.span.at_start();
-        Self { src, tokens, idx: 0, last, loose: Vec::new(), errors: Vec::new() }
+        Self { src, tokens, idx: 0, last, loose: Vec::new(), errors: Vec::new(), params: Vec::new(), binding: None }
     }
 
     fn file_span(&self) -> Span {
@@ -161,7 +165,7 @@ impl<'s> Parser<'s> {
     fn finish_node<T>(&mut self, mut start: NodeStart, kind: T, end: Vec<Comment>) -> Node<T> {
         start.leading.extend(self.loose.drain(start.loose..));
         let trailing = self.trailing(self.last.end_line);
-        Node { kind, span: start.span.through(&self.last), focus: None, cap_locations: None, trivia: Trivia { leading: start.leading, trailing, end } }
+        Node { kind, span: start.span.through(&self.last), focus: None, cap_locations: None, parts: None, trivia: Trivia { leading: start.leading, trailing, end } }
     }
 
     fn comma_node<T>(&mut self, start: NodeStart, kind: T) -> (Node<T>, bool) {
@@ -169,7 +173,7 @@ impl<'s> Parser<'s> {
         let trailing = self.trailing(span.end_line);
         let comma = self.eat(K::Comma);
         let trailing = trailing.or_else(|| self.trailing(self.last.end_line));
-        (Node { kind, span, focus: None, cap_locations: None, trivia: Trivia { leading: start.leading, trailing, end: Vec::new() } }, comma)
+        (Node { kind, span, focus: None, cap_locations: None, parts: None, trivia: Trivia { leading: start.leading, trailing, end: Vec::new() } }, comma)
     }
 
     fn ident(&mut self) -> Parsed<String> {
@@ -290,6 +294,9 @@ impl<'s> Parser<'s> {
         let mut node = self.finish_node(start, kind, end);
         node.focus = focus;
         node.cap_locations = cap_locations;
+        if matches!(node.kind, ItemKind::Function(_) | ItemKind::Extern(_)) {
+            node.parts = Some(Box::new(take(&mut self.params)));
+        }
         Ok(node)
     }
 
@@ -386,6 +393,7 @@ impl<'s> Parser<'s> {
     fn signature(&mut self, qualified: bool, locations: &mut Option<Box<CapLocations>>) -> Parsed<Signature> {
         self.expect(K::Fn, "fn")?;
         let name = self.qname(qualified)?;
+        self.params.clear();
         self.expect(K::LParen, "(")?;
         let params = self.list(K::RParen, Self::param)?;
         self.expect(K::RParen, ")")?;
@@ -413,6 +421,7 @@ impl<'s> Parser<'s> {
             else if self.eat(K::InOut) { Mode::InOut }
             else if self.eat(K::Move) { Mode::Move }
             else { Mode::Value };
+        self.params.push(self.span().clone());
         let name = self.ident()?;
         self.expect(K::Colon, ":")?;
         let ty = *self.ty(1)?;
@@ -469,6 +478,9 @@ impl<'s> Parser<'s> {
         let mut node = self.finish_node(start, kind, end);
         node.focus = focus;
         node.cap_locations = cap_locations;
+        if matches!(node.kind, PatchItemKind::Function(_) | PatchItemKind::Extern(_)) {
+            node.parts = Some(Box::new(take(&mut self.params)));
+        }
         Ok(node)
     }
 
@@ -606,8 +618,13 @@ impl Parser<'_> {
         let mut stmts = Vec::new();
         while !matches!(self.peek(), K::RBrace | K::Eof) && !self.item_start() {
             let start = self.start_node();
+            self.binding = None;
             match self.statement(depth) {
-                Ok(kind) => stmts.push(self.finish_node(start, kind, Vec::new())),
+                Ok(kind) => {
+                    let mut stmt = self.finish_node(start, kind, Vec::new());
+                    stmt.focus = self.binding.take().map(Box::new);
+                    stmts.push(stmt);
+                }
                 Err(()) => self.sync_stmt(),
             }
         }
@@ -663,6 +680,7 @@ impl Parser<'_> {
     fn let_stmt(&mut self) -> Parsed<StmtKind> {
         self.bump();
         let mutable = self.eat(K::Mut);
+        let name_span = self.span().clone();
         let name = self.ident()?;
         let ty = if self.eat(K::Colon) { Some(self.ty(1)?) } else { None };
         if !self.eat(K::Eq) {
@@ -674,6 +692,7 @@ impl Parser<'_> {
         }
         let value = self.expression()?;
         self.expect(K::Semicolon, ";")?;
+        self.binding = Some(name_span);
         Ok(StmtKind::Let { mutable, name, ty, value })
     }
 
@@ -698,6 +717,7 @@ impl Parser<'_> {
 
     fn for_stmt(&mut self, depth: usize) -> Parsed<StmtKind> {
         self.bump();
+        let name_span = self.span().clone();
         let name = self.ident()?;
         self.expect(K::In, "in")?;
         let iter = if self.word("handles") && matches!(self.nth(1), K::LParen)
@@ -716,6 +736,7 @@ impl Parser<'_> {
             ForIter::Range(lo, hi)
         };
         let body = self.block(depth + 1)?;
+        self.binding = Some(name_span);
         Ok(StmtKind::For { name, iter, body })
     }
 
@@ -746,10 +767,14 @@ impl Parser<'_> {
 
     fn match_arm(&mut self, depth: usize) -> Parsed<MatchArm> {
         let start = self.start_node();
+        self.binding = None;
         let pattern = self.pattern()?;
+        let binder = self.binding.take();
         self.expect(K::FatArrow, "=>")?;
         let body = self.block(depth)?;
-        Ok(self.comma_node(start, (pattern, body)).0)
+        let mut arm = self.comma_node(start, (pattern, body)).0;
+        arm.focus = binder.map(Box::new);
+        Ok(arm)
     }
 
     fn pattern(&mut self) -> Parsed<Pattern> {
@@ -762,6 +787,7 @@ impl Parser<'_> {
             K::Some => {
                 self.bump();
                 self.expect(K::LParen, "(")?;
+                self.binding = Some(self.span().clone());
                 let name = self.ident()?;
                 self.expect(K::RParen, ")")?;
                 Ok(Pattern::Some(name))
@@ -1002,16 +1028,21 @@ impl Parser<'_> {
 
     fn call(&mut self, start: Span, name: QName, depth: usize) -> Parsed<Value> {
         let mut args = Vec::new();
+        let mut starts = Vec::new();
         let mut tree_depth = 0;
         while !self.at(&K::RParen) {
+            let marker = self.span().clone();
             let mode = self.arg_mode();
             let value = self.expr(true, 1, depth + 1)?;
             tree_depth = tree_depth.max(value.depth);
+            starts.push(if mode == Mode::Value { value.expr.span.clone() } else { marker });
             args.push(Arg { mode, value: value.expr });
             if !self.eat(K::Comma) { break; }
         }
         self.expect(K::RParen, ")")?;
-        self.value(start, ExprKind::Call(name, args), tree_depth + 1)
+        let mut call = self.value(start, ExprKind::Call(name, args), tree_depth + 1)?;
+        call.expr.parts = Some(Box::new(starts));
+        Ok(call)
     }
 
     fn looks_like_struct(&self) -> bool {
@@ -1036,10 +1067,12 @@ impl Parser<'_> {
     fn struct_expr(&mut self, start: Span, name: String, depth: usize) -> Parsed<Value> {
         self.bump();
         let mut fields = Vec::new();
+        let mut names = Vec::new();
         let mut tree_depth = 0;
         let rest = loop {
+            names.push(self.span().clone());
             if self.eat(K::DotDot) { break Some(self.ident()?); }
-            if self.at(&K::RBrace) { break None; }
+            if self.at(&K::RBrace) { names.pop(); break None; }
             let field = self.ident()?;
             self.expect(K::Colon, ":")?;
             let val = self.expr(true, 1, depth + 1)?;
@@ -1048,7 +1081,9 @@ impl Parser<'_> {
             if !self.eat(K::Comma) { break None; }
         };
         self.expect(K::RBrace, "}")?;
-        self.value(start, ExprKind::Struct { name, fields, rest }, tree_depth + 1)
+        let mut literal = self.value(start, ExprKind::Struct { name, fields, rest }, tree_depth + 1)?;
+        literal.expr.parts = Some(Box::new(names));
+        Ok(literal)
     }
 
     fn arg_mode(&mut self) -> Mode {

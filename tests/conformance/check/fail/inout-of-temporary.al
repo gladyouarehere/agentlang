@@ -1,4 +1,4 @@
-//! expect: UNSPECIFIED Which diagnostic rejects an inout argument whose expression is not a place?
+//! expect: E_MUTATE_IN @ 8:11
 
 fn clear(inout x: i64) -> void {
     x = 0;

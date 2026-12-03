@@ -1,4 +1,4 @@
-//! expect: UNSPECIFIED Which diagnostic rejects move applied to a Copy place?
+//! expect: E_TYPE_MISMATCH @ 5:12
 
 fn check() -> i64 {
     let x = 1;

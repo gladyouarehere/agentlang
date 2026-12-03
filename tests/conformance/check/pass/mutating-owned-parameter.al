@@ -1,4 +1,4 @@
-//! expect: UNSPECIFIED Does a move parameter own a mutable or immutable binding?
+//! expect: ok
 
 fn check(move a: Arena<i64>) -> Handle<i64> {
     return arena_alloc(inout a, 1);

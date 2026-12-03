@@ -20,12 +20,18 @@ pub struct Node<T> {
     pub kind: T,
     #[serde(skip, default = "wire_span")]
     pub span: Span,
-    /// Declaration name or array count, when a diagnostic must identify that token.
+    /// Declaration name or array count, or the name bound by a `let`, `for` or `Some(…)` arm,
+    /// when a diagnostic must identify that token.
     #[serde(skip)]
     pub focus: Option<Box<Span>>,
     /// Source-only edit anchors on function signatures and cell capability lists.
     #[serde(skip)]
     pub cap_locations: Option<Box<CapLocations>>,
+    /// Source-only locations of unnamed parts: parameter names of a function or import,
+    /// argument starts of a call (the `in`/`inout` marker when present), and field names of
+    /// a struct literal followed by its `..` when it has a rest.
+    #[serde(skip)]
+    pub parts: Option<Box<Vec<Span>>>,
     #[serde(default, skip_serializing_if = "Trivia::is_empty")]
     pub trivia: Trivia,
 }
@@ -51,10 +57,12 @@ impl<T: Eq> Eq for Node<T> {}
 
 impl<T> Node<T> {
     pub(crate) fn new(kind: T, span: Span) -> Self {
-        Self { kind, span, focus: None, cap_locations: None, trivia: Trivia::default() }
+        Self { kind, span, focus: None, cap_locations: None, parts: None, trivia: Trivia::default() }
     }
 
     pub fn diagnostic_span(&self) -> &Span { self.focus.as_deref().unwrap_or(&self.span) }
+
+    pub fn part(&self, index: usize) -> Option<&Span> { self.parts.as_deref()?.get(index) }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,11 +1,52 @@
+//! The static verifier: types, ownership, second-class borrows, capabilities and the platform
+//! contract of complete programs (DESIGN.md §4.7, §4.8, §5.1–5.5).
+mod body;
+mod borrow;
 mod caps;
+mod consts;
+mod own;
 mod platform;
 mod structure;
+mod types;
 
-use al_ir::ProgramIr;
-use al_syntax::{Diagnostic, FileKind, ItemKind, Span, diag::{DiagCodeInfo, Severity}};
+use std::collections::HashMap;
+
+use al_ir::{DropPlan, ProgramIr, TypeTable, qname, visit_block_exprs, visit_exprs};
+use al_syntax::{
+    Block, CellMemberKind, Diagnostic, Expr, FileKind, Item, ItemKind, Param, Signature, Span, Type, TypeKind,
+    diag::{DiagCodeInfo, Severity},
+};
+use serde_json::json;
+
+use body::{BUILTINS, Body, Extra, FRAME_LIMIT, OldCtx};
 pub use platform::Platform;
 pub use structure::check_structure;
+use types::{Model, Ty};
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Report `W_` diagnostics in addition to errors.
+    pub warnings: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self { Self { warnings: true } }
+}
+
+/// Verify a complete program and elaborate it: on success every expression type slot is
+/// filled, inferred composite types are in `ir.types`, and `ir.drops` holds the destruction
+/// schedule of every function. Diagnostics are in source order.
+pub fn check_program(ir: &mut ProgramIr, platform: &Platform, options: &Options) -> Vec<Diagnostic> {
+    if !matches!(ir.ast.kind, FileKind::Program(_)) {
+        return vec![error("E_FILE_KIND", &ir.ast.span, "Expected a complete program, not a patch", json!({"expected":"program"}))];
+    }
+    let mut diagnostics = check_structure(ir);
+    diagnostics.extend(check_capabilities(ir, platform));
+    diagnostics.extend(elaborate(ir, options.warnings));
+    if !options.warnings { diagnostics.retain(|d| d.severity == Severity::Error); }
+    diagnostics.sort_by_key(|d| d.span.start);
+    diagnostics
+}
 
 /// Check the platform/effect contracts of a complete program, not its value types or borrows.
 pub fn check_capabilities(ir: &ProgramIr, platform: &Platform) -> Vec<Diagnostic> {
@@ -21,6 +62,255 @@ pub fn check_capabilities(ir: &ProgramIr, platform: &Platform) -> Vec<Diagnostic
     caps::check(items, platform, &mut diagnostics);
     diagnostics.sort_by_key(|d| d.span.start);
     diagnostics
+}
+
+/// How a binding brought into scope by the caller may be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// Like an `in` parameter: `state` in invariants and `eval` units.
+    ReadOnly,
+    /// Like an `inout` parameter: `state` in `exec` units.
+    InOut,
+}
+
+/// A name the caller binds around a unit, such as `state`.
+#[derive(Debug, Clone)]
+pub struct Binding {
+    pub name: String,
+    /// Canonical spelling of a type of the checked program.
+    pub ty: String,
+    pub access: Access,
+}
+
+/// The base program of a `migrate` body. Without one, `Name#hash`, `..old` and `migrate(…)`
+/// are `E_MIGRATE_ONLY_SYNTAX`.
+///
+/// Callers must run `al_ir::lower_migrate` on the declaration first and stop on its errors:
+/// it reports `E_PATCH_HASH_MISMATCH` and `E_MIGRATE_UNKNOWN_TYPE`. Here a `Name#prefix` that
+/// does not resolve against `old` is only poisoned, not reported.
+pub struct MigrateContext<'a> {
+    pub old: &'a ProgramIr,
+    /// The read-only binding of the old value (`old`) and the name of its type in `old`.
+    pub binding: String,
+    pub from: String,
+    /// Whether a conversion exists from a type of the base program to a type of the checked
+    /// program, each given as its canonical spelling in its own program (§4.9 derivation).
+    pub converts: &'a dyn Fn(&str, &str) -> bool,
+}
+
+/// A unit that must not have effects (§5.5), named by the diagnostic it reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purity {
+    /// `E_IMPURE_INVARIANT`.
+    Invariant,
+    /// `E_IMPURE_MIGRATE`.
+    Migrate,
+    /// `E_IMPURE_EVAL`.
+    Eval,
+}
+
+/// What the calls of a unit may do. A call is an effect when its callee, a user function or
+/// a platform import, declares a non-empty `caps` list, exactly as for program functions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effects {
+    /// No effectful call at all; each one is reported with the unit's impurity code.
+    Pure(Purity),
+    /// Effects within these capabilities, such as an `exec` unit under the cell's ceiling (§8.6).
+    /// Each call needing more is `E_CAP_MISSING` with the missing capabilities.
+    Within(Vec<String>),
+}
+
+impl Default for Effects {
+    /// Like a function without a `caps` clause (§5.5 "default pure"): no capabilities, and an
+    /// effectful call is `E_CAP_MISSING`. Name the unit's kind with `Pure` for its own code.
+    fn default() -> Self { Effects::Within(Vec::new()) }
+}
+
+/// Names and context around a unit checked against an already checked program.
+#[derive(Default)]
+pub struct Scope<'a> {
+    pub bindings: Vec<Binding>,
+    pub migrate: Option<MigrateContext<'a>>,
+    pub effects: Effects,
+}
+
+/// The result of checking a body or expression in the context of a program.
+#[derive(Debug, Clone, Default)]
+pub struct UnitCheck {
+    pub diagnostics: Vec<Diagnostic>,
+    /// One slot per expression in `al_ir::visit_block_exprs` / `visit_exprs` order.
+    pub expression_types: Vec<Option<String>>,
+    /// The type of a checked expression, when it has one.
+    pub ty: Option<String>,
+    pub drops: DropPlan,
+    /// Composite types inferred by the unit that the program's table lacks.
+    pub new_types: TypeTable,
+}
+
+/// Check a function-like body (an `exec` unit, a `migrate` body, a single function) against an
+/// already checked program. `ret` is the canonical spelling of the result type, `None` for void;
+/// with a result every path must return (`E_MISSING_RETURN`, reported at the body).
+/// The body's calls are judged against `scope.effects`. A `migrate` body needs
+/// `al_ir::lower_migrate` first (see [`MigrateContext`]).
+pub fn check_body(ir: &ProgramIr, name: &str, params: &[Param], ret: Option<&str>, body: &Block, scope: &Scope) -> UnitCheck {
+    let mut slot_of = HashMap::new();
+    visit_block_exprs(body, |e| { let n = slot_of.len(); slot_of.insert(e as *const Expr as usize, n); });
+    let Setup { model, old, mut types, mut slots } = Setup::new(ir, slot_of.len(), scope);
+    let params: Vec<_> = params.iter().map(|p| (p, p.ty.span.clone())).collect();
+    let mut b = Body::new(&model, old.as_ref(), &mut types, &slot_of, &mut slots, true);
+    let extras = extras(&mut b, scope, old.as_ref());
+    let ret_ty = ret.map_or(Ty::Void, |r| b.spelled(r));
+    b.unit = true;
+    let size = b.function(&extras, &params, ret_ty, body);
+    let (mut diagnostics, drops) = b.finish();
+    structure::check_flow(name, body, ret.is_some(), &body.span, &mut diagnostics);
+    caps::check_unit(program_items(ir), |f| visit_block_exprs(body, f), &scope.effects, &mut diagnostics);
+    if size > FRAME_LIMIT {
+        diagnostics.push(error("E_FRAME_TOO_LARGE", &body.span, format!("{name} needs {size} bytes of parameters, locals and temporaries"),
+            json!({"function": name, "size": size, "limit": FRAME_LIMIT})));
+    }
+    UnitCheck::new(ir, diagnostics, slots, None, drops, types)
+}
+
+/// Check one expression against an already checked program, such as an invariant or an `eval`.
+/// Its calls are judged against `scope.effects`.
+pub fn check_expr(ir: &ProgramIr, expr: &Expr, expected: Option<&str>, scope: &Scope) -> UnitCheck {
+    let mut slot_of = HashMap::new();
+    visit_exprs(expr, |e| { let n = slot_of.len(); slot_of.insert(e as *const Expr as usize, n); });
+    let Setup { model, old, mut types, mut slots } = Setup::new(ir, slot_of.len(), scope);
+    let mut b = Body::new(&model, old.as_ref(), &mut types, &slot_of, &mut slots, true);
+    let extras = extras(&mut b, scope, old.as_ref());
+    let expected = expected.map(|t| b.spelled(t));
+    b.unit = true;
+    let ty = b.expression(&extras, expr, expected.as_ref());
+    let ty = (!ty.is_error() && ty != Ty::Void).then(|| ty.spelling());
+    let (mut diagnostics, drops) = b.finish();
+    caps::check_unit(program_items(ir), |f| visit_exprs(expr, f), &scope.effects, &mut diagnostics);
+    UnitCheck::new(ir, diagnostics, slots, ty, drops, types)
+}
+
+fn program_items(ir: &ProgramIr) -> &[Item] {
+    match &ir.ast.kind { FileKind::Program(items) => items, _ => &[] }
+}
+
+struct Setup<'s> {
+    model: Model,
+    old: Option<OldCtx<'s>>,
+    types: TypeTable,
+    slots: Vec<Option<String>>,
+}
+
+impl<'s> Setup<'s> {
+    fn new(ir: &ProgramIr, slots: usize, scope: &Scope<'s>) -> Self {
+        let old = scope.migrate.as_ref().map(|m| OldCtx { model: Model::new(m.old, true), converts: m.converts });
+        Setup { model: Model::new(ir, false), old, types: ir.types.clone(), slots: vec![None; slots] }
+    }
+}
+
+fn extras(b: &mut Body<'_>, scope: &Scope, old: Option<&OldCtx>) -> Vec<Extra> {
+    let mut extras: Vec<Extra> = scope.bindings.iter().map(|x| Extra {
+        name: x.name.clone(), ty: b.spelled(&x.ty), mutable: x.access == Access::InOut,
+    }).collect();
+    if let (Some(m), Some(old)) = (&scope.migrate, old) {
+        extras.push(Extra { name: m.binding.clone(), ty: old.model.named(&m.from), mutable: false });
+    }
+    extras
+}
+
+impl UnitCheck {
+    fn new(ir: &ProgramIr, mut diagnostics: Vec<Diagnostic>, expression_types: Vec<Option<String>>, ty: Option<String>,
+        drops: DropPlan, types: TypeTable) -> Self
+    {
+        diagnostics.sort_by_key(|d| d.span.start);
+        let new_types = types.into_iter().filter(|(k, _)| !ir.types.contains_key(k)).collect();
+        UnitCheck { diagnostics, expression_types, ty, drops, new_types }
+    }
+}
+
+fn elaborate(ir: &mut ProgramIr, warnings: bool) -> Vec<Diagnostic> {
+    let model = Model::new(ir, false);
+    let ProgramIr { ast, types, expression_types, drops, .. } = ir;
+    expression_types.fill(None);
+    drops.clear();
+    let FileKind::Program(items) = &ast.kind else { return Vec::new() };
+    let slot_of = slot_map(items);
+    let mut out = Vec::new();
+    declarations(items, &mut out);
+    for item in items {
+        match &item.kind {
+            ItemKind::Function(f) => {
+                let name = qname(&f.signature.name);
+                let params: Vec<_> = f.signature.params.iter().enumerate()
+                    .map(|(i, p)| (p, item.part(i).cloned().unwrap_or_else(|| p.ty.span.clone()))).collect();
+                let ret = f.signature.ret.as_ref().map_or(Ty::Void, |t| model.resolve(t));
+                let mut b = Body::new(&model, None, types, &slot_of, expression_types, warnings);
+                let size = b.function(&[], &params, ret, &f.body);
+                let (diagnostics, plan) = b.finish();
+                out.extend(diagnostics);
+                if size > FRAME_LIMIT {
+                    out.push(error("E_FRAME_TOO_LARGE", item.diagnostic_span(),
+                        format!("{name} needs {size} bytes of parameters, locals and temporaries; the limit is {FRAME_LIMIT}"),
+                        json!({"function": name, "size": size, "limit": FRAME_LIMIT})));
+                }
+                drops.insert(name, plan);
+            }
+            ItemKind::Cell { members, .. } => for member in members {
+                let CellMemberKind::Invariant(e) = &member.kind else { continue };
+                let state = Extra { name: "state".into(), ty: model.state.clone().unwrap_or(Ty::Error), mutable: false };
+                let mut b = Body::new(&model, None, types, &slot_of, expression_types, warnings);
+                b.expression(&[state], e, Some(&Ty::BOOL));
+                out.extend(b.finish().0);
+            },
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Expression slots of a program in `al_ir` preorder, keyed by node address.
+fn slot_map(items: &[Item]) -> HashMap<usize, usize> {
+    let mut map = HashMap::new();
+    let mut add = |e: &Expr| { let n = map.len(); map.insert(e as *const Expr as usize, n); };
+    for item in items {
+        match &item.kind {
+            ItemKind::Function(f) => visit_block_exprs(&f.body, &mut add),
+            ItemKind::Cell { members, .. } => for member in members {
+                if let CellMemberKind::Invariant(e) = &member.kind { visit_exprs(e, &mut add); }
+            },
+            _ => {}
+        }
+    }
+    map
+}
+
+fn declarations(items: &[Item], out: &mut Vec<Diagnostic>) {
+    fn hashes(ty: &Type, out: &mut Vec<Diagnostic>) {
+        match &ty.kind {
+            TypeKind::Named(n) => if let Some(hash) = &n.hash {
+                out.push(error("E_MIGRATE_ONLY_SYNTAX", &body::tail(&ty.span, hash.len() + 1),
+                    format!("{}#{hash} names a type of the base program; it is only valid in a migrate block", n.name),
+                    json!({"form": "old type", "name": n.name})));
+            },
+            TypeKind::Array(t, _) | TypeKind::Arena(t) | TypeKind::Handle(t) | TypeKind::Option(t) => hashes(t, out),
+            _ => {}
+        }
+    }
+    let signature = |item: &Item, sig: &Signature, out: &mut Vec<Diagnostic>| {
+        let name = qname(&sig.name);
+        if sig.name.member.is_none() && (BUILTINS.contains(&name.as_str()) || name == "handles") {
+            out.push(error("E_RESERVED_NAME", item.diagnostic_span(), format!("{name} is a built-in name"), json!({"name": name})));
+        }
+        for p in &sig.params { hashes(&p.ty, out); }
+        if let Some(ret) = &sig.ret { hashes(ret, out); }
+    };
+    for item in items {
+        match &item.kind {
+            ItemKind::Function(f) => signature(item, &f.signature, out),
+            ItemKind::Extern(e) => signature(item, &e.signature, out),
+            ItemKind::Struct(s) => for field in &s.fields { hashes(&field.kind.1, out); },
+            _ => {}
+        }
+    }
 }
 
 fn error(code: &'static str, span: &Span, message: impl Into<String>, details: serde_json::Value) -> Diagnostic {
@@ -44,8 +334,38 @@ codes![
     (E_CAP_UNKNOWN, "Unknown capability", "This capability is not in the selected platform manifest.", "cell c { caps: [clok]; }", "Use a capability provided by the platform."),
     (E_CAP_MISSING, "Missing caller capability", "Every effect of a called function must be declared by its caller.", "fn now() -> u64 { return al_clock_now_ns(); }", "Declare the required capability on the caller or remove the effect."),
     (E_CELL_CAP_EXCEEDED, "Cell capability ceiling exceeded", "A hook or entry cannot declare a capability outside the cell's requested set.", "cell c { caps: []; } fn c.init() caps [clock] -> S { ... }", "Remove the effect or explicitly request it for the cell."),
+    (E_IMPURE_MIGRATE, "Impure migration", "A migrate body may call only pure functions; it runs once at the update point and must be deterministic.", "return S { n: cast<i64>(al_clock_now_ns()) };", "Compute the new state from old alone."),
+    (E_IMPURE_EVAL, "Impure eval unit", "An eval expression may call only pure functions; use exec for effects.", "agentlang eval 'now(in state)'", "Remove the effectful call, or run the statements with exec."),
     (E_IMPURE_INVARIANT, "Impure invariant", "An invariant may call only pure functions.", "invariant: al_clock_now_ns() > 0;", "Test stored state without an effectful call."),
     (W_CAP_UNUSED, "Unused function capability", "No call in the function body requires this declared capability.", "fn idle() caps [log] -> void {}", "Remove the unused capability."),
+    (E_TYPE_MISMATCH, "Type mismatch", "A value does not have the type its context requires, or an operator is not defined for its operand type. There are no implicit conversions; move applies only to owned values.", "fn f(x: u8, y: i8) -> u8 { return x + y; }", "Use a value of the expected type or convert it with the suggested cast<T>(…)."),
+    (E_TYPE_ANNOTATION_NEEDED, "Type annotation needed", "None, arena_new() and migrate(…) take their type from the context, and this context gives none.", "let a = arena_new();", "Annotate the binding, for example let a: Arena<i64> = arena_new();."),
+    (E_CAST_INVALID, "Invalid conversion", "cast converts between numbers, from bool to an integer, and between an enum and u32; truncate converts between integers only.", "cast<bool>(1)", "Use a listed conversion, or compare with != 0 to get a bool."),
+    (E_UNKNOWN_NAME, "Unknown name", "No binding, parameter or function of this name is in scope.", "return missing;", "Declare the name or correct its spelling."),
+    (E_UNKNOWN_VARIANT, "Unknown variant", "The enum declares no variant of this name.", "Mode::Missing", "Use one of the variants listed in the details."),
+    (E_UNKNOWN_FIELD, "Unknown field", "The struct declares no field of this name.", "State { n: 0, foreign: 1 }", "Use one of the fields listed in the details."),
+    (E_MISSING_FIELD, "Missing field", "A struct literal initializes every field exactly once.", "State {}", "Initialize the fields listed in the details."),
+    (E_ARG_COUNT, "Wrong number of arguments", "A call passes exactly one argument per parameter.", "increment()", "Pass the arguments the signature declares."),
+    (E_ARG_MODE_MISMATCH, "Argument mode mismatch", "Every call site repeats the parameter's mode: in and inout arguments carry the marker, by-value and move arguments carry none.", "fn inspect(in x: i64) -> i64 { ... } inspect(x)", "Insert or remove the marker as the fix shows."),
+    (E_MATCH_NOT_EXHAUSTIVE, "Non-exhaustive match", "A match covers every variant of its enum, or both Some and None.", "match mode { Mode::Ready => {} }", "Add arms for the cases listed in the details."),
+    (E_MATCH_DUPLICATE_ARM, "Duplicate match arm", "Each case is matched once, and nothing follows a wildcard arm.", "Some(a) => {} Some(b) => {}", "Remove the repeated arm or merge its body."),
+    (E_DIV_ZERO_CONST, "Constant division by zero", "The divisor of / or % is a constant zero, which would always trap.", "x / 0", "Divide by a nonzero value."),
+    (E_INDEX_OOB_CONST, "Constant index out of bounds", "A constant array index is not below the array length.", "let a: [i64; 2] = [0; 2]; a[2]", "Use an index below the length."),
+    (E_LITERAL_RANGE, "Literal out of range", "The literal has no value of its type; a negated literal is checked as one constant.", "let x: u8 = 256;", "Use a literal that fits or a wider type."),
+    (E_MIGRATE_UNDERIVABLE, "Underivable migration", "A field filled by ..old has no old field of the same name, or no conversion exists from the old field's type.", "return S { ..old };", "Initialize the listed fields explicitly or add a migrate block for their types."),
+    (E_NOT_COPY, "Owned value used as a copy", "An owned value cannot be passed by value, repeated, or copied out of a field, element or borrow; only whole bindings move.", "fn f(a: Arena<i64>) -> void {}", "Use a move or in parameter, or swap owned parts."),
+    (E_MOVE_REQUIRED, "Move required", "An owned binding used as a value must be transferred explicitly.", "let b = a;", "Write move before the binding."),
+    (E_USE_AFTER_MOVE, "Use after move", "The binding was moved; it holds no value afterwards, and assigning to it does not revive it.", "let b = move a; arena_len(in a)", "Use the binding that received the value."),
+    (E_PARTIAL_MOVE, "Partial move", "Only whole local bindings and move parameters can be moved, not fields, elements or borrows.", "return move o.data;", "Move the whole binding, or exchange the part with swap."),
+    (E_CONDITIONAL_MOVE, "Conditional move", "A binding moved on one path must be moved on every path that joins it, because no drop flags exist.", "if flag { consume(move a); }", "Move the binding on every branch, or on none."),
+    (E_MOVE_IN_LOOP, "Move inside a loop", "A binding declared outside a loop cannot be moved inside it.", "while c { consume(move a); }", "Declare the binding inside the loop or move it after the loop."),
+    (E_MUTATE_IN, "Mutation through an immutable binding", "Only let mut bindings and inout parameters are mutable; an inout argument must be a mutable place.", "let x = 1; x = 2;", "Declare the binding with let mut, or take the parameter inout."),
+    (E_ALIAS_CONFLICT, "Overlapping borrows", "An inout argument may not overlap any other in or inout argument of the call, including borrows and moves made while the arguments are evaluated.", "pair(inout n, inout n)", "Pass disjoint places, or bind the inner call's result with let first."),
+    (E_RESERVED_NAME, "Reserved name", "Built-in function names and handles cannot name a user function.", "fn arena_len() -> void {}", "Rename the function."),
+    (E_SHADOW, "Shadowed name", "A name cannot be bound while another binding of it is in scope; disjoint sibling scopes may reuse it.", "fn f(n: i64) -> void { let n = 1; }", "Choose a different name."),
+    (E_FRAME_TOO_LARGE, "Frame too large", "Parameters, locals and temporaries of a function exceed 64 KiB; a returned or stored literal is built in place and needs no temporary.", "fn f(a: [u8; 65537]) -> void {}", "Keep large data in state and pass it by in or inout."),
+    (W_UNUSED_VARIABLE, "Unused variable", "A local binding is never used. Names starting with _ are exempt.", "let unused = 1;", "Remove the binding or prefix its name with _."),
+    (W_UNUSED_PARAM, "Unused parameter", "A parameter is never used. Names starting with _ are exempt.", "fn f(unused: i64) -> void {}", "Remove the parameter or prefix its name with _."),
 ];
 
 #[cfg(test)]

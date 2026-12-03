@@ -158,7 +158,7 @@ fn invalid_declarations_and_storage_have_specific_diagnostics() {
     for (source, expected) in [
         ("struct Empty {}", "E_EMPTY_STRUCT"),
         ("struct S { x: u8 } enum S { Item }", "E_DUPLICATE_DEF"),
-        ("struct S { x: u8, x: u16 }", "E_DUPLICATE_DEF"),
+        ("struct S { x: u8, x: u16 }", "E_DUPLICATE_FIELD"),
         ("enum E { X, X }", "E_DUPLICATE_DEF"),
         ("struct S { a: Arena<[Arena<u8>; 2]> }", "E_ARENA_ELEM_NOT_COPY"),
         ("struct S { a: Option<Arena<u8>> }", "E_OPTION_ELEM_NOT_COPY"),

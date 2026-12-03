@@ -37,11 +37,7 @@ pub fn check_structure(ir: &ProgramIr) -> Vec<Diagnostic> {
     }
     for item in items {
         if let ItemKind::Function(f) = &item.kind {
-            let returns = block_returns(&f.body, false, &mut out);
-            if !returns && f.signature.ret.is_some() {
-                let name = qname(&f.signature.name);
-                out.push(error("E_MISSING_RETURN", item.diagnostic_span(), format!("{name} can finish without returning a value"), json!({"function":name})));
-            }
+            check_flow(&qname(&f.signature.name), &f.body, f.signature.ret.is_some(), item.diagnostic_span(), &mut out);
         }
     }
     out.sort_by_key(|d| d.span.start);
@@ -76,6 +72,14 @@ fn check_hooks(items: &[Item], cell: &str, state: &str, cell_span: &Span, out: &
         let span = found.map_or(cell_span, |(_, span)| span);
         out.push(error("E_HOOK_SIG", span, format!("Expected lifecycle hook: {expected}"),
             json!({"function":name, "expected":expected, "found":found.map(|(sig, _)| signature(sig))})));
+    }
+}
+
+/// Structural control flow of one body: misplaced `break`/`continue`, and `E_MISSING_RETURN`
+/// at `span` when a body that must return a value can fall through.
+pub(crate) fn check_flow(name: &str, body: &Block, returns_value: bool, span: &Span, out: &mut Vec<Diagnostic>) {
+    if !block_returns(body, false, out) && returns_value {
+        out.push(error("E_MISSING_RETURN", span, format!("{name} can finish without returning a value"), json!({"function":name})));
     }
 }
 

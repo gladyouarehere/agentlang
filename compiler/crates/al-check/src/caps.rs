@@ -12,8 +12,24 @@ use crate::{Platform, error};
 
 type Effects<'a> = BTreeMap<(&'a str, Option<&'a str>), &'a [String]>;
 
-pub(crate) fn check(items: &[Item], platform: &Platform, out: &mut Vec<Diagnostic>) {
+/// The functions and imports whose calls are effects: those that declare a non-empty `caps`.
+fn effect_table(items: &[Item]) -> Effects<'_> {
     let mut effects = Effects::new();
+    for item in items {
+        let signature = match &item.kind {
+            ItemKind::Function(function) => &function.signature,
+            ItemKind::Extern(import) => &import.signature,
+            _ => continue,
+        };
+        if let Some(caps) = signature.caps.as_deref().filter(|caps| !caps.is_empty()) {
+            effects.entry(key(&signature.name)).or_insert(caps);
+        }
+    }
+    effects
+}
+
+pub(crate) fn check(items: &[Item], platform: &Platform, out: &mut Vec<Diagnostic>) {
+    let effects = effect_table(items);
     let mut cell = None;
     for item in items {
         let signature = match &item.kind {
@@ -38,7 +54,6 @@ pub(crate) fn check(items: &[Item], platform: &Platform, out: &mut Vec<Diagnosti
             _ => continue,
         };
         if let Some(caps) = signature.caps.as_deref().filter(|caps| !caps.is_empty()) {
-            effects.insert(key(&signature.name), caps);
             check_names(item, caps, platform, out);
         }
     }
@@ -64,14 +79,7 @@ pub(crate) fn check(items: &[Item], platform: &Platform, out: &mut Vec<Diagnosti
             }
             ItemKind::Cell { members, .. } => for member in members {
                 let CellMemberKind::Invariant(expr) = &member.kind else { continue };
-                visit_exprs(expr, |expr| {
-                    if let Some((callee, caps)) = call_effects(expr, &effects) {
-                        let callee = qname(callee);
-                        out.push(error("E_IMPURE_INVARIANT", expr.diagnostic_span(),
-                            format!("An invariant cannot call effectful function {callee}"),
-                            json!({"callee": callee, "caps": caps})));
-                    }
-                });
+                visit_exprs(expr, |expr| impure(expr, &effects, crate::Purity::Invariant, out));
             },
             _ => {}
         }
@@ -159,4 +167,37 @@ fn check_function(item: &Item, function: &Function, effects: &Effects<'_>, platf
             out.push(diagnostic);
         }
     }
+}
+
+fn impure(expr: &Expr, effects: &Effects<'_>, purity: crate::Purity, out: &mut Vec<Diagnostic>) {
+    let Some((callee, caps)) = call_effects(expr, effects) else { return };
+    let callee = qname(callee);
+    let (code, unit) = match purity {
+        crate::Purity::Invariant => ("E_IMPURE_INVARIANT", "An invariant"),
+        crate::Purity::Migrate => ("E_IMPURE_MIGRATE", "A migrate body"),
+        crate::Purity::Eval => ("E_IMPURE_EVAL", "An eval unit"),
+    };
+    out.push(error(code, expr.diagnostic_span(), format!("{unit} cannot call effectful function {callee}"),
+        json!({"callee": callee, "caps": caps})));
+}
+
+/// Effects of the calls in a unit, judged against the program's declared function capabilities.
+pub(crate) fn check_unit(items: &[Item], visit: impl FnOnce(&mut dyn FnMut(&Expr)), allowed: &crate::Effects,
+    out: &mut Vec<Diagnostic>)
+{
+    let effects = effect_table(items);
+    visit(&mut |expr| match allowed {
+        crate::Effects::Pure(purity) => impure(expr, &effects, *purity, out),
+        crate::Effects::Within(caps) => {
+            let Some((callee, required)) = call_effects(expr, &effects) else { return };
+            let mut missing: Vec<_> = required.iter().filter(|cap| !caps.contains(cap)).map(String::as_str).collect();
+            if missing.is_empty() { return }
+            missing.sort_unstable();
+            missing.dedup();
+            let callee = qname(callee);
+            out.push(error("E_CAP_MISSING", expr.diagnostic_span(),
+                format!("This unit may not use {} to call {callee}", missing.join(", ")),
+                json!({"caller": "unit", "callee": callee, "missing_caps": missing, "allowed_caps": caps})));
+        }
+    });
 }

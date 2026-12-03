@@ -156,7 +156,7 @@ impl CatalogImport {
         }
         // The canonical signature renderer needs types, not source locations.
         let ty = |kind| Type { kind, span: Span { file: String::new(), start: 0, end: 0,
-            line: 1, col: 1, end_line: 1, end_col: 1 }, focus: None, cap_locations: None, trivia: Default::default() };
+            line: 1, col: 1, end_line: 1, end_col: 1 }, focus: None, cap_locations: None, parts: None, trivia: Default::default() };
         let mut canonical = Signature { name: QName { name, member: None }, params: Vec::with_capacity(params.len()),
             caps: cap.as_ref().map(|cap| vec![cap.clone()]), ret: None };
         for p in &params {

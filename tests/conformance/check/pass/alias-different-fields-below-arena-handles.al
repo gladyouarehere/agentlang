@@ -1,4 +1,4 @@
-//! expect: UNSPECIFIED Do different fields remain disjoint below conservatively overlapping array indices?
+//! expect: ok
 
 fn pair(inout first: i64, inout second: i64) -> void {
     first = second;
@@ -9,8 +9,8 @@ struct Pair {
     right: i64,
 }
 
-fn check(inout a: [Pair; 2], i: usize, j: usize) -> void {
-    pair(inout a[i].left, inout a[j].right);
+fn check(inout a: Arena<Pair>, h: Handle<Pair>, k: Handle<Pair>) -> void {
+    pair(inout a[h].left, inout a[k].right);
 }
 
 struct State {

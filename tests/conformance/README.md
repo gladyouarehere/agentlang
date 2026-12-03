@@ -38,8 +38,8 @@ These cases are inputs and expected observations derived from [DESIGN.md](../../
 | Rule | Accepted or boundary input | Rejected neighbor / runtime observation |
 |---|---|---|
 | Value layout and literal inference | `check/pass/{self-reference-through-handle,copy-aggregates-can-be-arena-elements,expected-types-from-context,literal-range-edges}` | By-value cycle, owned arena element, ambiguous `None`, out-of-range literal → corresponding diagnostic below |
-| Mutability and ownership | `check/pass/{owned-move-chain,owned-move-on-both-if-arms,move-of-binding-declared-inside-loop,swap-disjoint-owned-fields}` | `check/fail/{second-move,conditional-move-if,outer-binding-moved-in-while,owned-field-partial-move}` |
-| Aliasing across projections | `check/pass/{borrow-disjoint-nested-fields,shared-array-borrows-may-overlap,borrow-elements-of-disjoint-arena-fields}` | Prefix or two potentially overlapping exclusive array/arena projections → `E_ALIAS_CONFLICT` |
+| Mutability and ownership | `check/pass/{owned-move-chain,owned-move-on-both-if-arms,move-of-binding-declared-inside-loop,swap-disjoint-owned-fields,mutating-owned-parameter}` | `check/fail/{second-move,conditional-move-if,outer-binding-moved-in-while,owned-field-partial-move,reinitialize-moved-out-local,move-of-copy-place,inout-of-temporary}` |
+| Aliasing across projections | `check/pass/{borrow-disjoint-nested-fields,shared-array-borrows-may-overlap,borrow-elements-of-disjoint-arena-fields,alias-different-fields-below-array-indices,alias-different-fields-below-arena-handles}` | Prefix or two potentially overlapping exclusive array/arena projections → `E_ALIAS_CONFLICT` |
 | Nested call vs pending borrow; move in either argument order | `check/pass/nested-*-let-rewrite`, `completed-scalar-read-before-move`, `move-disjoint-from-pending-borrow` | `check/fail/alias-nested-*`, `alias-pending-*`: mutation via helper, index, allocation/free or overlapping move is rejected |
 | Capabilities, imports, returns and scopes | `check/pass/{logging-capability-chain,pure-extern-in-invariant,return-from-all-enum-arms,match-scopes-reuse-binding}` | Missing capability, impure invariant, missing arm and shadowed name are independent failures |
 | Checked vs modular integer behavior | `run/{checked_boundary_arithmetic,overflow_*,shift_*,divide_*,remainder_*,wrapping_arithmetic,truncate_low_bits}` | Width-specific endpoints either yield the annotated value or park at the named operation |
@@ -100,7 +100,7 @@ Each row names a representative oracle or the first external test that can obser
 | `E_EXTERN_SIG_MISMATCH` | [`check/fail/extern-wrong-signature.al`](check/fail/extern-wrong-signature.al), [`check/fail/extern-non-c-abi.al`](check/fail/extern-non-c-abi.al) |
 | `E_EXTERN_UNKNOWN` | [`check/fail/unknown-extern.al`](check/fail/unknown-extern.al) |
 | `E_FILE_KIND` | [`syntax/fail/patch_then_program.al`](syntax/fail/patch_then_program.al), [`syntax/fail/program_then_patch.al`](syntax/fail/program_then_patch.al) |
-| `E_FRAME_TOO_LARGE` | [`check/fail/frame-exceeds-64-kib.al`](check/fail/frame-exceeds-64-kib.al), [`check/fail/total-frame-exceeds-64-kib.al`](check/fail/total-frame-exceeds-64-kib.al) |
+| `E_FRAME_TOO_LARGE` | [`check/fail/frame-exceeds-64-kib.al`](check/fail/frame-exceeds-64-kib.al), [`check/fail/total-frame-exceeds-64-kib.al`](check/fail/total-frame-exceeds-64-kib.al); accepted neighbor: in-place state initializer [`check/pass/large-state-initializer-frame.al`](check/pass/large-state-initializer-frame.al) |
 | `E_HOOK_SIG` | [`check/fail/destroy-state-not-inout.al`](check/fail/destroy-state-not-inout.al), [`check/fail/init-result-not-state.al`](check/fail/init-result-not-state.al) |
 | `E_IMPORT_UNAVAILABLE` | **External:** `runtime/tests/test_host.c` (`tk-9d3982`). native fixture requires an unavailable signature → gate refusal |
 | `E_IMPURE_EVAL` | **External:** `al-check/tests/unit_checks.rs` (`tk-3398c4`). eval calls a capability → reject unit |
@@ -131,7 +131,7 @@ Each row names a representative oracle or the first external test that can obser
 | `E_MISSING_RETURN` | [`check/fail/missing-return-branch.al`](check/fail/missing-return-branch.al), [`check/fail/while-is-not-a-return-path.al`](check/fail/while-is-not-a-return-path.al) |
 | `E_MOVE_IN_LOOP` | [`check/fail/outer-binding-moved-in-inner-loop.al`](check/fail/outer-binding-moved-in-inner-loop.al), [`check/fail/outer-binding-moved-in-while.al`](check/fail/outer-binding-moved-in-while.al) |
 | `E_MOVE_REQUIRED` | [`check/fail/owned-argument-needs-move.al`](check/fail/owned-argument-needs-move.al), [`check/fail/owned-field-initializer-needs-move.al`](check/fail/owned-field-initializer-needs-move.al) |
-| `E_MUTATE_IN` | [`check/fail/assign-to-borrowed-array-element.al`](check/fail/assign-to-borrowed-array-element.al), [`check/fail/assign-to-immutable-let.al`](check/fail/assign-to-immutable-let.al) |
+| `E_MUTATE_IN` | [`check/fail/assign-to-borrowed-array-element.al`](check/fail/assign-to-borrowed-array-element.al), [`check/fail/assign-to-immutable-let.al`](check/fail/assign-to-immutable-let.al), [`check/fail/inout-of-temporary.al`](check/fail/inout-of-temporary.al) |
 | `E_NOT_COPY` | [`check/fail/owned-parameter-by-value.al`](check/fail/owned-parameter-by-value.al), [`check/fail/repeat-owned-place-move.al`](check/fail/repeat-owned-place-move.al) |
 | `E_NO_REFERENCE_TYPES` | [`syntax/fail/mutable_reference_type.al`](syntax/fail/mutable_reference_type.al), [`syntax/fail/pointer_type.al`](syntax/fail/pointer_type.al) |
 | `E_NO_UPDATE_POINT_STMT` | [`syntax/fail/update_point_statement.al`](syntax/fail/update_point_statement.al) |
@@ -165,14 +165,14 @@ Each row names a representative oracle or the first external test that can obser
 | `E_STR_NOT_STORABLE` | [`check/fail/nested-stored-string.al`](check/fail/nested-stored-string.al), [`check/fail/stored-string.al`](check/fail/stored-string.al) |
 | `E_TARGET_UNSUPPORTED` | **External:** al-ir layout / codegen profile (`tk-032412`, `tk-b077e4`). non-LP64 or unknown target profile → refuse build |
 | `E_TYPE_ANNOTATION_NEEDED` | [`check/fail/arena-new-needs-type.al`](check/fail/arena-new-needs-type.al), [`check/fail/none-needs-type.al`](check/fail/none-needs-type.al) |
-| `E_TYPE_MISMATCH` | [`check/fail/arena-handle-element-mismatch.al`](check/fail/arena-handle-element-mismatch.al), [`check/fail/array-equality.al`](check/fail/array-equality.al) |
+| `E_TYPE_MISMATCH` | [`check/fail/arena-handle-element-mismatch.al`](check/fail/arena-handle-element-mismatch.al), [`check/fail/array-equality.al`](check/fail/array-equality.al), [`check/fail/move-of-copy-place.al`](check/fail/move-of-copy-place.al) |
 | `E_UNIT_STALE_BASE` | **External:** `runtime/tests/test_unit.c` (`tk-3398c4`). unit compiled for a previous generation → refused, no mutation |
 | `E_UNKNOWN_FIELD` | [`check/fail/unknown-literal-field.al`](check/fail/unknown-literal-field.al), [`check/fail/unknown-projected-field.al`](check/fail/unknown-projected-field.al) |
 | `E_UNKNOWN_NAME` | [`check/fail/unknown-function.al`](check/fail/unknown-function.al), [`check/fail/unknown-local.al`](check/fail/unknown-local.al) |
 | `E_UNKNOWN_TYPE` | [`check/fail/unknown-field-type.al`](check/fail/unknown-field-type.al) |
 | `E_UNKNOWN_VARIANT` | [`check/fail/unknown-enum-variant.al`](check/fail/unknown-enum-variant.al) |
 | `E_USAGE` | **External:** al-cli command dispatch (`tk-be4cdb`). bad CLI arguments → usage error, exit 2 |
-| `E_USE_AFTER_MOVE` | [`check/fail/borrow-after-move.al`](check/fail/borrow-after-move.al), [`check/fail/field-projection-after-move.al`](check/fail/field-projection-after-move.al) |
+| `E_USE_AFTER_MOVE` | [`check/fail/borrow-after-move.al`](check/fail/borrow-after-move.al), [`check/fail/field-projection-after-move.al`](check/fail/field-projection-after-move.al), [`check/fail/reinitialize-moved-out-local.al`](check/fail/reinitialize-moved-out-local.al) |
 | `TRAP_ASSERT` | [`run/argument_first_trap.al`](run/argument_first_trap.al), [`run/assert_parks_without_rollback.al`](run/assert_parks_without_rollback.al) |
 | `TRAP_CAST_RANGE` | [`run/cast_bad_enum_discriminant.al`](run/cast_bad_enum_discriminant.al), [`run/cast_float_above_i64.al`](run/cast_float_above_i64.al) |
 | `TRAP_DEADLINE` | [`run/deadline_branching_recursion.al`](run/deadline_branching_recursion.al), [`run/deadline_loop_continue.al`](run/deadline_loop_continue.al) |
@@ -195,13 +195,6 @@ Each row names a representative oracle or the first external test that can obser
 
 These fixtures are intentionally not pass/fail oracles until the indicated rule is settled. See ticket `tk-1f0411`.
 
-- [`check/fail/alias-different-fields-below-arena-handles.al`](check/fail/alias-different-fields-below-arena-handles.al) — Do different fields remain disjoint below conservatively overlapping arena handles?
-- [`check/fail/alias-different-fields-below-array-indices.al`](check/fail/alias-different-fields-below-array-indices.al) — Do different fields remain disjoint below conservatively overlapping array indices?
-- [`check/fail/inout-of-temporary.al`](check/fail/inout-of-temporary.al) — Which diagnostic rejects an inout argument whose expression is not a place?
-- [`check/fail/large-state-initializer-frame.al`](check/fail/large-state-initializer-frame.al) — How is a required init that constructs state larger than 64 KiB exempted from the source-frame temporary limit?
-- [`check/fail/move-of-copy-place.al`](check/fail/move-of-copy-place.al) — Which diagnostic rejects move applied to a Copy place?
-- [`check/fail/mutating-owned-parameter.al`](check/fail/mutating-owned-parameter.al) — Does a move parameter own a mutable or immutable binding?
-- [`check/fail/reinitialize-moved-out-local.al`](check/fail/reinitialize-moved-out-local.al) — Does assigning to a moved-out mutable binding revive it or count as use after move?
 - [`run/arena_json_slot_count.al`](run/arena_json_slot_count.al) — Is Arena JSON slots the arena high watermark or its allocated capacity?
 - [`run/cast_float_integer_fractional_boundary.al`](run/cast_float_integer_fractional_boundary.al) — Is float-to-int range checked before or after truncation for 255.75 and -0.75 cast to u8?
 - [`run/handles_initial_slot_bound.al`](run/handles_initial_slot_bound.al) — Is the initial handles() slot bound the arena high watermark or its allocated capacity?

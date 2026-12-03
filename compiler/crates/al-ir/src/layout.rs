@@ -220,7 +220,7 @@ impl<'a> Graph<'a> {
         for field in &decl.fields {
             let (name, ty) = &field.kind;
             if !seen.insert(name) {
-                self.report("E_DUPLICATE_DEF", &field.span, format!("Duplicate field {name} in {}", decl.name));
+                self.report("E_DUPLICATE_FIELD", &field.span, format!("Duplicate field {name} in {}", decl.name));
                 valid = false;
             }
             if let Some(edge) = self.ty(ty) { fields.push((name.as_str(), edge)); } else { valid = false; }

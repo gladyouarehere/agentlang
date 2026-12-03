@@ -1,4 +1,4 @@
-//! expect: UNSPECIFIED How is a required init that constructs state larger than 64 KiB exempted from the source-frame temporary limit?
+//! expect: ok
 
 struct Large {
     data: [u8; 65537],

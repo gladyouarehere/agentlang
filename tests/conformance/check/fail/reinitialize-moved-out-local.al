@@ -1,4 +1,4 @@
-//! expect: UNSPECIFIED Does assigning to a moved-out mutable binding revive it or count as use after move?
+//! expect: E_USE_AFTER_MOVE @ 6:5
 
 fn check() -> usize {
     let mut a: Arena<i64> = arena_new();

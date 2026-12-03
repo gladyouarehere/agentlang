@@ -15,7 +15,7 @@ pub use manifest::*;
 pub use migrate::{MigrateFn, lower_migrate};
 pub use walk::{visit_block_exprs, visit_exprs};
 use al_syntax::{Diagnostic, FileKind, ItemKind, Program, Span, SpanMap, diag::{DiagCodeInfo, Severity}};
-use std::{collections::BTreeMap, fmt::Write};
+use std::{collections::{BTreeMap, BTreeSet}, fmt::Write};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramIr {
@@ -26,6 +26,23 @@ pub struct ProgramIr {
     /// One slot per expression, in source preorder. `void` is a checked call result.
     pub expression_types: Vec<Option<String>>,
     pub frames: BTreeMap<String, Vec<FrameSlot>>,
+    /// Destruction schedule per function, filled by the checker. Derived: excluded from `ir.json`
+    /// and every hash, and empty after `lower` or `parse` until the program is checked again.
+    pub drops: BTreeMap<String, DropPlan>,
+}
+
+/// Where generated code destroys owned bindings, so it need not repeat the ownership analysis.
+/// Blocks and statements are identified by the byte offset at which their span starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DropPlan {
+    /// Owned bindings still live when control falls off the end of a block, in destruction order.
+    /// The function body's entry includes live `move` parameters.
+    pub block_exits: BTreeMap<usize, Vec<String>>,
+    /// Owned bindings destroyed by a `return` (after its value is evaluated), `break` or `continue`,
+    /// in destruction order.
+    pub jumps: BTreeMap<usize, Vec<String>>,
+    /// Assignment statements whose target has an owned type: the previous value is destroyed first.
+    pub assignments: BTreeSet<usize>,
 }
 
 pub struct FinalIr {
@@ -110,6 +127,7 @@ macro_rules! codes {
 codes![
     (E_UNKNOWN_TYPE, "Unknown type", "No such type is declared in the program.", "struct S { x: Missing }", "Declare the type or correct its name."),
     (E_DUPLICATE_DEF, "Duplicate declaration", "A name must identify one declaration.", "enum E { A } enum E { B }", "Remove or rename the second definition."),
+    (E_DUPLICATE_FIELD, "Duplicate field", "A struct declares, and a struct literal initializes, each field exactly once.", "struct S { x: u8, x: u16 }", "Remove or rename the repeated field."),
     (E_LAYOUT_CYCLE, "Recursive layout", "A by-value containment cycle has no finite layout.", "struct S { x: S }", "Break the cycle with a handle."),
     (E_EMPTY_STRUCT, "Empty struct", "A C17 struct must have at least one field.", "struct S {}", "Add a field."),
     (E_ARENA_ELEM_NOT_COPY, "Owned arena element", "Arena elements must be Copy.", "Arena<Arena<u32>>", "Store Copy elements or handles instead."),
