@@ -1,0 +1,11 @@
+{
+  "ticks_before": 2,
+  "request": {
+    "probation_ticks": 2
+  },
+  "verify": "ok",
+  "apply": {
+    "error": "E_PROBATION_TRAP",
+    "rolled_back": true
+  }
+}

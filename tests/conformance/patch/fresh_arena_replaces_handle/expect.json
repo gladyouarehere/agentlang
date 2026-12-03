@@ -1,0 +1,15 @@
+{
+  "ticks_before": 2,
+  "request": {},
+  "verify": "ok",
+  "apply": {
+    "ok": true,
+    "state_after": {
+      "tracked": {
+        "index": 0,
+        "gen": 1
+      },
+      "observed": 8
+    }
+  }
+}

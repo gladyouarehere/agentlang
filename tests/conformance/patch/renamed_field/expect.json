@@ -1,0 +1,13 @@
+{
+  "ticks_before": 2,
+  "request": {
+    "probation_ticks": 0
+  },
+  "verify": "ok",
+  "apply": {
+    "ok": true,
+    "state_after": {
+      "total": 4
+    }
+  }
+}

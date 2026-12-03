@@ -1,0 +1,22 @@
+//! expect: E_LAYOUT_CYCLE @ 4:11
+
+struct Node {
+    next: Node,
+}
+
+struct State {
+    n: i64,
+}
+
+cell c {
+    state: State;
+    caps: [];
+}
+
+fn c.init() -> State {
+    return State { n: 0 };
+}
+
+fn c.step(inout s: State, dt: f64) -> void {
+    s.n = cast<i64>(dt);
+}

@@ -1,0 +1,11 @@
+{
+  "ticks_before": 3,
+  "request": {},
+  "verify": "ok",
+  "apply": {
+    "ok": true,
+    "state_after": {
+      "count": 15
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "ticks_before": 2,
+  "request": {
+    "snapshot": "none",
+    "probation_ticks": 1
+  },
+  "verify": "ok",
+  "apply": {
+    "error": "E_BAD_REQUEST",
+    "rolled_back": false
+  }
+}

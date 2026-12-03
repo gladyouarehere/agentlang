@@ -1,0 +1,2 @@
+//! expect: E_PARSE_CHAINED_COMPARISON @ 2:59
+fn compare(a: i64, b: i64, c: i64) -> bool { return a < b == c; }

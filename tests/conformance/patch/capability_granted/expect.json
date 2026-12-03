@@ -1,0 +1,15 @@
+{
+  "ticks_before": 1,
+  "request": {
+    "grant": [
+      "log"
+    ]
+  },
+  "verify": "ok",
+  "apply": {
+    "ok": true,
+    "state_after": {
+      "count": 6
+    }
+  }
+}

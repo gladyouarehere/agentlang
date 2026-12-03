@@ -1,0 +1,11 @@
+{
+  "ticks_before": 2,
+  "request": {
+    "deadline_ms": 50
+  },
+  "verify": "ok",
+  "apply": {
+    "error": "E_PROBATION_TIMEOUT",
+    "rolled_back": true
+  }
+}

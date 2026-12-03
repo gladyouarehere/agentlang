@@ -1,0 +1,8 @@
+{
+  "ticks_before": 0,
+  "request": {},
+  "verify": [
+    "E_PATCH_BAD_HOOK_SIG"
+  ],
+  "apply": null
+}
