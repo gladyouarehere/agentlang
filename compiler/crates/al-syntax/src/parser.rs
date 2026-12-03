@@ -1,0 +1,1052 @@
+use std::mem::{discriminant, replace, take};
+
+use crate::ast::*;
+use crate::diag::{Diagnostic, Span};
+use crate::lexer::{Token, TokenKind, lex};
+use TokenKind as K;
+
+type Parsed<T> = Result<T, ()>;
+const MAX_DEPTH: usize = 128;
+
+/// Parse a complete program or a single patch. An erroneous file yields diagnostics but no tree.
+pub fn parse_program(src: impl AsRef<[u8]>, file: &str) -> (Option<Program>, Vec<Diagnostic>) {
+    parse(src.as_ref(), file, |parser| Ok(parser.program()))
+}
+
+/// Parse one expression, as used by `eval`.
+pub fn parse_expr(src: impl AsRef<[u8]>, file: &str) -> (Option<Expr>, Vec<Diagnostic>) {
+    parse(src.as_ref(), file, |parser| {
+        let mut expr = parser.expression()?;
+        parser.expect(K::Eof, "end of input")?;
+        expr.trivia.leading = take(&mut parser.loose);
+        Ok(*expr)
+    })
+}
+
+/// Parse unbraced statements, as used by `exec`; the returned block is synthetic.
+pub fn parse_stmts(src: impl AsRef<[u8]>, file: &str) -> (Option<Block>, Vec<Diagnostic>) {
+    parse(src.as_ref(), file, |parser| {
+        let stmts = parser.statements(0);
+        let mut unit = Node::new(stmts, parser.file_span());
+        unit.trivia.end = parser.take_comments();
+        parser.expect(K::Eof, "end of input")?;
+        Ok(unit)
+    })
+}
+
+fn parse<T>(src: &[u8], file: &str, run: impl FnOnce(&mut Parser<'_>) -> Parsed<T>) -> (Option<T>, Vec<Diagnostic>) {
+    let (tokens, errors) = lex(src, file);
+    if tokens.is_empty() {
+        return (None, errors);
+    }
+    let mut parser = Parser::new(src, tokens);
+    parser.errors = errors;
+    let result = run(&mut parser).ok();
+    let mut errors = parser.errors;
+    errors.sort_by_key(|diag| diag.span.start);
+    errors.dedup();
+    (if errors.is_empty() { result } else { None }, errors)
+}
+
+struct Entry {
+    token: Token,
+    comments: Vec<(Span, Comment)>,
+}
+
+struct Parser<'s> {
+    src: &'s [u8],
+    tokens: Vec<Entry>,
+    idx: usize,
+    last: Span,
+    loose: Vec<Comment>,
+    errors: Vec<Diagnostic>,
+}
+
+struct NodeStart {
+    span: Span,
+    leading: Vec<Comment>,
+    loose: usize,
+}
+
+impl<'s> Parser<'s> {
+    fn new(src: &'s [u8], tokens: Vec<Token>) -> Self {
+        let mut comments = Vec::new();
+        let tokens: Vec<_> = tokens.into_iter().filter_map(|token| {
+            if let K::Comment(comment) = token.kind {
+                comments.push((token.span, comment));
+                None
+            } else {
+                Some(Entry { token, comments: take(&mut comments) })
+            }
+        }).collect();
+        let last = tokens[0].token.span.at_start();
+        Self { src, tokens, idx: 0, last, loose: Vec::new(), errors: Vec::new() }
+    }
+
+    fn file_span(&self) -> Span {
+        Span { start: 0, line: 1, col: 1, ..self.tokens[self.tokens.len() - 1].token.span.clone() }
+    }
+
+    fn peek(&self) -> &K { &self.tokens[self.idx].token.kind }
+    fn span(&self) -> &Span { &self.tokens[self.idx].token.span }
+
+    fn nth(&self, n: usize) -> &K {
+        self.tokens.get(self.idx + n).map_or(&K::Eof, |entry| &entry.token.kind)
+    }
+
+    fn at(&self, kind: &K) -> bool { discriminant(self.peek()) == discriminant(kind) }
+    fn word(&self, word: &str) -> bool { matches!(self.peek(), K::Ident(s) if s == word) }
+
+    fn bump(&mut self) -> K {
+        let entry = &mut self.tokens[self.idx];
+        self.loose.extend(take(&mut entry.comments).into_iter().map(|(_, c)| c));
+        std::mem::swap(&mut self.last, &mut entry.token.span);
+        if matches!(entry.token.kind, K::Eof) {
+            entry.token.span = self.last.clone();
+            K::Eof
+        } else {
+            self.idx += 1;
+            replace(&mut entry.token.kind, K::Eof)
+        }
+    }
+
+    fn eat(&mut self, kind: K) -> bool {
+        if self.at(&kind) { self.bump(); true } else { false }
+    }
+
+    fn expect(&mut self, kind: K, label: &'static str) -> Parsed<()> {
+        if self.eat(kind) { Ok(()) } else { self.unexpected(&[label]) }
+    }
+
+    fn unexpected<T>(&mut self, expected: &[&str]) -> Parsed<T> {
+        if self.at(&K::Invalid) { return Err(()); }
+        let span = self.span().clone();
+        let found = if self.at(&K::Eof) { "end of input".into() } else {
+            String::from_utf8_lossy(&self.src[span.start..span.end])
+        };
+        let mut diag = Diagnostic::error("E_PARSE_UNEXPECTED_TOKEN", span.clone(),
+            format!("Expected {}, found {found}", expected.join(" or ")));
+        diag.details = serde_json::json!({"expected": expected, "found": found});
+        self.errors.push(diag);
+        Err(())
+    }
+
+    fn report(&mut self, code: &'static str, span: Span, message: &str) {
+        self.errors.push(Diagnostic::error(code, span, message));
+    }
+
+    fn depth(&mut self, depth: usize, span: Span) -> Parsed<()> {
+        if depth <= MAX_DEPTH { return Ok(()); }
+        self.report("E_PARSE_TOO_DEEP", span, "Nesting is limited to 128 levels");
+        Err(())
+    }
+
+    fn take_comments(&mut self) -> Vec<Comment> {
+        take(&mut self.tokens[self.idx].comments).into_iter().map(|(_, c)| c).collect()
+    }
+
+    fn trailing(&mut self, line: usize) -> Option<Comment> {
+        let comments = &mut self.tokens[self.idx].comments;
+        if comments.first().is_some_and(|(span, _)| span.line == line) {
+            Some(comments.remove(0).1)
+        } else {
+            None
+        }
+    }
+
+    fn start_node(&mut self) -> NodeStart {
+        NodeStart { span: self.span().clone(), leading: self.take_comments(), loose: self.loose.len() }
+    }
+
+    fn finish_node<T>(&mut self, mut start: NodeStart, kind: T, end: Vec<Comment>) -> Node<T> {
+        start.leading.extend(self.loose.drain(start.loose..));
+        let trailing = self.trailing(self.last.end_line);
+        Node { kind, span: start.span.through(&self.last), trivia: Trivia { leading: start.leading, trailing, end } }
+    }
+
+    fn comma_node<T>(&mut self, start: NodeStart, kind: T) -> (Node<T>, bool) {
+        let span = start.span.through(&self.last);
+        let trailing = self.trailing(span.end_line);
+        let comma = self.eat(K::Comma);
+        let trailing = trailing.or_else(|| self.trailing(self.last.end_line));
+        (Node { kind, span, trivia: Trivia { leading: start.leading, trailing, end: Vec::new() } }, comma)
+    }
+
+    fn ident(&mut self) -> Parsed<String> {
+        if matches!(self.peek(), K::Ident(_)) && let K::Ident(s) = self.bump() { return Ok(s); }
+        self.unexpected(&["identifier"])
+    }
+
+    fn hash(&mut self) -> Parsed<String> {
+        if matches!(self.peek(), K::Hash(_)) && let K::Hash(s) = self.bump() { return Ok(s); }
+        self.unexpected(&["hash prefix"])
+    }
+
+    fn integer(&mut self) -> Parsed<IntegerLiteral> {
+        if matches!(self.peek(), K::Integer(_)) && let K::Integer(n) = self.bump() { return Ok(n); }
+        self.unexpected(&["integer literal"])
+    }
+
+    fn string(&mut self) -> Parsed<String> {
+        if matches!(self.peek(), K::String(_)) && let K::String(s) = self.bump() { return Ok(s); }
+        self.unexpected(&["string literal"])
+    }
+
+    fn named_type(&mut self) -> Parsed<NamedType> {
+        let name = self.ident()?;
+        let hash = if matches!(self.peek(), K::Hash(_)) { Some(self.hash()?) } else { None };
+        Ok(NamedType { name, hash })
+    }
+
+    fn qname(&mut self, qualified: bool) -> Parsed<QName> {
+        let name = self.ident()?;
+        let member = if qualified && self.eat(K::Dot) { Some(self.ident()?) } else { None };
+        Ok(QName { name, member })
+    }
+
+    fn list<T>(&mut self, close: K, mut element: impl FnMut(&mut Self) -> Parsed<T>) -> Parsed<Vec<T>> {
+        let mut entries = Vec::new();
+        while !self.at(&close) {
+            entries.push(element(self)?);
+            if !self.eat(K::Comma) { break; }
+        }
+        Ok(entries)
+    }
+
+    fn item_start(&self) -> bool {
+        matches!(self.peek(), K::Struct | K::Enum | K::Cell | K::Fn | K::Extern | K::Patch)
+    }
+
+    fn program(&mut self) -> Program {
+        let mut items = Vec::new();
+        let mut patch = None;
+        let mut first_is_patch = None;
+        while !self.at(&K::Eof) {
+            let start = self.idx;
+            let is_patch = self.at(&K::Patch);
+            if self.item_start() {
+                if first_is_patch.is_some_and(|first| first || is_patch) {
+                    self.report("E_FILE_KIND", self.span().clone(), "A file contains program items or one patch, not both");
+                }
+                first_is_patch.get_or_insert(is_patch);
+            }
+            let ok = if is_patch {
+                self.patch().map(|decl| { patch.get_or_insert(decl); })
+            } else {
+                self.item().map(|decl| items.push(decl))
+            };
+            if ok.is_err() {
+                if self.idx == start { self.bump(); }
+                while !self.at(&K::Eof) && !self.item_start() { self.bump(); }
+                self.loose.clear();
+            }
+        }
+        let mut file = Node::new(patch.map_or(FileKind::Program(items), FileKind::Patch), self.file_span());
+        file.trivia.end = self.take_comments();
+        file
+    }
+
+    fn item(&mut self) -> Parsed<Item> {
+        let start = self.start_node();
+        let (kind, end) = match self.peek() {
+            K::Struct => { let (decl, end) = self.struct_decl()?; (ItemKind::Struct(decl), end) }
+            K::Enum => { let (decl, end) = self.enum_decl()?; (ItemKind::Enum(decl), end) }
+            K::Cell => {
+                self.bump();
+                let name = self.ident()?;
+                self.expect(K::LBrace, "{")?;
+                let mut members = Vec::new();
+                while !self.at(&K::RBrace) {
+                    if self.at(&K::Eof) || self.item_start() { return self.unexpected(&["}"]); }
+                    let start = self.start_node();
+                    match self.cell_member() {
+                        Ok(kind) => members.push(self.finish_node(start, kind, Vec::new())),
+                        Err(()) => self.sync_stmt(),
+                    }
+                }
+                let end = self.close_brace()?;
+                (ItemKind::Cell { name, members }, end)
+            }
+            K::Fn => (ItemKind::Function(self.function()?), Vec::new()),
+            K::Extern => (ItemKind::Extern(self.external()?), Vec::new()),
+            _ => return self.unexpected(&["struct", "enum", "cell", "fn", "extern", "patch"]),
+        };
+        Ok(self.finish_node(start, kind, end))
+    }
+
+    fn close_brace(&mut self) -> Parsed<Vec<Comment>> {
+        if !self.at(&K::RBrace) { return self.unexpected(&["}"]); }
+        let end = self.take_comments();
+        self.bump();
+        Ok(end)
+    }
+
+    fn struct_decl(&mut self) -> Parsed<(StructDecl, Vec<Comment>)> {
+        self.expect(K::Struct, "struct")?;
+        let name = self.ident()?;
+        self.expect(K::LBrace, "{")?;
+        let mut fields = Vec::new();
+        while !self.at(&K::RBrace) {
+            let start = self.start_node();
+            let field = self.ident()?;
+            self.expect(K::Colon, ":")?;
+            let ty = *self.ty(1)?;
+            let (field, comma) = self.comma_node(start, (field, ty));
+            fields.push(field);
+            if !comma { break; }
+        }
+        let end = self.close_brace()?;
+        Ok((StructDecl { name, fields }, end))
+    }
+
+    fn enum_decl(&mut self) -> Parsed<(EnumDecl, Vec<Comment>)> {
+        self.expect(K::Enum, "enum")?;
+        let name = self.ident()?;
+        self.expect(K::LBrace, "{")?;
+        let mut variants = Vec::new();
+        loop {
+            let start = self.start_node();
+            let variant = self.ident()?;
+            let (variant, comma) = self.comma_node(start, variant);
+            variants.push(variant);
+            if !comma || self.at(&K::RBrace) { break; }
+        }
+        let end = self.close_brace()?;
+        Ok((EnumDecl { name, variants }, end))
+    }
+
+    fn cell_member(&mut self) -> Parsed<CellMemberKind> {
+        if !(self.word("state") || self.word("caps") || self.word("invariant")) {
+            return self.unexpected(&["state", "caps", "invariant"]);
+        }
+        let word = self.ident()?;
+        self.expect(K::Colon, ":")?;
+        let kind = match word.as_str() {
+            "state" => CellMemberKind::State(self.ident()?),
+            "caps" => CellMemberKind::Caps(self.cap_list()?),
+            _ => CellMemberKind::Invariant(*self.expression()?),
+        };
+        let span = self.span().clone();
+        if self.eat(K::Comma) {
+            self.errors.push(Diagnostic::error("E_PARSE_CELL_MEMBER_SEP", span.clone(), "Cell members end with a semicolon")
+                .fix(span, ";", "End the member with a semicolon"));
+        } else {
+            self.expect(K::Semicolon, ";")?;
+        }
+        Ok(kind)
+    }
+
+    fn cap_list(&mut self) -> Parsed<Vec<String>> {
+        self.expect(K::LBracket, "[")?;
+        let caps = self.list(K::RBracket, Self::ident)?;
+        self.expect(K::RBracket, "]")?;
+        Ok(caps)
+    }
+
+    fn function(&mut self) -> Parsed<Function> {
+        let signature = self.signature(true)?;
+        let body = self.block(1)?;
+        Ok(Function { signature, body })
+    }
+
+    fn external(&mut self) -> Parsed<Extern> {
+        self.expect(K::Extern, "extern")?;
+        let abi = self.string();
+        if abi.is_err() && !(self.eat(K::Invalid) && self.at(&K::Fn)) { return Err(()); }
+        let signature = self.signature(false)?;
+        self.expect(K::Semicolon, ";")?;
+        Ok(Extern { abi: abi?, signature })
+    }
+
+    fn signature(&mut self, qualified: bool) -> Parsed<Signature> {
+        self.expect(K::Fn, "fn")?;
+        let name = self.qname(qualified)?;
+        self.expect(K::LParen, "(")?;
+        let params = self.list(K::RParen, Self::param)?;
+        self.expect(K::RParen, ")")?;
+        let caps = if self.word("caps") { self.bump(); Some(self.cap_list()?) } else { None };
+        let ret = if self.eat(K::Arrow) {
+            if self.eat(K::Void) { None } else { Some(*self.ty(1)?) }
+        } else if self.at(&K::Invalid) {
+            return Err(());
+        } else {
+            self.errors.push(Diagnostic::error("E_PARSE_MISSING_RETURN_TYPE", self.span().clone(), "Every function declares a return type")
+                .fix(self.last.at_end(), " -> void", "Declare a void return type, or replace void with the result type"));
+            None
+        };
+        Ok(Signature { name, params, caps, ret })
+    }
+
+    fn param(&mut self) -> Parsed<Param> {
+        let mode = if self.eat(K::In) { Mode::In }
+            else if self.eat(K::InOut) { Mode::InOut }
+            else if self.eat(K::Move) { Mode::Move }
+            else { Mode::Value };
+        let name = self.ident()?;
+        self.expect(K::Colon, ":")?;
+        let ty = *self.ty(1)?;
+        Ok(Param { mode, name, ty })
+    }
+
+    fn patch(&mut self) -> Parsed<Patch> {
+        let start = self.start_node();
+        self.expect(K::Patch, "patch")?;
+        let name = self.ident()?;
+        if !self.word("base") { return self.unexpected(&["base"]); }
+        self.bump();
+        let base = self.hash()?;
+        self.expect(K::LBrace, "{")?;
+        let mut items = Vec::new();
+        while !self.at(&K::RBrace) {
+            if self.at(&K::Eof) { return self.unexpected(&["}"]); }
+            let idx = self.idx;
+            match self.patch_item() {
+                Ok(item) => items.push(item),
+                Err(()) => {
+                    if idx == self.idx { self.bump(); }
+                    self.sync_stmt();
+                }
+            }
+        }
+        let end = self.close_brace()?;
+        Ok(self.finish_node(start, PatchDecl { name, base, items }, end))
+    }
+
+    fn patch_item(&mut self) -> Parsed<PatchItem> {
+        let start = self.start_node();
+        let (kind, end) = match self.peek() {
+            K::Struct => { let (decl, end) = self.struct_decl()?; (PatchItemKind::Struct(decl), end) }
+            K::Enum => { let (decl, end) = self.enum_decl()?; (PatchItemKind::Enum(decl), end) }
+            K::Fn => (PatchItemKind::Function(self.function()?), Vec::new()),
+            K::Extern => (PatchItemKind::Extern(self.external()?), Vec::new()),
+            K::Migrate => {
+                self.bump();
+                let old = NamedType { name: self.ident()?, hash: Some(self.hash()?) };
+                self.expect(K::Arrow, "->")?;
+                let new = self.ident()?;
+                self.expect(K::LParen, "(")?;
+                let binding = self.ident()?;
+                self.expect(K::RParen, ")")?;
+                let body = self.block(1)?;
+                (PatchItemKind::Migrate { old, new, binding, body }, Vec::new())
+            }
+            _ if self.word("remove") => (PatchItemKind::Remove(self.removal()?), Vec::new()),
+            _ => (PatchItemKind::Member(self.cell_member()?), Vec::new()),
+        };
+        Ok(self.finish_node(start, kind, end))
+    }
+
+    fn removal(&mut self) -> Parsed<Removal> {
+        self.bump(); // contextual remove
+        let target = match self.peek() {
+            K::Fn => { self.bump(); Removal::Function(self.qname(true)?) }
+            K::Struct => { self.bump(); Removal::Struct(self.ident()?) }
+            K::Enum => { self.bump(); Removal::Enum(self.ident()?) }
+            K::Extern => { self.bump(); Removal::Extern(self.ident()?) }
+            _ if self.word("invariants") => { self.bump(); Removal::Invariants }
+            _ => return self.unexpected(&["fn", "struct", "enum", "extern", "invariants"]),
+        };
+        self.expect(K::Semicolon, ";")?;
+        Ok(target)
+    }
+
+    fn ty(&mut self, mut depth: usize) -> Parsed<Box<Type>> {
+        let mut wrappers = Vec::new();
+        let mut ty = loop {
+            let start = self.span().clone();
+            self.depth(depth, start.clone())?;
+            let kind = match self.peek() {
+                K::Primitive(p) => { let p = *p; self.bump(); TypeKind::Primitive(p) }
+                K::Str => { self.bump(); TypeKind::Str }
+                K::Ident(_) => TypeKind::Named(self.named_type()?),
+                K::Arena | K::Handle | K::Option | K::LBracket => {
+                    let ctor = self.bump();
+                    if ctor != K::LBracket { self.expect(K::Lt, "<")?; }
+                    wrappers.push((start, ctor));
+                    depth += 1;
+                    continue;
+                }
+                K::Amp | K::Star | K::In | K::InOut => {
+                    let borrow = matches!(self.bump(), K::In | K::InOut);
+                    if !borrow { self.eat(K::Mut); }
+                    let (code, message) = if borrow {
+                        ("E_BORROW_ESCAPE", "Borrow modes go before parameter names, not inside types")
+                    } else {
+                        ("E_NO_REFERENCE_TYPES", "References and pointer types are not supported")
+                    };
+                    let span = start.through(&self.last);
+                    self.errors.push(Diagnostic::error(code, span.clone(), message)
+                        .fix(span, "", "Use the value type; declare any borrow on a parameter"));
+                    depth += 1;
+                    continue;
+                }
+                _ => return self.unexpected(&["type"]),
+            };
+            break Box::new(Node::new(kind, start.through(&self.last)));
+        };
+        for (start, ctor) in wrappers.into_iter().rev() {
+            let kind = if ctor == K::LBracket {
+                self.expect(K::Semicolon, ";")?;
+                let size = self.integer()?;
+                self.expect(K::RBracket, "]")?;
+                TypeKind::Array(ty, size)
+            } else {
+                self.close_angle()?;
+                match ctor { K::Arena => TypeKind::Arena(ty), K::Handle => TypeKind::Handle(ty), _ => TypeKind::Option(ty) }
+            };
+            ty = Box::new(Node::new(kind, start.through(&self.last)));
+        }
+        Ok(ty)
+    }
+
+    fn close_angle(&mut self) -> Parsed<()> {
+        let rest = match self.peek() {
+            K::Shr => K::Gt,
+            K::ShrEq => K::Ge,
+            K::Ge => K::Eq,
+            _ => return self.expect(K::Gt, ">"),
+        };
+        let entry = &mut self.tokens[self.idx];
+        self.loose.extend(take(&mut entry.comments).into_iter().map(|(_, c)| c));
+        let span = &mut entry.token.span;
+        let mut head = span.at_start();
+        span.col += 1;
+        span.start += 1;
+        head.end_col = span.col;
+        head.end = span.start;
+        self.last = head;
+        entry.token.kind = rest;
+        Ok(())
+    }
+}
+
+struct Value {
+    expr: Box<Expr>,
+    depth: usize,
+    place: bool,
+    call: bool,
+}
+
+impl Value {
+    fn new(kind: ExprKind, span: Span, depth: usize) -> Self {
+        let place = matches!(kind, ExprKind::Name(_));
+        let call = matches!(kind, ExprKind::Call(..));
+        Self { expr: Box::new(Node::new(kind, span)), depth, place, call }
+    }
+}
+
+impl Parser<'_> {
+    fn sync_stmt(&mut self) {
+        let mut braces = 0usize;
+        loop {
+            match self.peek() {
+                K::Eof => return,
+                K::RBrace if braces == 0 => return,
+                K::Semicolon if braces == 0 => { self.bump(); return; }
+                _ if braces == 0 && self.item_start() => return,
+                K::LBrace => braces += 1,
+                K::RBrace => braces -= 1,
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    fn block(&mut self, depth: usize) -> Parsed<Box<Block>> {
+        let start = self.span().clone();
+        self.depth(depth, start.clone())?;
+        self.expect(K::LBrace, "{")?;
+        let stmts = self.statements(depth);
+        let end = self.close_brace()?;
+        let mut block = Box::new(Node::new(stmts, start.through(&self.last)));
+        block.trivia.end = end;
+        Ok(block)
+    }
+
+    fn statements(&mut self, depth: usize) -> Vec<Stmt> {
+        let mut stmts = Vec::new();
+        while !matches!(self.peek(), K::RBrace | K::Eof) && !self.item_start() {
+            let start = self.start_node();
+            match self.statement(depth) {
+                Ok(kind) => stmts.push(self.finish_node(start, kind, Vec::new())),
+                Err(()) => self.sync_stmt(),
+            }
+        }
+        stmts
+    }
+
+    fn statement(&mut self, depth: usize) -> Parsed<StmtKind> {
+        match self.peek() {
+            K::Let => self.let_stmt(),
+            K::If => self.if_stmt(depth),
+            K::While => {
+                self.bump();
+                let cond = self.condition()?;
+                let body = self.block(depth + 1)?;
+                Ok(StmtKind::While { cond, body })
+            }
+            K::For => self.for_stmt(depth),
+            K::Match => self.match_stmt(depth),
+            K::Return => {
+                self.bump();
+                let value = if self.at(&K::Semicolon) { None } else { Some(self.expression()?) };
+                self.expect(K::Semicolon, ";")?;
+                Ok(StmtKind::Return(value))
+            }
+            K::Break | K::Continue => {
+                let kind = if self.eat(K::Break) { StmtKind::Break } else {
+                    self.bump();
+                    StmtKind::Continue
+                };
+                self.expect(K::Semicolon, ";")?;
+                Ok(kind)
+            }
+            K::Assert => {
+                self.bump();
+                let value = self.expression()?;
+                self.expect(K::Semicolon, ";")?;
+                Ok(StmtKind::Assert(value))
+            }
+            K::UpdatePoint => {
+                let mut span = self.span().clone();
+                self.bump();
+                let mut diag = Diagnostic::error("E_NO_UPDATE_POINT_STMT", span.clone(),
+                    "Update points are between entry invocations when no cell frames are live (DESIGN.md §4.4)");
+                if self.at(&K::Semicolon) { span = span.through(self.span()); }
+                diag = diag.fix(span, "", "Remove the statement and split the work across entry invocations");
+                self.errors.push(diag);
+                Err(())
+            }
+            _ => self.expr_stmt(),
+        }
+    }
+
+    fn let_stmt(&mut self) -> Parsed<StmtKind> {
+        self.bump();
+        let mutable = self.eat(K::Mut);
+        let name = self.ident()?;
+        let ty = if self.eat(K::Colon) { Some(self.ty(1)?) } else { None };
+        if !self.eat(K::Eq) {
+            if self.at(&K::Invalid) { return Err(()); }
+            let span = self.span().clone();
+            self.errors.push(Diagnostic::error("E_PARSE_LET_NEEDS_INIT", span.clone(), "Every let binding needs an initializer")
+                .fix(span.at_start(), " = 0", "Initialize the binding, replacing 0 with a value of the binding's type"));
+            return Err(());
+        }
+        let value = self.expression()?;
+        self.expect(K::Semicolon, ";")?;
+        Ok(StmtKind::Let { mutable, name, ty, value })
+    }
+
+    fn if_stmt(&mut self, depth: usize) -> Parsed<StmtKind> {
+        self.depth(depth, self.span().clone())?;
+        self.bump();
+        let cond = self.condition()?;
+        let then = self.block(depth + 1)?;
+        let otherwise = if self.eat(K::Else) {
+            if self.at(&K::If) {
+                let start = self.span().clone();
+                let nested = self.if_stmt(depth + 1)?;
+                Some(Else::If(Box::new(Node::new(nested, start.through(&self.last)))))
+            } else {
+                Some(Else::Block(self.block(depth + 1)?))
+            }
+        } else {
+            None
+        };
+        Ok(StmtKind::If { cond, then, otherwise })
+    }
+
+    fn for_stmt(&mut self, depth: usize) -> Parsed<StmtKind> {
+        self.bump();
+        let name = self.ident()?;
+        self.expect(K::In, "in")?;
+        let iter = if self.word("handles") && matches!(self.nth(1), K::LParen)
+            && self.after_matching(1, K::LParen, K::RParen).is_some_and(|offset| matches!(self.nth(offset), K::LBrace))
+        {
+            self.bump();
+            self.bump();
+            self.expect(K::In, "in")?;
+            let place = self.place(1)?;
+            self.expect(K::RParen, ")")?;
+            ForIter::Handles(place.expr)
+        } else {
+            let lo = self.condition()?;
+            self.expect(K::DotDot, "..")?;
+            let hi = self.condition()?;
+            ForIter::Range(lo, hi)
+        };
+        let body = self.block(depth + 1)?;
+        Ok(StmtKind::For { name, iter, body })
+    }
+
+    fn match_stmt(&mut self, depth: usize) -> Parsed<StmtKind> {
+        self.bump();
+        let value = self.condition()?;
+        let start = self.span().clone();
+        self.depth(depth + 1, start.clone())?;
+        self.expect(K::LBrace, "{")?;
+        let mut arms = Vec::new();
+        if self.at(&K::RBrace) {
+            let _: Parsed<()> = self.unexpected(&["variant pattern", "Some", "None", "_"]);
+        }
+        while !self.at(&K::RBrace) {
+            match self.match_arm(depth + 2) {
+                Ok(arm) => arms.push(arm),
+                Err(()) => {
+                    self.sync_stmt();
+                    if self.at(&K::Eof) || self.item_start() { return Err(()); }
+                }
+            }
+        }
+        let end = self.close_brace()?;
+        let mut arms = Box::new(Node::new(arms, start.through(&self.last)));
+        arms.trivia.end = end;
+        Ok(StmtKind::Match { value, arms })
+    }
+
+    fn match_arm(&mut self, depth: usize) -> Parsed<MatchArm> {
+        let start = self.start_node();
+        let pattern = self.pattern()?;
+        self.expect(K::FatArrow, "=>")?;
+        let body = self.block(depth)?;
+        Ok(self.comma_node(start, (pattern, body)).0)
+    }
+
+    fn pattern(&mut self) -> Parsed<Pattern> {
+        match self.peek() {
+            K::Ident(_) => {
+                let ty = self.named_type()?;
+                self.expect(K::ColonColon, "::")?;
+                Ok(Pattern::Variant(ty, self.ident()?))
+            }
+            K::Some => {
+                self.bump();
+                self.expect(K::LParen, "(")?;
+                let name = self.ident()?;
+                self.expect(K::RParen, ")")?;
+                Ok(Pattern::Some(name))
+            }
+            K::None => { self.bump(); Ok(Pattern::None) }
+            K::Underscore => { self.bump(); Ok(Pattern::Wildcard) }
+            _ => self.unexpected(&["variant pattern", "Some", "None", "_"]),
+        }
+    }
+
+    fn expr_stmt(&mut self) -> Parsed<StmtKind> {
+        let lhs = self.expr(true, 1, 1)?;
+        if self.at(&K::Invalid) { return Err(()); }
+        if let Some(op) = assign_op(self.peek()) {
+            if !lhs.place {
+                self.report("E_PARSE_EXPR_STMT", lhs.expr.span.clone(), "The left side of an assignment must be a place");
+                return Err(());
+            }
+            self.bump();
+            let value = self.expression()?;
+            self.expect(K::Semicolon, ";")?;
+            return Ok(StmtKind::Assign { place: lhs.expr, op, value });
+        }
+        if matches!(self.peek(), K::RBrace | K::Eof) {
+            let span = lhs.expr.span.clone();
+            self.errors.push(Diagnostic::error("E_PARSE_TAIL_EXPR", span.clone(), "A block has no tail value; use an explicit return")
+                .fix(span.at_start(), "return ", "Start a return statement")
+                .fix(span.at_end(), ";", "End the statement with a semicolon"));
+            return Err(());
+        }
+        if !lhs.call {
+            self.report("E_PARSE_EXPR_STMT", lhs.expr.span.clone(), "Only a function call can be used as an expression statement");
+            return Err(());
+        }
+        self.expect(K::Semicolon, ";")?;
+        Ok(StmtKind::Call(lhs.expr))
+    }
+
+    fn expression(&mut self) -> Parsed<Box<Expr>> { Ok(self.expr(true, 1, 1)?.expr) }
+    fn condition(&mut self) -> Parsed<Box<Expr>> { Ok(self.expr(false, 1, 1)?.expr) }
+
+    fn expr(&mut self, structs: bool, min: u8, depth: usize) -> Parsed<Value> {
+        self.depth(depth, self.span().clone())?;
+        let mut lhs = self.unary(structs, depth)?;
+        let mut compared = false;
+        while let Some(op) = binary_op(self.peek()) {
+            let prec = op.precedence();
+            if prec < min { break; }
+            let operator = self.span().clone();
+            let increment = matches!(self.peek(), K::Plus) && matches!(self.nth(1), K::Plus)
+                && operator.end == self.tokens[self.idx + 1].token.span.start;
+            if increment {
+                self.report_increment(operator);
+                return Err(());
+            }
+            if op.is_comparison() && compared {
+                self.report("E_PARSE_CHAINED_COMPARISON", operator, "Comparisons do not chain; use && to join comparisons");
+                return Err(());
+            }
+            compared |= op.is_comparison();
+            self.bump();
+            let rhs = self.expr(structs, prec + 1, depth + 1)?;
+            let tree_depth = lhs.depth.max(rhs.depth) + 1;
+            self.depth(tree_depth, operator)?;
+            let span = lhs.expr.span.through(&rhs.expr.span);
+            lhs = Value::new(ExprKind::Binary(op, lhs.expr, rhs.expr), span, tree_depth);
+        }
+        Ok(lhs)
+    }
+
+    fn report_increment(&mut self, operator: Span) {
+        let span = operator.through(&self.tokens[self.idx + 1].token.span);
+        self.errors.push(Diagnostic::error("E_PARSE_NO_INCREMENT", span.clone(), "There is no ++ operator")
+            .fix(span, " += 1", "Use compound assignment to increment a place"));
+    }
+
+    fn unary(&mut self, structs: bool, depth: usize) -> Parsed<Value> {
+        let start = self.span().clone();
+        let op = match self.peek() { K::Minus => Some(UnaryOp::Neg), K::Bang => Some(UnaryOp::Not),
+            K::Tilde => Some(UnaryOp::BitNot), _ => None };
+        if let Some(op) = op {
+            self.bump();
+            self.depth(depth + 1, self.span().clone())?;
+            let value = self.unary(structs, depth + 1)?;
+            self.value(start, ExprKind::Unary(op, value.expr), value.depth + 1)
+        } else if self.eat(K::Move) {
+            let value = self.place(depth + 1)?;
+            self.value(start, ExprKind::Move(value.expr), value.depth + 1)
+        } else {
+            let primary = match self.peek() {
+                K::Ident(_) => self.named_expr(structs, depth),
+                K::LBracket => self.array(depth),
+                K::LParen => self.group(depth),
+                _ => self.primary(depth),
+            }?;
+            self.postfix(primary, depth)
+        }
+    }
+
+    fn value(&mut self, start: Span, kind: ExprKind, depth: usize) -> Parsed<Value> {
+        self.depth(depth, start.clone())?;
+        Ok(Value::new(kind, start.through(&self.last), depth))
+    }
+
+    fn place(&mut self, depth: usize) -> Parsed<Value> {
+        let start = self.span().clone();
+        self.depth(depth, start.clone())?;
+        let name = self.ident()?;
+        let place = self.value(start, ExprKind::Name(name), 1)?;
+        self.postfix(place, depth)
+    }
+
+    fn postfix(&mut self, mut value: Value, depth: usize) -> Parsed<Value> {
+        loop {
+            let operator = self.span().clone();
+            let start = value.expr.span.clone();
+            let place = value.place;
+            let (kind, tree_depth) = if self.eat(K::Dot) {
+                let field = self.ident()?;
+                (ExprKind::Field(value.expr, field), value.depth + 1)
+            } else if self.eat(K::LBracket) {
+                let index = self.expr(true, 1, depth + 1)?;
+                self.expect(K::RBracket, "]")?;
+                (ExprKind::Index(value.expr, index.expr), value.depth.max(index.depth) + 1)
+            } else {
+                return Ok(value);
+            };
+            self.depth(tree_depth, operator)?;
+            value = Value::new(kind, start.through(&self.last), tree_depth);
+            value.place = place;
+        }
+    }
+
+    fn primary(&mut self, depth: usize) -> Parsed<Value> {
+        let start = self.span().clone();
+        let (kind, tree_depth) = match self.peek() {
+            K::Integer(_) => (ExprKind::Integer(self.integer()?), 1),
+            K::Float(_) => {
+                let K::Float(num) = self.bump() else { return self.unexpected(&["float literal"]); };
+                (ExprKind::Float(num), 1)
+            }
+            K::String(_) => (ExprKind::String(self.string()?), 1),
+            K::True | K::False => (ExprKind::Bool(matches!(self.bump(), K::True)), 1),
+            K::None => { self.bump(); (ExprKind::None, 1) }
+            K::Some => {
+                self.bump();
+                self.expect(K::LParen, "(")?;
+                let inner = self.expr(true, 1, depth + 1)?;
+                self.expect(K::RParen, ")")?;
+                (ExprKind::Some(inner.expr), inner.depth + 1)
+            }
+            K::Migrate => {
+                self.bump();
+                self.expect(K::LParen, "(")?;
+                self.expect(K::In, "in")?;
+                let place = self.place(depth + 1)?;
+                self.expect(K::RParen, ")")?;
+                (ExprKind::Migrate(place.expr), place.depth + 1)
+            }
+            K::Cast | K::Truncate => {
+                let truncate = matches!(self.bump(), K::Truncate);
+                self.expect(K::Lt, "<")?;
+                let ty = self.ty(1)?;
+                self.close_angle()?;
+                self.expect(K::LParen, "(")?;
+                let inner = self.expr(true, 1, depth + 1)?;
+                self.expect(K::RParen, ")")?;
+                (ExprKind::Cast { truncate, ty, value: inner.expr }, inner.depth + 1)
+            }
+            _ => return self.unexpected(&["expression"]),
+        };
+        self.value(start, kind, tree_depth)
+    }
+
+    fn group(&mut self, depth: usize) -> Parsed<Value> {
+        let start = self.span().clone();
+        self.bump();
+        let mut inner = self.expr(true, 1, depth + 1)?;
+        self.expect(K::RParen, ")")?;
+        inner.expr.span = start.through(&self.last);
+        inner.place = false;
+        inner.call = false;
+        Ok(inner)
+    }
+
+    fn array(&mut self, depth: usize) -> Parsed<Value> {
+        let start = self.span().clone();
+        self.bump();
+        let first = self.expr(true, 1, depth + 1)?;
+        let mut tree_depth = first.depth;
+        let kind = if self.eat(K::Semicolon) {
+            ExprKind::Repeat(first.expr, self.integer()?)
+        } else {
+            let mut elems = vec![*first.expr];
+            while self.eat(K::Comma) && !self.at(&K::RBracket) {
+                let elem = self.expr(true, 1, depth + 1)?;
+                tree_depth = tree_depth.max(elem.depth);
+                elems.push(*elem.expr);
+            }
+            ExprKind::Array(elems)
+        };
+        self.expect(K::RBracket, "]")?;
+        self.value(start, kind, tree_depth + 1)
+    }
+
+    fn named_expr(&mut self, structs: bool, depth: usize) -> Parsed<Value> {
+        let start = self.span().clone();
+        let name = self.ident()?;
+        if self.at(&K::LParen) || matches!((self.peek(), self.nth(1), self.nth(2)), (K::Dot, K::Ident(_), K::LParen)) {
+            let member = if self.eat(K::Dot) { Some(self.ident()?) } else { None };
+            self.expect(K::LParen, "(")?;
+            return self.call(start, QName { name, member }, depth);
+        }
+        if matches!(self.peek(), K::Hash(_) | K::ColonColon) {
+            let hash = if matches!(self.peek(), K::Hash(_)) { Some(self.hash()?) } else { None };
+            self.expect(K::ColonColon, "::")?;
+            let variant = self.ident()?;
+            self.value(start, ExprKind::Variant(NamedType { name, hash }, variant), 1)
+        } else if self.at(&K::LBrace) && (structs || self.looks_like_struct()) {
+            let literal = self.struct_expr(start, name, depth)?;
+            if !structs { self.report_struct_in_condition(&literal.expr.span); }
+            Ok(literal)
+        } else {
+            self.value(start, ExprKind::Name(name), 1)
+        }
+    }
+
+    fn report_struct_in_condition(&mut self, span: &Span) {
+        self.errors.push(Diagnostic::error("E_PARSE_STRUCT_LITERAL_IN_COND", span.clone(),
+            "A struct literal must be parenthesized in a condition, scrutinee, or bound")
+            .fix(span.at_start(), "(", "Open the parentheses")
+            .fix(span.at_end(), ")", "Close the parentheses after the literal"));
+    }
+
+    fn call(&mut self, start: Span, name: QName, depth: usize) -> Parsed<Value> {
+        let mut args = Vec::new();
+        let mut tree_depth = 0;
+        while !self.at(&K::RParen) {
+            let mode = self.arg_mode();
+            let value = self.expr(true, 1, depth + 1)?;
+            tree_depth = tree_depth.max(value.depth);
+            args.push(Arg { mode, value: value.expr });
+            if !self.eat(K::Comma) { break; }
+        }
+        self.expect(K::RParen, ")")?;
+        self.value(start, ExprKind::Call(name, args), tree_depth + 1)
+    }
+
+    fn looks_like_struct(&self) -> bool {
+        matches!((self.nth(1), self.nth(2)), (K::Ident(_), K::Colon) | (K::DotDot, K::Ident(_))
+            | (K::RBrace, K::Dot | K::LBracket | K::LBrace | K::DotDot))
+            || matches!(self.nth(1), K::RBrace) && binary_op(self.nth(2)).is_some()
+    }
+
+    fn after_matching(&self, from: usize, open: K, close: K) -> Option<usize> {
+        let mut depth = 1;
+        for n in from + 1..self.tokens.len() - self.idx {
+            let next = discriminant(self.nth(n));
+            if next == discriminant(&open) { depth += 1; }
+            if next == discriminant(&close) {
+                depth -= 1;
+                if depth == 0 { return Some(n + 1); }
+            }
+        }
+        None
+    }
+
+    fn struct_expr(&mut self, start: Span, name: String, depth: usize) -> Parsed<Value> {
+        self.bump();
+        let mut fields = Vec::new();
+        let mut tree_depth = 0;
+        let rest = loop {
+            if self.eat(K::DotDot) { break Some(self.ident()?); }
+            if self.at(&K::RBrace) { break None; }
+            let field = self.ident()?;
+            self.expect(K::Colon, ":")?;
+            let val = self.expr(true, 1, depth + 1)?;
+            tree_depth = tree_depth.max(val.depth);
+            fields.push((field, *val.expr));
+            if !self.eat(K::Comma) { break None; }
+        };
+        self.expect(K::RBrace, "}")?;
+        self.value(start, ExprKind::Struct { name, fields, rest }, tree_depth + 1)
+    }
+
+    fn arg_mode(&mut self) -> Mode {
+        if self.eat(K::In) {
+            Mode::In
+        } else if self.eat(K::InOut) {
+            Mode::InOut
+        } else if self.at(&K::Amp) {
+            let start = self.span().clone();
+            self.bump();
+            let mutable = self.eat(K::Mut);
+            let span = start.through(&self.last);
+            let replacement = if mutable { "inout " } else { "in " };
+            self.errors.push(Diagnostic::error("E_NO_REFERENCE_TYPES", span.clone(), "Use in or inout to borrow a call argument")
+                .fix(span, replacement, "Use an explicit borrow mode"));
+            if mutable { Mode::InOut } else { Mode::In }
+        } else {
+            Mode::Value
+        }
+    }
+}
+
+fn assign_op(token: &K) -> Option<AssignOp> {
+    Some(AssignOp::Compound(match token {
+        K::Eq => return Some(AssignOp::Set),
+        K::PlusEq => BinaryOp::Add, K::MinusEq => BinaryOp::Sub, K::StarEq => BinaryOp::Mul,
+        K::SlashEq => BinaryOp::Div, K::PercentEq => BinaryOp::Rem, K::AmpEq => BinaryOp::BitAnd,
+        K::PipeEq => BinaryOp::BitOr, K::CaretEq => BinaryOp::BitXor,
+        K::ShlEq => BinaryOp::Shl, K::ShrEq => BinaryOp::Shr,
+        _ => return None,
+    }))
+}
+
+fn binary_op(token: &K) -> Option<BinaryOp> {
+    Some(match token {
+        K::OrOr => BinaryOp::Or, K::AndAnd => BinaryOp::And, K::EqEq => BinaryOp::Eq,
+        K::NotEq => BinaryOp::Ne, K::Lt => BinaryOp::Lt, K::Le => BinaryOp::Le,
+        K::Gt => BinaryOp::Gt, K::Ge => BinaryOp::Ge, K::Pipe => BinaryOp::BitOr,
+        K::Caret => BinaryOp::BitXor, K::Amp => BinaryOp::BitAnd, K::Shl => BinaryOp::Shl,
+        K::Shr => BinaryOp::Shr, K::Plus => BinaryOp::Add, K::Minus => BinaryOp::Sub,
+        K::Star => BinaryOp::Mul, K::Slash => BinaryOp::Div, K::Percent => BinaryOp::Rem,
+        _ => return None,
+    })
+}

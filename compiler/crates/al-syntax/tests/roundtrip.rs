@@ -1,0 +1,201 @@
+use al_syntax::{
+    BinaryOp, Comment, ExprKind, FileKind, ItemKind, Program, StmtKind, UnaryOp, fmt_expr,
+    fmt_program, parse_expr, parse_program,
+};
+
+fn parse(source: &str) -> Program {
+    let (program, diagnostics) = parse_program(source, "roundtrip.al");
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}\n{source}");
+    program.expect("program without diagnostics")
+}
+
+fn roundtrip(source: &str) -> String {
+    let original = parse(source);
+    let formatted = fmt_program(&original);
+    let reparsed = parse(&formatted);
+    assert_eq!(reparsed, original, "{formatted}");
+    assert_eq!(fmt_program(&reparsed), formatted);
+    formatted
+}
+
+#[test]
+fn design_examples_are_byte_identical() {
+    for source in [include_str!("fmt/counter.al"), include_str!("fmt/patch_v2.al")] {
+        assert_eq!(roundtrip(source), source);
+    }
+}
+
+#[test]
+fn long_calls_and_literals_wrap() {
+    assert_eq!(
+        roundtrip(include_str!("fmt/wrap-input.al")),
+        include_str!("fmt/wrap.al"),
+    );
+}
+
+#[test]
+fn call_width_counts_the_statement_semicolon() {
+    let arg = "x".repeat(85);
+    let fits = format!("fn width() -> Thing {{\n    return f({arg});\n}}\n");
+    assert_eq!(roundtrip(&fits), fits);
+
+    let arg = arg + "x";
+    let over = format!("fn width() -> Thing {{\n    return f({arg});\n}}\n");
+    let wrapped = format!("fn width() -> Thing {{\n    return f(\n        {arg},\n    );\n}}\n");
+    assert_eq!(roundtrip(&over), wrapped);
+}
+
+#[test]
+fn declarations_control_flow_and_migration_forms_roundtrip() {
+    roundtrip(r#"
+struct Node { state: Option<Handle<Node>>, base: [u8; 2], handles: Arena<Node> }
+enum Kind { First, Last }
+extern "C" fn al_log_str(in msg: str) caps [log] -> void;
+fn cell_name.run(in inputs: Node, inout outputs: Node, move arena: Arena<Node>, caps: bool) caps [log] -> void {
+    let mut remove: [u8; 2] = [0b0000_0010u8; 2];
+    for i in 0..2 {
+        remove[i] <<= 1;
+        outputs.base[i] = truncate<u8>(cast<u16>(remove[i]));
+    }
+    for h in handles(in arena) {
+        visit(in inputs, inout outputs, arena[h].state);
+    }
+    if (Node { base: [1, 2], ..inputs }).base[0] == 1 {
+        while caps { break; }
+    } else if false {
+        assert !caps;
+    } else {
+        match Some(1) {
+            Some(invariant) => { assert invariant > 0; },
+            None => { return; },
+            _ => { assert false; },
+        }
+    }
+    match Kind::First { Kind::First => {}, Kind::Last => {} }
+    al_log_str(in "é\n\t\r\\\"\0\x41\u{1f642}");
+    consume(move arena, None, 0xFE_EDu32, 1.25e-3f32);
+}
+"#);
+    roundtrip(r#"
+patch counter base #4be1c0a7 {
+    enum Choice { First }
+    extern "C" fn al_log_str(in text: str) caps [log] -> void;
+    state: CounterState;
+    caps: [log];
+    remove invariants;
+    remove fn counter.destroy;
+    remove struct Obsolete;
+    remove enum Status;
+    remove extern al_clock_now_ns;
+    migrate CounterState#9f3a8c12 -> CounterState (old) {
+        let copy: CounterState#9f3a8c12 = old;
+        match Choice#abcdef01::First { Choice#abcdef01::First => {} }
+        let child = migrate(in copy.child);
+        return CounterState { ..old };
+    }
+}
+"#);
+}
+
+#[test]
+fn precedence_and_associativity_preserve_expression_shape() {
+    use BinaryOp::*;
+
+    let source = "a || b && c == d | e ^ f & g << h + i * -j.k[l]";
+    let (expr, diagnostics) = parse_expr(source, "precedence.al");
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    let expr = expr.unwrap();
+    let mut current = &expr;
+    for (expected, name) in [Or, And, Eq, BitOr, BitXor, BitAnd, Shl, Add, Mul]
+        .into_iter()
+        .zip(["a", "b", "c", "d", "e", "f", "g", "h", "i"])
+    {
+        let ExprKind::Binary(op, lhs, rhs) = &current.kind else {
+            panic!("expected {expected:?}, found {current:?}");
+        };
+        assert_eq!(*op, expected);
+        assert_eq!(lhs.kind, ExprKind::Name(name.into()));
+        current = rhs;
+    }
+    let ExprKind::Unary(UnaryOp::Neg, operand) = &current.kind else {
+        panic!("expected unary negation, found {current:?}");
+    };
+    let ExprKind::Index(base, index) = &operand.kind else {
+        panic!("expected index, found {operand:?}");
+    };
+    assert!(matches!(&base.kind, ExprKind::Field(owner, field)
+        if matches!(&owner.kind, ExprKind::Name(name) if name == "j") && field == "k"));
+    assert_eq!(index.kind, ExprKind::Name("l".into()));
+    assert_eq!(fmt_expr(&expr), source);
+
+    for (source, canonical) in [
+        ("(a - b) - c", "a - b - c"),
+        ("a - (b - c)", "a - (b - c)"),
+        ("(a & b) == c", "a & b == c"),
+        ("a & (b == c)", "a & (b == c)"),
+    ] {
+        let (expr, diagnostics) = parse_expr(source, "precedence.al");
+        assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+        assert_eq!(fmt_expr(&expr.unwrap()), canonical);
+    }
+}
+
+#[test]
+fn unicode_trivia_stays_attached_and_formatted_positions_use_utf8() {
+    let source = concat!(
+        "// πρόλογος\n",
+        "/// 文書\n",
+        "fn report() -> void {\n",
+        "// entrée\n",
+        "log(in \"é\"); // 尾\n",
+        "// முடிவு\n",
+        "} // τέλος\n",
+    );
+    let expected = concat!(
+        "// πρόλογος\n",
+        "/// 文書\n",
+        "fn report() -> void {\n",
+        "    // entrée\n",
+        "    log(in \"é\"); // 尾\n",
+        "    // முடிவு\n",
+        "} // τέλος\n",
+    );
+    let formatted = roundtrip(source);
+    assert_eq!(formatted, expected);
+
+    let FileKind::Program(items) = parse(&formatted).kind else {
+        panic!("program");
+    };
+    let item = &items[0];
+    let ItemKind::Function(function) = &item.kind else {
+        panic!("function");
+    };
+    assert_eq!(
+        item.trivia.leading,
+        [Comment::Line(" πρόλογος".into()), Comment::Doc(" 文書".into())],
+    );
+    assert_eq!(item.trivia.trailing, Some(Comment::Line(" τέλος".into())));
+    assert_eq!(function.body.trivia.end, [Comment::Line(" முடிவு".into())]);
+    let stmt = &function.body.kind[0];
+    assert_eq!(stmt.trivia.leading, [Comment::Line(" entrée".into())]);
+    assert_eq!(stmt.trivia.trailing, Some(Comment::Line(" 尾".into())));
+    let StmtKind::Call(call) = &stmt.kind else {
+        panic!("call statement");
+    };
+    let ExprKind::Call(_, args) = &call.kind else {
+        panic!("call expression");
+    };
+    let span = &args[0].value.span;
+    let start = expected.find('"').unwrap();
+    assert_eq!((span.start, span.end), (start, start + 4));
+    assert_eq!((span.line, span.col, span.end_line, span.end_col), (5, 12, 5, 15));
+}
+
+#[test]
+fn comments_before_separators_and_terminal_content_cr_are_preserved() {
+    let source = "struct S {\n    n: i64 // after field\n    ,\n}\n// end\r";
+    assert_eq!(
+        roundtrip(source),
+        "struct S {\n    n: i64, // after field\n}\n// end\r\r\n",
+    );
+}
