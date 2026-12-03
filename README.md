@@ -52,7 +52,7 @@ fn counter.step(inout s: CounterState, dt: f64) -> void {
 A schema-evolving patch (`patch_v2.al`), applied **without restarting or losing state**:
 
 ```text
-patch counter base #4be1c0a7 {
+patch counter base #90e3ecb2 {
     struct CounterState {
         count: i64,
         step_size: i64,
@@ -62,8 +62,12 @@ patch counter base #4be1c0a7 {
     invariant: state.step_size > 0;
     invariant: state.multiplier >= 1;
 
-    migrate CounterState#9f3a8c12 -> CounterState (old) {
+    migrate CounterState#4151c2fb -> CounterState (old) {
         return CounterState { multiplier: 2, ..old };
+    }
+
+    fn counter.init() -> CounterState {
+        return CounterState { count: 0, step_size: 1, multiplier: 2 };
     }
 
     fn counter.step(inout s: CounterState, dt: f64) -> void {

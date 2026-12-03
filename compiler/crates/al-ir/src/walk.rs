@@ -80,7 +80,7 @@ fn stmt<'a>(s: &'a Stmt, f: Visit<'a, '_>) {
             if payloads != 0 { f(Payload(payloads)); }
             expr(value, f);
             for arm in &arms.kind {
-                if let Pattern::Variant(t, _) = &arm.kind.0 { f(Old(t, &arm.span)); }
+                if let Pattern::Variant(t, _) = &arm.kind.0 { f(Old(t, arm.part(0).unwrap_or(&arm.span))); }
                 block(&arm.kind.1, f);
             }
         }
@@ -99,7 +99,7 @@ fn expr<'a>(e: &'a al_syntax::Expr, f: Visit<'a, '_>) {
         E::Cast { ty, value, .. } => { f(Type(ty)); expr(value, f); }
         E::Repeat(v, _) | E::Some(v) | E::Migrate(v) | E::Field(v, _) | E::Move(v) | E::Unary(_, v) => expr(v, f),
         E::Binary(_, l, r) | E::Index(l, r) => { expr(l, f); expr(r, f); }
-        E::Variant(t, _) => f(Old(t, &e.span)),
+        E::Variant(t, _) => f(Old(t, e.part(0).unwrap_or(&e.span))),
         E::Integer(_) | E::Float(_) | E::String(_) | E::Bool(_) | E::Name(_) | E::None => {}
     }
 }

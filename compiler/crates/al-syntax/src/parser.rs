@@ -432,9 +432,11 @@ impl<'s> Parser<'s> {
         let start = self.start_node();
         self.expect(K::Patch, "patch")?;
         let name = self.ident()?;
+        let name_span = self.last.clone();
         if !self.word("base") { return self.unexpected(&["base"]); }
         self.bump();
         let base = self.hash()?;
+        let base_span = self.last.clone();
         self.expect(K::LBrace, "{")?;
         let mut items = Vec::new();
         while !self.at(&K::RBrace) {
@@ -449,13 +451,17 @@ impl<'s> Parser<'s> {
             }
         }
         let end = self.close_brace()?;
-        Ok(self.finish_node(start, PatchDecl { name, base, items }, end))
+        let mut node = self.finish_node(start, PatchDecl { name, base, items }, end);
+        node.focus = Some(Box::new(name_span));
+        node.parts = Some(Box::new(vec![base_span]));
+        Ok(node)
     }
 
     fn patch_item(&mut self) -> Parsed<PatchItem> {
         let start = self.start_node();
         let focus = self.declaration_focus();
         let mut cap_locations = None;
+        let mut migrate_hash = None;
         let (kind, end) = match self.peek() {
             K::Struct => { let (decl, end) = self.struct_decl()?; (PatchItemKind::Struct(decl), end) }
             K::Enum => { let (decl, end) = self.enum_decl()?; (PatchItemKind::Enum(decl), end) }
@@ -464,6 +470,7 @@ impl<'s> Parser<'s> {
             K::Migrate => {
                 self.bump();
                 let old = NamedType { name: self.ident()?, hash: Some(self.hash()?) };
+                migrate_hash = Some(self.last.clone());
                 self.expect(K::Arrow, "->")?;
                 let new = self.ident()?;
                 self.expect(K::LParen, "(")?;
@@ -480,6 +487,8 @@ impl<'s> Parser<'s> {
         node.cap_locations = cap_locations;
         if matches!(node.kind, PatchItemKind::Function(_) | PatchItemKind::Extern(_)) {
             node.parts = Some(Box::new(take(&mut self.params)));
+        } else if let Some(hash) = migrate_hash {
+            node.parts = Some(Box::new(vec![hash]));
         }
         Ok(node)
     }
@@ -768,19 +777,22 @@ impl Parser<'_> {
     fn match_arm(&mut self, depth: usize) -> Parsed<MatchArm> {
         let start = self.start_node();
         self.binding = None;
-        let pattern = self.pattern()?;
+        let mut hash = None;
+        let pattern = self.pattern(&mut hash)?;
         let binder = self.binding.take();
         self.expect(K::FatArrow, "=>")?;
         let body = self.block(depth)?;
         let mut arm = self.comma_node(start, (pattern, body)).0;
         arm.focus = binder.map(Box::new);
+        arm.parts = hash.map(|span| Box::new(vec![span]));
         Ok(arm)
     }
 
-    fn pattern(&mut self) -> Parsed<Pattern> {
+    fn pattern(&mut self, hash: &mut Option<Span>) -> Parsed<Pattern> {
         match self.peek() {
             K::Ident(_) => {
                 let ty = self.named_type()?;
+                *hash = ty.hash.as_ref().map(|_| self.last.clone());
                 self.expect(K::ColonColon, "::")?;
                 Ok(Pattern::Variant(ty, self.ident()?))
             }
@@ -1007,9 +1019,12 @@ impl Parser<'_> {
         }
         if matches!(self.peek(), K::Hash(_) | K::ColonColon) {
             let hash = if matches!(self.peek(), K::Hash(_)) { Some(self.hash()?) } else { None };
+            let hash_span = hash.as_ref().map(|_| self.last.clone());
             self.expect(K::ColonColon, "::")?;
             let variant = self.ident()?;
-            self.value(start, ExprKind::Variant(NamedType { name, hash }, variant), 1)
+            let mut value = self.value(start, ExprKind::Variant(NamedType { name, hash }, variant), 1)?;
+            value.expr.parts = hash_span.map(|span| Box::new(vec![span]));
+            Ok(value)
         } else if self.at(&K::LBrace) && (structs || self.looks_like_struct()) {
             let literal = self.struct_expr(start, name, depth)?;
             if !structs { self.report_struct_in_condition(&literal.expr.span); }

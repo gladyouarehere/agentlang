@@ -236,12 +236,17 @@ fn every_emitted_code_is_registered() {
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(sorted.len(), registered.len(), "a code is registered twice");
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let source = std::fs::read_to_string(entry.unwrap().path()).unwrap();
-        for piece in source.split('"').skip(1).step_by(2) {
-            let code = piece.len() > 2 && (piece.starts_with("E_") || piece.starts_with("W_"))
-                && piece.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-            if code { assert!(registered.contains(&piece), "{piece} is emitted but not registered"); }
+    let mut dirs = vec![dir];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() { dirs.push(path); continue; }
+            let source = std::fs::read_to_string(path).unwrap();
+            for piece in source.split('"').skip(1).step_by(2) {
+                let code = piece.len() > 2 && (piece.starts_with("E_") || piece.starts_with("W_"))
+                    && piece.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+                if code { assert!(registered.contains(&piece), "{piece} is emitted but not registered"); }
+            }
         }
     }
 }

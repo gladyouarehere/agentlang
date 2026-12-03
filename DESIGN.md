@@ -242,7 +242,7 @@ Every parameter declares its mode, and **every call site repeats it**, so aliasi
    An `extern` is **not** a way to bind an arbitrary C symbol. It must match an entry of the **platform manifest** (§8.5) exactly — name, signature, capability (`E_EXTERN_UNKNOWN`, `E_EXTERN_SIG_MISMATCH`, `E_EXTERN_CAP_MISMATCH`). Parameters and results are scalars or `in str`. Imports without a capability are pure and may be called from pure code.
 5. **`patch`** — an atomic live-update transaction against a running cell:
    ```text
-   patch counter base #4be1c0a7 {
+   patch counter base #90e3ecb2 {
        // replaced or new struct / enum / fn / extern definitions
        // migrate blocks (§4.9)
        // cell members: state: T;   caps: [...];   invariant: e;
@@ -392,10 +392,10 @@ fn counter.step(inout s: CounterState, dt: f64) -> void {
 
 #### Live patch (`patch_v2.al`)
 
-The running process reports `ir_hash = 4be1c0a7…`, `state_type_hash = 9f3a8c12…`, `count = 420`. The agent adds a field and changes `step` **without restarting or losing `count`**:
+The running process reports `ir_hash = 90e3ecb2…`, `state_type_hash = 4151c2fb…`, `count = 420`. The agent adds a field and changes `step` **without restarting or losing `count`**:
 
 ```text
-patch counter base #4be1c0a7 {
+patch counter base #90e3ecb2 {
     struct CounterState {
         count: i64,
         step_size: i64,
@@ -405,8 +405,12 @@ patch counter base #4be1c0a7 {
     invariant: state.step_size > 0;
     invariant: state.multiplier >= 1;
 
-    migrate CounterState#9f3a8c12 -> CounterState (old) {
+    migrate CounterState#4151c2fb -> CounterState (old) {
         return CounterState { multiplier: 2, ..old };
+    }
+
+    fn counter.init() -> CounterState {
+        return CounterState { count: 0, step_size: 1, multiplier: 2 };
     }
 
     fn counter.step(inout s: CounterState, dt: f64) -> void {
@@ -601,18 +605,18 @@ counter.albundle/
   "compiler_version": "0.1.0",
   "target": { "triple": "x86_64-unknown-linux-gnu", "pointer_width": 64, "endian": "little" },
   "cell_name": "counter",
-  "ir_hash": "4be1c0a7…",
+  "ir_hash": "90e3ecb2…",
   "base_ir_hash": null,
   "bundle_hash": "71c0d5e2…",
   "binary": "cell-71c0d5e2a4b39f08.so",
   "state_type": "CounterState",
-  "state_type_hash": "9f3a8c12…",
+  "state_type_hash": "4151c2fb…",
   "state_size": 16,
   "state_align": 8,
   "caps": [],
   "imports": [],
   "types": {
-    "9f3a8c12…": {
+    "4151c2fb…": {
       "name": "CounterState", "kind": "struct", "copy": true, "size": 16, "align": 8,
       "doc": "Persistent state of the counter cell.",
       "fields": [
@@ -636,9 +640,12 @@ For a patch bundle, `base_ir_hash` is the base program and `"migration"` is `nul
 
 ```json
 {
-  "from_state_hash": "9f3a8c12…",
-  "to_state_hash": "c3d41e09…",
-  "plan": [ { "from_type": "CounterState", "from": "9f3a8c12…", "to_type": "CounterState", "to": "c3d41e09…", "kind": "user" } ]
+  "from_state_hash": "4151c2fb…",
+  "to_state_hash": "c601e43d…",
+  "plan": [
+    { "from_type": "i64", "from": "689621f2…", "to_type": "i64", "to": "689621f2…", "kind": "identity" },
+    { "from_type": "CounterState", "from": "4151c2fb…", "to_type": "CounterState", "to": "c601e43d…", "kind": "user" }
+  ]
 }
 ```
 

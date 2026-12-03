@@ -4,7 +4,9 @@ mod body;
 mod borrow;
 mod caps;
 mod consts;
+mod migrate;
 mod own;
+mod patch;
 mod platform;
 mod structure;
 mod types;
@@ -19,6 +21,8 @@ use al_syntax::{
 use serde_json::json;
 
 use body::{BUILTINS, Body, Extra, FRAME_LIMIT, OldCtx};
+pub use migrate::{CheckedBody, CheckedMigrate, MigrationPlan};
+pub use patch::{PatchOutcome, verify_patch};
 pub use platform::Platform;
 pub use structure::check_structure;
 use types::{Model, Ty};
@@ -153,11 +157,18 @@ pub struct UnitCheck {
 /// The body's calls are judged against `scope.effects`. A `migrate` body needs
 /// `al_ir::lower_migrate` first (see [`MigrateContext`]).
 pub fn check_body(ir: &ProgramIr, name: &str, params: &[Param], ret: Option<&str>, body: &Block, scope: &Scope) -> UnitCheck {
+    check_body_with(ir, name, params, ret, body, scope, None)
+}
+
+fn check_body_with(ir: &ProgramIr, name: &str, params: &[Param], ret: Option<&str>, body: &Block,
+    scope: &Scope, conversion: Option<&body::Conversion<'_>>) -> UnitCheck
+{
     let mut slot_of = HashMap::new();
     visit_block_exprs(body, |e| { let n = slot_of.len(); slot_of.insert(e as *const Expr as usize, n); });
     let Setup { model, old, mut types, mut slots } = Setup::new(ir, slot_of.len(), scope);
     let params: Vec<_> = params.iter().map(|p| (p, p.ty.span.clone())).collect();
     let mut b = Body::new(&model, old.as_ref(), &mut types, &slot_of, &mut slots, true);
+    b.conversion = conversion;
     let extras = extras(&mut b, scope, old.as_ref());
     let ret_ty = ret.map_or(Ty::Void, |r| b.spelled(r));
     b.unit = true;
@@ -352,7 +363,18 @@ codes![
     (E_DIV_ZERO_CONST, "Constant division by zero", "The divisor of / or % is a constant zero, which would always trap.", "x / 0", "Divide by a nonzero value."),
     (E_INDEX_OOB_CONST, "Constant index out of bounds", "A constant array index is not below the array length.", "let a: [i64; 2] = [0; 2]; a[2]", "Use an index below the length."),
     (E_LITERAL_RANGE, "Literal out of range", "The literal has no value of its type; a negated literal is checked as one constant.", "let x: u8 = 256;", "Use a literal that fits or a wider type."),
-    (E_MIGRATE_UNDERIVABLE, "Underivable migration", "A field filled by ..old has no old field of the same name, or no conversion exists from the old field's type.", "return S { ..old };", "Initialize the listed fields explicitly or add a migrate block for their types."),
+    (E_INTERNAL, "Invalid compiler state", "The compiler could not encode or reconstruct the verified program.", "A live IR without a complete cell manifest.", "Report this with the base IR and patch; no update was produced."),
+    (E_PATCH_CELL_MISMATCH, "Wrong patch target", "The patch must name the running cell.", "cell c { state: S; } / patch d base #12345678 {}", "Retarget the patch or select the correct process."),
+    (E_PATCH_STALE_BASE, "Stale patch base", "Another program is running at this target.", "c@12345678 / patch c base #deadbeef {}", "Read the live source before updating the base anchor."),
+    (E_PATCH_REMOVE_UNKNOWN, "Unknown removal", "No definition with this name and kind exists at this point in the merge.", "fn keep() -> void {} / remove fn gone;", "Remove the directive or correct its name and kind."),
+    (E_PATCH_INVARIANT_LIST, "Conflicting invariant edits", "A patch may clear invariants once or replace them, not both.", "invariant: true; / remove invariants; invariant: false;", "Keep just the clear or the replacement invariants."),
+    (E_PATCH_NOOP, "Patch changes nothing", "The merged program is identical to its base and no migration was supplied.", "c@12345678 / patch c base #12345678 {}", "Change a definition or supply a state repair."),
+    (E_PATCH_CAP_ESCALATION, "Patch needs an explicit grant", "The new ceiling requests capabilities outside the process grants.", "caps: []; / caps: [clock];", "Remove unnecessary capabilities or explicitly grant exactly those listed."),
+    (E_PATCH_BAD_HOOK_SIG, "Patch breaks a lifecycle hook", "Every lifecycle hook must accept the merged state type.", "state: S; / fn c.step(in s: S, dt: f64) -> void {}", "Use the expected hook signature."),
+    (E_PATCH_MISSING_MIGRATE, "Root state needs a migration", "No conversion builds the new root state from the old root.", "struct S { x: i64 } / struct S { x: i64, y: i64 }", "Provide a migrate block that constructs the new root."),
+    (E_MIGRATE_DUPLICATE, "Duplicate conversion", "Only one migrate block may define a given source and target pair.", "struct S { x: i64 } / two migrate S#12345678 -> S (old) blocks", "Keep one conversion for this pair."),
+    (W_MIGRATE_UNUSED, "Migration source outside state", "The old state contains no value of this source type.", "state: S; / migrate Unused#12345678 -> Unused (old) { return old; }", "Remove the unreachable migration."),
+    (E_MIGRATE_UNDERIVABLE, "Underivable migration", "A nested conversion or a field filled by ..old has no matching migration.", "struct S { x: i64 } / migrate S#12345678 -> S (old) { return S { ..old }; } after adding y", "Initialize the listed fields explicitly or add a migrate block for their types."),
     (E_NOT_COPY, "Owned value used as a copy", "An owned value cannot be passed by value, repeated, or copied out of a field, element or borrow; only whole bindings move.", "fn f(a: Arena<i64>) -> void {}", "Use a move or in parameter, or swap owned parts."),
     (E_MOVE_REQUIRED, "Move required", "An owned binding used as a value must be transferred explicitly.", "let b = a;", "Write move before the binding."),
     (E_USE_AFTER_MOVE, "Use after move", "The binding was moved; it holds no value afterwards, and assigning to it does not revive it.", "let b = move a; arena_len(in a)", "Use the binding that received the value."),

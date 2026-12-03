@@ -2,7 +2,7 @@
 //! borrows and mutability (§5.3) and the source frame bound (§5.1), in one structured walk.
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use al_ir::{DropPlan, TypeTable, qname};
+use al_ir::{DropPlan, TypeLayout, TypeTable, intern_type, qname};
 use al_syntax::{
     Arg, AssignOp, BinaryOp, Block, Diagnostic, Else, Expr, ExprKind, FloatLiteral, ForIter, IntegerLiteral, Mode,
     NamedType, Pattern, Primitive, QName, Span, Stmt, StmtKind, Type, TypeKind, UnaryOp,
@@ -15,7 +15,7 @@ use crate::{
     borrow::{Path, Step, overlap},
     consts, error,
     own::{Life, join},
-    types::{Model, Ty, array_len, cast_valid, intern, is_int, is_signed, parse_type},
+    types::{Model, Ty, array_len, ast_type, intern, is_int, is_signed, parse_type},
 };
 
 pub(crate) const FRAME_LIMIT: u64 = 64 * 1024;
@@ -43,6 +43,9 @@ pub(crate) struct OldCtx<'a> {
     pub model: Model,
     pub converts: &'a dyn Fn(&str, &str) -> bool,
 }
+
+/// A checked conversion use: expression preorder slot, optional spread field, and endpoints.
+pub(crate) type Conversion<'a> = dyn Fn(usize, Option<&str>, &Ty, &Ty) -> Result<(), Value> + 'a;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -103,6 +106,7 @@ pub(crate) struct Body<'a> {
     types: &'a mut TypeTable,
     slot_of: &'a HashMap<usize, usize>,
     slots: &'a mut [Option<String>],
+    pub(crate) conversion: Option<&'a Conversion<'a>>,
     pub diags: Vec<Diagnostic>,
     pub drops: DropPlan,
     warnings: bool,
@@ -138,7 +142,7 @@ impl<'a> Body<'a> {
     pub(crate) fn new(model: &'a Model, old: Option<&'a OldCtx<'a>>, types: &'a mut TypeTable,
         slot_of: &'a HashMap<usize, usize>, slots: &'a mut [Option<String>], warnings: bool) -> Self
     {
-        Body { model, old, types, slot_of, slots, diags: Vec::new(), drops: DropPlan::default(), warnings,
+        Body { model, old, types, slot_of, slots, conversion: None, diags: Vec::new(), drops: DropPlan::default(), warnings,
             bindings: Vec::new(), scopes: Vec::new(), loops: Vec::new(), life: Vec::new(), reachable: true,
             ret: Ty::Void, frame: Vec::new(), inouts: Vec::new(), moves: Vec::new(), reported: HashSet::new(),
             hoist: None, conditional: 0, loop_poison: Vec::new(), in_str: false, names: BTreeSet::new(), unit: false }
@@ -150,7 +154,7 @@ impl<'a> Body<'a> {
         for extra in extras {
             self.names.insert(extra.name.clone());
             self.declare(&extra.name, extra.ty.clone(), Kind::Extra, extra.mutable, &crate::types::dummy_span());
-            if extra.mutable { self.frame.push((8, 8)); }
+            if extra.mutable || extra.ty.mentions_old() { self.frame.push((8, 8)); }
         }
     }
 
@@ -202,7 +206,7 @@ impl<'a> Body<'a> {
 
     fn mismatch(&mut self, e: &Expr, found: &Ty, expected: &Ty) {
         let (found_s, expected_s) = (found.spelling(), expected.spelling());
-        let castable = cast_valid(self.model, found, expected, false);
+        let castable = self.cast_valid(found, expected, false);
         let d = self.report("E_TYPE_MISMATCH", &e.span, format!("Expected {expected_s}, found {found_s}"),
             json!({"expected": expected_s, "found": found_s}));
         if castable {
@@ -212,9 +216,25 @@ impl<'a> Body<'a> {
         }
     }
 
+    // Source types keep their generation for lowering; equal content identities
+    // still denote the same language type when checking arguments, arrays or patterns.
+    fn same_type(&self, a: &Ty, b: &Ty) -> bool {
+        if a == b { return true; }
+        if self.old.is_none() { return false; }
+        match (a, b) {
+            (Ty::Named { name, old: Some(hash) }, Ty::Named { name: other, old: None }) |
+            (Ty::Named { name: other, old: None }, Ty::Named { name, old: Some(hash) }) =>
+                name == other && self.model.types.get(name).is_some_and(|t| t.type_hash == *hash),
+            (Ty::Array(x, n), Ty::Array(y, m)) => n == m && self.same_type(x, y),
+            (Ty::Arena(x), Ty::Arena(y)) | (Ty::Option(x), Ty::Option(y)) => self.same_type(x, y),
+            (Ty::Handle(x), Ty::Handle(y)) => x.own_spelling() == y.own_spelling(),
+            _ => false,
+        }
+    }
+
     /// Report a mismatch unless either side is poison.
     fn check(&mut self, e: &Expr, found: &Ty, expected: &Ty) -> bool {
-        if found.is_error() || expected.is_error() || found == expected { return true; }
+        if found.is_error() || expected.is_error() || self.same_type(found, expected) { return true; }
         self.mismatch(e, found, expected);
         false
     }
@@ -257,7 +277,7 @@ impl<'a> Body<'a> {
 
     fn owned_binding(&self, id: usize) -> bool {
         let b = &self.bindings[id];
-        matches!(b.kind, Kind::Let | Kind::Param(Mode::Move | Mode::Value)) && !b.ty.is_error() && !self.model.is_copy(&b.ty)
+        matches!(b.kind, Kind::Let | Kind::Param(Mode::Move | Mode::Value)) && !b.ty.is_error() && !self.is_copy(&b.ty)
     }
 
     /// Live owned bindings of the scopes from `from` inward, in destruction order.
@@ -315,13 +335,64 @@ impl<'a> Body<'a> {
         }
     }
 
+    fn type_model(&self, ty: &Ty) -> &Model {
+        if ty.mentions_old() && let Some(old) = self.old { &old.model } else { self.model }
+    }
+
+    fn is_copy(&self, ty: &Ty) -> bool { self.type_model(ty).is_copy(ty) }
+
+    fn cast_valid(&self, from: &Ty, to: &Ty, truncate: bool) -> bool {
+        if truncate { return from.is_int() && to.is_int(); }
+        (from.is_numeric() && to.is_numeric())
+            || (*from == Ty::BOOL && to.is_int())
+            || (self.type_model(from).is_enum(from) && *to == Ty::U32)
+            || (*from == Ty::U32 && self.type_model(to).is_enum(to))
+    }
+
+    fn type_layout(&self, ty: &Ty) -> Option<&TypeLayout> {
+        self.types.get(&ty.spelling()).or_else(|| {
+            if ty.mentions_old() { self.old?.model.types.get(&ty.own_spelling()) } else { None }
+        })
+    }
+
+    fn intern(&mut self, ty: &Ty) -> bool {
+        if ty.is_error() { return false; }
+        if !ty.mentions_old() { return intern(self.types, ty); }
+        if self.type_layout(ty).is_some() { return true; }
+        let elem = match ty.element() {
+            Some(elem) => elem,
+            None => return false,
+        };
+        if !self.intern(elem) { return false; }
+        // Intern using the original element identities, not the merged ones or qualified spellings.
+        let mut table = TypeTable::new();
+        let mut child = Some(elem);
+        while let Some(ty) = child {
+            let layout = self.type_layout(ty).unwrap();
+            table.insert(layout.name.clone(), layout.clone());
+            child = ty.element();
+        }
+        let ast = ast_type(ty).unwrap();
+        if intern_type(&mut table, &ast).is_err() { return false; }
+        self.types.insert(ty.spelling(), table.remove(&ty.own_spelling()).unwrap());
+        true
+    }
+
+    fn inferred(&mut self, ty: Ty, span: &Span) -> Ty {
+        if ty.is_error() { return ty; }
+        if self.intern(&ty) { return ty; }
+        if self.unit {
+            self.report("E_TARGET_UNSUPPORTED", span, format!("Cannot lay out {}", ty.spelling()), json!({"type":ty.spelling()}));
+        }
+        Ty::Error
+    }
+
     fn layout(&self, ty: &Ty) -> Option<(u64, u64)> {
-        if let Some(old) = self.old && ty.spelling() != ty.own_spelling() { return old.model.layout(ty); }
-        self.types.get(&ty.spelling()).map(|t| (u64::from(t.size), u64::from(t.align)))
+        self.type_layout(ty).map(|t| (u64::from(t.size), u64::from(t.align)))
     }
 
     fn set(&mut self, e: &Expr, ty: &Ty) {
-        if ty.is_error() || !intern(self.types, ty) { return; }
+        if !self.intern(ty) { return; }
         if let Some(&slot) = self.slot_of.get(&(e as *const Expr as usize)) { self.slots[slot] = Some(ty.spelling()); }
     }
 
@@ -358,7 +429,7 @@ impl<'a> Body<'a> {
     fn stmt(&mut self, s: &'a Stmt) {
         match &s.kind {
             StmtKind::Let { mutable, name, ty, value } => {
-                let annotated = ty.as_ref().map(|t| self.resolve(t));
+                let annotated = ty.as_ref().map(|t| self.written(t));
                 let found = self.with_hoist(Some(s), |b| b.value(value, annotated.as_ref(), STORE));
                 let ty = match annotated {
                     Some(annotated) => { self.check(value, &found, &annotated); annotated }
@@ -398,7 +469,7 @@ impl<'a> Body<'a> {
                         }
                     }
                 });
-                let var = self.model.valid_or(var, self.types);
+                let var = self.inferred(var, &s.span);
                 self.frame_local(&var);
                 self.looping(|b| {
                     b.declare(name, var, Kind::Loop, false, s.diagnostic_span());
@@ -494,7 +565,7 @@ impl<'a> Body<'a> {
         match op {
             AssignOp::Set => {
                 self.check(value, &found, &p.ty);
-                if !p.ty.is_error() && !self.model.is_copy(&p.ty) { self.drops.assignments.insert(s.span.start); }
+                if !p.ty.is_error() && !self.is_copy(&p.ty) { self.drops.assignments.insert(s.span.start); }
             }
             AssignOp::Compound(op) => {
                 if p.ty.is_error() { return; }
@@ -517,7 +588,7 @@ impl<'a> Body<'a> {
         let ty = self.with_hoist(Some(s), |b| b.value(value, None, OPERAND));
         let variants: Option<Vec<String>> = match &ty {
             Ty::Option(_) => Some(vec!["Some".into(), "None".into()]),
-            Ty::Named { name, old } => self.enum_variants(name, old.is_some()).cloned(),
+            Ty::Named { name, old } if self.type_model(&ty).is_enum(&ty) => self.enum_variants(name, old.is_some()).cloned(),
             Ty::Error => None,
             _ => {
                 self.report("E_TYPE_MISMATCH", &value.span, format!("match needs an enum or Option, found {}", ty.spelling()),
@@ -581,9 +652,10 @@ impl<'a> Body<'a> {
     fn pattern_variant(&mut self, arm: &al_syntax::MatchArm, n: &NamedType, v: &str, ty: &Ty, valid: &mut bool) -> Option<String> {
         let hash_len = n.hash.as_ref().map_or(0, |h| h.len() + 1);
         let pattern = offset(&arm.span, 0, n.name.len() + hash_len + 2 + v.len());
-        let enum_ty = self.variant_type(n, &offset(&arm.span, n.name.len(), hash_len));
+        let name_span = arm.part(0).cloned().unwrap_or_else(|| offset(&arm.span, 0, n.name.len()));
+        let enum_ty = self.variant_type(n, &name_span);
         if enum_ty.is_error() || ty.is_error() { *valid &= !enum_ty.is_error(); return None; }
-        if enum_ty != *ty {
+        if !self.same_type(&enum_ty, ty) {
             *valid = false;
             self.report("E_TYPE_MISMATCH", &pattern, format!("Pattern of {} does not match {}", enum_ty.spelling(), ty.spelling()),
                 json!({"expected": ty.spelling(), "found": enum_ty.spelling()}));
@@ -600,20 +672,29 @@ impl<'a> Body<'a> {
         Some(v.into())
     }
 
-    /// The enum named in a variant path or pattern, or poison after a diagnostic.
-    fn variant_type(&mut self, n: &NamedType, hash_span: &Span) -> Ty {
+    /// Resolve a variant's type or a qualified annotation.
+    fn variant_type(&mut self, n: &NamedType, span: &Span) -> Ty {
         match &n.hash {
-            None => self.model.named(&n.name),
+            None => {
+                let ty = self.model.named(&n.name);
+                if ty.is_error() && self.unit {
+                    self.report("E_UNKNOWN_TYPE", span, format!("Unknown type {}", n.name), json!({"name": n.name}));
+                }
+                ty
+            }
             Some(prefix) => match self.old {
                 None => {
-                    self.report("E_MIGRATE_ONLY_SYNTAX", hash_span, format!("{}#{prefix} names a type of the base program; it is only valid in a migrate block", n.name),
+                    self.report("E_MIGRATE_ONLY_SYNTAX", span, format!("{}#{prefix} names a type of the base program; it is only valid in a migrate block", n.name),
                         json!({"form": "old type", "name": n.name}));
                     Ty::Error
                 }
-                Some(old) => match old.model.named(&n.name) {
-                    Ty::Named { old: Some(hash), .. } if hash.starts_with(prefix.as_str()) => old.model.named(&n.name),
-                    _ => Ty::Error,
-                },
+                Some(old) => {
+                    let ty = old.model.named(&n.name);
+                    match &ty {
+                        Ty::Named { old: Some(hash), .. } if hash.starts_with(prefix.as_str()) => ty,
+                        _ => Ty::Error,
+                    }
+                }
             },
         }
     }
@@ -626,12 +707,11 @@ impl<'a> Body<'a> {
         ty
     }
 
-    /// A type of the checked program written in source, without `Name#hash`. Programs were
-    /// validated by `al_ir::lower`, so only units report invalid types here.
+    /// Resolve a source type, including qualified base types in migration bodies.
     fn written(&mut self, ty: &Type) -> Ty {
         let elem = |b: &mut Self, t: &Type, code: &'static str, what: &str| {
             let e = b.written(t);
-            if e.is_error() || b.model.is_copy(&e) { return e; }
+            if e.is_error() || b.is_copy(&e) { return e; }
             if b.unit {
                 b.report(code, &t.span, format!("{what} elements must be Copy, found {}", e.spelling()), json!({"type": e.spelling()}));
             }
@@ -647,6 +727,9 @@ impl<'a> Body<'a> {
                 return Ty::Error;
             }
             TypeKind::Named(n) => {
+                if let Some(hash) = &n.hash {
+                    return self.variant_type(n, &tail(&ty.span, hash.len() + 1));
+                }
                 let t = self.model.named(&n.name);
                 if t.is_error() && self.unit {
                     self.report("E_UNKNOWN_TYPE", &ty.span, format!("Unknown type {}", n.name), json!({"name": n.name}));
@@ -669,37 +752,9 @@ impl<'a> Body<'a> {
             TypeKind::Option(t) => Ty::Option(Box::new(elem(self, t, "E_OPTION_ELEM_NOT_COPY", "Option"))),
             TypeKind::Handle(t) => Ty::Handle(Box::new(self.written(t))),
         };
-        self.model.valid_or(resolved, self.types)
+        self.inferred(resolved, &ty.span)
     }
 
-    /// Resolve a type written in a body: `Name#hash` needs a migration context.
-    fn resolve(&mut self, ty: &Type) -> Ty {
-        let mut hashed = None;
-        let mut cursor = ty;
-        loop {
-            match &cursor.kind {
-                TypeKind::Named(n) if n.hash.is_some() => { hashed = Some(cursor); break; }
-                TypeKind::Array(t, _) | TypeKind::Arena(t) | TypeKind::Handle(t) | TypeKind::Option(t) => cursor = t,
-                _ => break,
-            }
-        }
-        let Some(hashed) = hashed else { return self.written(ty) };
-        let TypeKind::Named(n) = &hashed.kind else { unreachable!() };
-        let hash_len = n.hash.as_ref().map_or(0, |h| h.len() + 1);
-        let inner = self.variant_type(n, &tail(&hashed.span, hash_len));
-        let Some(old) = self.old else { return Ty::Error };
-        fn rebuild(ty: &Type, inner: &Ty) -> Option<Ty> {
-            Some(match &ty.kind {
-                TypeKind::Named(_) => inner.clone(),
-                TypeKind::Array(t, n) => Ty::Array(Box::new(rebuild(t, inner)?), array_len(n)?),
-                TypeKind::Arena(t) => Ty::Arena(Box::new(rebuild(t, inner)?)),
-                TypeKind::Handle(t) => Ty::Handle(Box::new(rebuild(t, inner)?)),
-                TypeKind::Option(t) => Ty::Option(Box::new(rebuild(t, inner)?)),
-                _ => return None,
-            })
-        }
-        rebuild(ty, &inner).map_or(Ty::Error, |t| old.model.valid(t))
-    }
 
     // ----- expressions ---------------------------------------------------------------------------
 
@@ -733,23 +788,31 @@ impl<'a> Body<'a> {
             ExprKind::Call(q, args) => self.call(e, q, args, expected),
             ExprKind::Variant(n, v) => self.variant(e, n, v),
             ExprKind::Struct { name, fields, rest } => self.struct_literal(e, name, fields, rest.as_deref()),
-            ExprKind::Array(items) => self.array(items, expected),
+            ExprKind::Array(items) => self.array(e, items, expected),
             ExprKind::Repeat(item, count) => {
                 let elem = expected.and_then(|t| if let Ty::Array(t, _) = t { Some((**t).clone()) } else { None });
                 let ty = self.value(item, elem.as_ref(), Ctx { in_place: false, consume: false });
                 if let Some(elem) = &elem { self.check(item, &ty, elem); }
-                if !self.model.is_copy(&ty) {
+                if !self.is_copy(&ty) {
                     self.report("E_NOT_COPY", &item.span, format!("The element of a repeat array must be Copy, found {}", ty.spelling()),
                         json!({"type": ty.spelling()}));
                     Ty::Error
                 } else {
-                    match array_len(count) { Some(n) if !ty.is_error() => self.model.valid_or(Ty::Array(Box::new(ty), n), self.types), _ => Ty::Error }
+                    match array_len(count) {
+                        Some(n) => self.inferred(Ty::Array(Box::new(ty), n), &e.span),
+                        None => {
+                            if self.unit {
+                                self.report("E_ARRAY_LEN_ZERO", e.diagnostic_span(), "Array lengths are between 1 and 2^32 - 1", json!({"length": count.digits}));
+                            }
+                            Ty::Error
+                        }
+                    }
                 }
             }
             ExprKind::Cast { truncate, ty, value } => {
-                let target = self.resolve(ty);
+                let target = self.written(ty);
                 let found = self.value(value, None, OPERAND);
-                if !target.is_error() && !found.is_error() && !cast_valid(self.model, &found, &target, *truncate) {
+                if !target.is_error() && !found.is_error() && !self.cast_valid(&found, &target, *truncate) {
                     let kind = if *truncate { "truncate" } else { "cast" };
                     self.report("E_CAST_INVALID", &e.span, format!("Cannot {kind} {} to {}", found.spelling(), target.spelling()),
                         json!({"from": found.spelling(), "to": target.spelling(), "conversion": kind}));
@@ -762,12 +825,12 @@ impl<'a> Body<'a> {
                 if let Some(elem) = &elem { self.check(inner, &ty, elem); }
                 if ty.is_error() {
                     Ty::Error
-                } else if !self.model.is_copy(&ty) {
+                } else if !self.is_copy(&ty) {
                     self.report("E_OPTION_ELEM_NOT_COPY", &inner.span, format!("Option payloads must be Copy, found {}", ty.spelling()),
                         json!({"type": ty.spelling()}));
                     Ty::Error
                 } else {
-                    self.model.valid_or(Ty::Option(Box::new(ty)), self.types)
+                    self.inferred(Ty::Option(Box::new(ty)), &e.span)
                 }
             }
             ExprKind::None => match expected {
@@ -899,7 +962,7 @@ impl<'a> Body<'a> {
                 if !self.check(second, second_ty, first) || lt.is_error() { return Ty::Error; }
                 let wanted = if comparison {
                     let equality = matches!(op, Eq | Ne)
-                        && (lt == Ty::BOOL || matches!(lt, Ty::Handle(_)) || self.model.is_enum(&lt) || matches!(lt, Ty::Named { old: Some(_), .. }) && self.is_old_enum(&lt));
+                        && (lt == Ty::BOOL || matches!(lt, Ty::Handle(_)) || self.type_model(&lt).is_enum(&lt));
                     (!lt.is_numeric() && !equality).then_some(if matches!(op, Eq | Ne) {
                         "a number, bool, enum or handle type"
                     } else {
@@ -919,10 +982,6 @@ impl<'a> Body<'a> {
         }
     }
 
-    fn is_old_enum(&self, ty: &Ty) -> bool {
-        matches!(ty, Ty::Named { name, old: Some(_) } if self.old.is_some_and(|o| o.model.enums.contains_key(name)))
-    }
-
     fn divisor(&mut self, op: BinaryOp, r: &Expr, ty: &Ty) {
         if !matches!(op, BinaryOp::Div | BinaryOp::Rem) { return; }
         if let Some(p) = ty.prim().filter(|p| is_int(*p)) && consts::const_int(r, p) == Some(0) {
@@ -931,8 +990,7 @@ impl<'a> Body<'a> {
     }
 
     fn variant(&mut self, e: &Expr, n: &NamedType, v: &str) -> Ty {
-        let hash_len = n.hash.as_ref().map_or(0, |h| h.len() + 1);
-        let ty = self.variant_type(n, &offset(&e.span, n.name.len(), hash_len));
+        let ty = self.variant_type(n, e.part(0).unwrap_or(&e.span));
         if ty.is_error() { return Ty::Error; }
         let Some(variants) = self.enum_variants(&n.name, n.hash.is_some()).cloned() else {
             self.report("E_UNKNOWN_VARIANT", &tail(&e.span, v.len()), format!("{} is not an enum", n.name),
@@ -969,13 +1027,15 @@ impl<'a> Body<'a> {
         let Some(declared) = declared else {
             if self.model.enums.contains_key(name) {
                 self.report("E_TYPE_MISMATCH", &e.span, format!("{name} is an enum, not a struct"), json!({"expected": "a struct", "found": name}));
+            } else if self.unit {
+                self.report("E_UNKNOWN_TYPE", &e.span, format!("Unknown type {name}"), json!({"name": name}));
             }
             return Ty::Error;
         };
         let missing: Vec<_> = declared.iter().filter(|(f, _)| !seen.contains(f.as_str())).collect();
         if let Some(rest) = rest {
             let span = e.part(fields.len()).cloned().unwrap_or_else(|| e.span.clone());
-            self.rest(&span, rest, &missing);
+            self.rest(e, &span, rest, &missing);
         } else if !missing.is_empty() {
             let names: Vec<_> = missing.iter().map(|(f, _)| f.as_str()).collect();
             self.report("E_MISSING_FIELD", &e.span, format!("{name} literal is missing {}", names.join(", ")),
@@ -985,7 +1045,7 @@ impl<'a> Body<'a> {
     }
 
     /// `..old`: every remaining field is derived from the base-program value of the same name.
-    fn rest(&mut self, span: &Span, rest: &str, missing: &[&(String, Ty)]) {
+    fn rest(&mut self, e: &Expr, span: &Span, rest: &str, missing: &[&(String, Ty)]) {
         let Some(old) = self.old else {
             self.report("E_MIGRATE_ONLY_SYNTAX", span, format!("..{rest} is only valid in a migrate block"),
                 json!({"form": "struct spread", "name": rest}));
@@ -996,9 +1056,10 @@ impl<'a> Body<'a> {
             return;
         };
         self.bindings[id].used = true;
-        let source = self.bindings[id].ty.clone();
-        let fields = match &source {
-            Ty::Named { name, old: Some(_) } => old.model.structs.get(name).cloned(),
+        self.check_live(id, e);
+        let source = &self.bindings[id].ty;
+        let fields = match source {
+            Ty::Named { name, old: Some(_) } => old.model.structs.get(name),
             Ty::Error => return,
             _ => None,
         };
@@ -1007,18 +1068,38 @@ impl<'a> Body<'a> {
                 json!({"expected": "a base-program struct", "found": source.spelling()}));
             return;
         };
-        let underivable: Vec<_> = missing.iter().filter(|(field, to)| {
-            !to.is_error() && !fields.iter().find(|(f, _)| f == field).is_some_and(|(_, from)| self.converts(from, to))
-        }).map(|(f, _)| f.clone()).collect();
+        let mut underivable = Vec::new();
+        let mut failures = serde_json::Map::new();
+        for (field, to) in missing.iter().copied().filter(|(_, ty)| !ty.is_error()) {
+            let result = if let Some((_, from)) = fields.iter().find(|(f, _)| f == field) {
+                self.convert(e, Some(field), from, to)
+            } else {
+                Err(json!({"reason":"missing", "to":to.spelling()}))
+            };
+            if let Err(details) = result && !details.is_null() {
+                underivable.push(field);
+                failures.insert(field.clone(), details);
+            }
+        }
         if !underivable.is_empty() {
-            self.report("E_MIGRATE_UNDERIVABLE", span, format!("No migration derives {}", underivable.join(", ")),
-                json!({"fields": underivable}));
+            self.report("E_MIGRATE_UNDERIVABLE", span, format!("No migration derives {}", underivable.iter().map(|f| f.as_str()).collect::<Vec<_>>().join(", ")),
+                json!({"fields": underivable, "failures": failures}));
         }
     }
 
-    fn converts(&self, from: &Ty, to: &Ty) -> bool {
-        if from.is_error() || to.is_error() || matches!((from, to), (Ty::Prim(a), Ty::Prim(b)) if a == b) { return true; }
-        self.old.is_some_and(|old| (old.converts)(&from.own_spelling(), &to.spelling()))
+    fn convert(&self, e: &Expr, field: Option<&str>, from: &Ty, to: &Ty) -> Result<(), Value> {
+        if from.is_error() || to.is_error() { return Ok(()); }
+        if let Some(plan) = self.conversion {
+            let slot = self.slot_of[&(e as *const Expr as usize)];
+            return plan(slot, field, from, to);
+        }
+        if matches!((from, to), (Ty::Prim(a), Ty::Prim(b)) if a == b)
+            || self.old.is_some_and(|old| (old.converts)(&from.own_spelling(), &to.spelling()))
+        {
+            Ok(())
+        } else {
+            Err(json!({"from": from.own_spelling(), "to": to.spelling()}))
+        }
     }
 
     fn migrate(&mut self, e: &'a Expr, inner: &'a Expr, expected: Option<&Ty>) -> Ty {
@@ -1026,21 +1107,27 @@ impl<'a> Body<'a> {
             self.report("E_MIGRATE_ONLY_SYNTAX", &e.span, "migrate(…) is only valid in a migrate block", json!({"form": "migrate"}));
             return Ty::Error;
         }
-        let p = self.place(inner, Access::Read);
+        let (mark_inout, mark_move) = (self.inouts.len(), self.moves.len());
+        let p = self.place(inner, Access::Deferred);
+        if let Some(path) = p.path {
+            let moved_here = self.moves[mark_move..].iter().any(|(id, _)| *id == path.root);
+            if !moved_here && let Some(root) = root_name(inner) { self.check_live(path.root, root); }
+            self.exclusivity("migrate", &[(0, path, Mode::In)], std::slice::from_ref(&inner.span), mark_inout, mark_move);
+        }
         let Some(target) = expected.filter(|t| !t.is_error()).cloned() else {
             if expected.is_none() {
                 self.report("E_TYPE_ANNOTATION_NEEDED", &e.span, "The target type of migrate(…) is not known here", json!({"expression": "migrate"}));
             }
             return Ty::Error;
         };
-        if !self.converts(&p.ty, &target) {
+        if let Err(details) = self.convert(e, None, &p.ty, &target) && !details.is_null() {
             self.report("E_MIGRATE_UNDERIVABLE", &e.span, format!("No migration from {} to {}", p.ty.own_spelling(), target.spelling()),
-                json!({"from": p.ty.own_spelling(), "to": target.spelling()}));
+                details);
         }
         target
     }
 
-    fn array(&mut self, items: &'a [Expr], expected: Option<&Ty>) -> Ty {
+    fn array(&mut self, e: &Expr, items: &'a [Expr], expected: Option<&Ty>) -> Ty {
         let mut elem = expected.and_then(|t| if let Ty::Array(t, _) = t { Some((**t).clone()) } else { None });
         let first = if elem.is_none() { items.iter().position(|i| !flexible(i)).filter(|&k| k > 0) } else { None };
         let mut tys = vec![None; items.len()];
@@ -1059,8 +1146,8 @@ impl<'a> Body<'a> {
             tys[i] = Some(ty);
         }
         match elem {
-            Some(t) if !t.is_error() && tys.iter().flatten().all(|x| x.is_error() || *x == t) => {
-                self.model.valid_or(Ty::Array(Box::new(t), items.len() as u32), self.types)
+            Some(t) if !t.is_error() && tys.iter().flatten().all(|x| x.is_error() || self.same_type(x, &t)) => {
+                self.inferred(Ty::Array(Box::new(t), items.len() as u32), &e.span)
             }
             _ => Ty::Error,
         }
@@ -1088,7 +1175,7 @@ impl<'a> Body<'a> {
             self.report("E_PARTIAL_MOVE", &e.span, format!("Cannot move out of borrowed {name}"), json!({"place": name}));
             return ty;
         }
-        if self.model.is_copy(&ty) {
+        if self.is_copy(&ty) {
             let d = self.report("E_TYPE_MISMATCH", &e.span, format!("move applies to owned values; {} is Copy", ty.spelling()),
                 json!({"expected": "an owned type", "found": ty.spelling()}));
             d.fixes.push(Fix { span: between(&e.span, &place.span), replacement: String::new(), description: "Remove move".into() });
@@ -1115,7 +1202,7 @@ impl<'a> Body<'a> {
 
     /// Ownership of a place used as a value.
     fn read_place(&mut self, e: &Expr, ty: &Ty, ctx: Ctx) {
-        if !ctx.consume || ty.is_error() || self.model.is_copy(ty) { return; }
+        if !ctx.consume || ty.is_error() || self.is_copy(ty) { return; }
         let movable = match &e.kind {
             ExprKind::Name(n) => self.lookup(n).is_some_and(|id| matches!(self.bindings[id].kind, Kind::Let | Kind::Param(Mode::Move))),
             _ => false,
@@ -1394,8 +1481,8 @@ impl<'a> Body<'a> {
             },
             "arena_alloc" | "arena_free" | "arena_contains" | "arena_get" | "arena_len" => match &tys[0] {
                 Ty::Arena(t) => match name {
-                    "arena_alloc" => self.model.valid_or(Ty::Handle(t.clone()), self.types),
-                    "arena_get" => self.model.valid_or(Ty::Option(t.clone()), self.types),
+                    "arena_alloc" => self.inferred(Ty::Handle(t.clone()), &e.span),
+                    "arena_get" => self.inferred(Ty::Option(t.clone()), &e.span),
                     "arena_len" => Ty::USIZE,
                     _ => Ty::BOOL,
                 },
@@ -1422,13 +1509,6 @@ fn builtin_expected(name: &str, i: usize, tys: &[Ty], expected: Option<&Ty>) -> 
         ("swap", 1) => Some(tys[0].clone()).filter(|t| !t.is_error()),
         (n, _) if n.starts_with("wrapping_") => Some(tys[1 - i].clone()).filter(|t| !t.is_error()).or_else(|| expected.cloned()),
         _ => None,
-    }
-}
-
-impl Model {
-    /// A composite inferred by the checker, interned into the table, or poison.
-    pub(crate) fn valid_or(&self, ty: Ty, types: &mut TypeTable) -> Ty {
-        if intern(types, &ty) { ty } else { Ty::Error }
     }
 }
 

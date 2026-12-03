@@ -1,4 +1,5 @@
 use al_syntax::*;
+use al_syntax::diag::Fix;
 use serde_json::json;
 use std::collections::BTreeMap;
 use crate::{ProgramIr, diagnostic, walk};
@@ -35,16 +36,27 @@ pub fn lower_migrate(decl: &PatchItem, new: &ProgramIr, old: &ProgramIr)
         };
         let mut d = diagnostic(code, span, message);
         d.details = json!({"type":n.name, "expected":id, "actual":prefix});
+        if let Some(id) = id && !prefix.is_empty() && span.end.checked_sub(span.start) == Some(prefix.len() + 1) {
+            d.fixes.push(Fix { span: span.clone(), replacement: format!("#{id}"), description: "Use the base program's type hash".into() });
+        }
         diagnostics.push(d);
     };
-    resolve(from, &decl.span);
+    resolve(from, decl.part(0).unwrap_or(&decl.span));
     let mut expression_types = Vec::new();
     walk::block(body, &mut |event| match event {
         walk::Event::Expr(_) => expression_types.push(None),
         walk::Event::Old(n, span) if n.hash.is_some() => resolve(n, span),
         walk::Event::Type(mut t) => loop {
             match &t.kind {
-                TypeKind::Named(n) if n.hash.is_some() => { resolve(n, &t.span); break; }
+                TypeKind::Named(n) => {
+                    if let Some(hash) = &n.hash {
+                        let len = hash.len() + 1;
+                        let span = Span { start: t.span.end.saturating_sub(len), line: t.span.end_line,
+                            col: t.span.end_col.saturating_sub(len), ..t.span.clone() };
+                        resolve(n, &span);
+                    }
+                    break;
+                }
                 TypeKind::Array(child, _) | TypeKind::Arena(child) | TypeKind::Option(child) | TypeKind::Handle(child) => t = child,
                 _ => break,
             }

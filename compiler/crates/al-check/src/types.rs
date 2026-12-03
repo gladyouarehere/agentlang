@@ -59,11 +59,18 @@ impl Ty {
         }
     }
 
-    fn mentions_old(&self) -> bool {
+    pub(crate) fn mentions_old(&self) -> bool {
         match self {
             Ty::Named { old, .. } => old.is_some(),
             Ty::Array(t, _) | Ty::Arena(t) | Ty::Handle(t) | Ty::Option(t) => t.mentions_old(),
             _ => false,
+        }
+    }
+
+    pub(crate) fn element(&self) -> Option<&Ty> {
+        match self {
+            Ty::Array(t, _) | Ty::Arena(t) | Ty::Handle(t) | Ty::Option(t) => Some(t),
+            _ => None,
         }
     }
 
@@ -186,11 +193,6 @@ impl Model {
         matches!(ty, Ty::Named { name, .. } if self.enums.contains_key(name))
     }
 
-    /// Size and alignment of a type with a layout.
-    pub(crate) fn layout(&self, ty: &Ty) -> Option<(u64, u64)> {
-        let t = self.types.get(&ty.own_spelling())?;
-        Some((u64::from(t.size), u64::from(t.align)))
-    }
 }
 
 pub(crate) fn array_len(n: &IntegerLiteral) -> Option<u32> {
@@ -211,7 +213,7 @@ pub(crate) fn ast_type(ty: &Ty) -> Option<Type> {
     let wrap = |t: &Ty| ast_type(t).map(Box::new);
     let kind = match ty {
         Ty::Prim(p) => TypeKind::Primitive(*p),
-        Ty::Named { name, old: None } => TypeKind::Named(NamedType { name: name.clone(), hash: None }),
+        Ty::Named { name, .. } => TypeKind::Named(NamedType { name: name.clone(), hash: None }),
         Ty::Array(t, n) => TypeKind::Array(wrap(t)?, IntegerLiteral { digits: n.to_string(), radix: Radix::Decimal, suffix: None }),
         Ty::Arena(t) => TypeKind::Arena(wrap(t)?),
         Ty::Handle(t) => TypeKind::Handle(wrap(t)?),
@@ -226,7 +228,6 @@ pub(crate) fn intern(types: &mut TypeTable, ty: &Ty) -> bool {
     match ty {
         Ty::Str | Ty::Void => true,
         Ty::Error => false,
-        _ if ty.mentions_old() => true,
         _ => types.contains_key(&ty.spelling()) || ast_type(ty).is_some_and(|t| intern_type(types, &t).is_ok()),
     }
 }
@@ -239,11 +240,3 @@ pub(crate) fn parse_type(spelling: &str) -> Option<Type> {
     Some(s.fields.pop()?.kind.1)
 }
 
-/// Explicit conversions of §4.8.
-pub(crate) fn cast_valid(model: &Model, from: &Ty, to: &Ty, truncate: bool) -> bool {
-    if truncate { return from.is_int() && to.is_int(); }
-    (from.is_numeric() && to.is_numeric())
-        || (*from == Ty::BOOL && to.is_int())
-        || (model.is_enum(from) && *to == Ty::U32)
-        || (*from == Ty::U32 && model.is_enum(to))
-}
