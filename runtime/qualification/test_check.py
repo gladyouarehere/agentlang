@@ -52,6 +52,76 @@ class InterpretationTest(unittest.TestCase):
         body = ['push   %rbx', 'sub    $0x20,%rsp', 'add    $0x20,%rsp', 'pop    %rbx', 'ret']
         self.assertEqual(bound({'entry': body}), 8 + 0x20 + RED_ZONE)
 
+    def test_frame_and_stack_accesses_share_one_physical_bound(self):
+        # %rbp = entry - 8, %rsp = entry - 8 - 0x40: -0xc0(%rbp) and -0x80(%rsp)
+        # name the same byte, the last one of the red zone.
+        frame = ['push   %rbp', 'mov    %rsp,%rbp', 'sub    $0x40,%rsp']
+        tail = ['leave', 'ret']
+        for access in ('mov    %rax,-0xc0(%rbp)', 'mov    %rax,-0x80(%rsp)'):
+            with self.subTest(access):
+                self.assertEqual(bound({'entry': frame + [access] + tail}), 8 + 0x40 + RED_ZONE)
+        # One byte further down is outside the bound either way.
+        for access in ('mov    %rax,-0xc1(%rbp)', 'mov    %rax,-0x81(%rsp)'):
+            with self.subTest(access):
+                with self.assertRaisesRegex(Unbounded, 'below the stack pointer'):
+                    bound({'entry': frame + [access] + tail})
+        # A frame pointer set from %rsp by lea, or moved by add/sub, keeps its depth.
+        body = ['sub    $0x60,%rsp', 'lea    0x20(%rsp),%rbp', 'sub    $0x10,%rbp',
+                'mov    %rax,-0x90(%rbp)', 'add    $0x60,%rsp', 'ret']
+        self.assertEqual(bound({'entry': body}), 0x60 + RED_ZONE)
+        body[3] = 'mov    %rax,-0x91(%rbp)'
+        with self.assertRaises(Unbounded):
+            bound({'entry': body})
+
+    def test_frame_access_after_the_frame_is_released(self):
+        # The frame pointer still names the released locals, now beyond the red zone.
+        body = ['push   %rbp', 'mov    %rsp,%rbp', 'sub    $0x100,%rsp', 'add    $0x100,%rsp',
+                'mov    -0x90(%rbp),%rax', 'pop    %rbp', 'ret']
+        with self.assertRaisesRegex(Unbounded, 'below the stack pointer'):
+            bound({'entry': body})
+
+    def test_ordinary_frame_references_stay_bounded(self):
+        # Locals, saved registers, the return address and stack arguments.
+        body = ['push   %rbp', 'mov    %rsp,%rbp', 'push   %rbx', 'sub    $0x28,%rsp',
+                'mov    %rdi,-0x30(%rbp)', 'lea    -0x30(%rbp),%rdi', 'mov    -0x8(%rbp),%rbx',
+                'mov    0x8(%rbp),%rax', 'mov    0x10(%rbp),%rax', 'cmpq   $0x0,-0x18(%rbp)',
+                'mov    -0x8(%rbp),%rbx', 'leave', 'ret']
+        self.assertEqual(bound({'entry': body}), 8 + 8 + 0x28 + RED_ZONE)
+        # %rbp as a general register (no frame pointer) addresses data, not the stack.
+        body = ['push   %rbp', 'mov    %rdi,%rbp', 'mov    -0x1000(%rbp),%rax', 'pop    %rbp', 'ret']
+        self.assertEqual(bound({'entry': body}), 8 + RED_ZONE)
+        # So does a callee-saved %rbp reloaded from its stack slot.
+        body = ['sub    $0x18,%rsp', 'mov    %rbp,0x8(%rsp)', 'mov    %rsi,%rbp', 'mov    -0x400(%rbp),%rax',
+                'mov    0x8(%rsp),%rbp', 'add    $0x18,%rsp', 'ret']
+        self.assertEqual(bound({'entry': body}), 0x18 + RED_ZONE)
+
+    def test_unprovable_stack_addresses_have_no_bound(self):
+        frame = ['push   %rbp', 'mov    %rsp,%rbp', 'sub    $0x40,%rsp']
+        tail = ['leave', 'ret']
+        cases = {
+            'indexed stack access': ['mov    0x10(%rsp,%rax,8),%rdx'],
+            'indexed frame access': ['mov    -0x20(%rbp,%rax,8),%rdx'],
+            'frame pointer as index': ['mov    (%rax,%rbp,1),%rdx'],
+            'partial-width base': ['addr32 mov -0x8(%ebp),%eax'],
+            'realigned frame pointer': ['and    $0xffffffffffffffe0,%rbp', 'mov    %rax,-0x8(%rbp)'],
+            'stack pointer copied with offset unknown': ['mov    %rsp,%rbp', 'or     %rax,%rbp',
+                                                         'mov    %rax,(%rbp)'],
+            'stack-derived frame pointer by index': ['lea    (%rsp,%rax,1),%rbp', 'mov    %rax,(%rbp)'],
+            'truncated stack address': ['lea    -0x10(%rsp),%ebp', 'mov    %rax,(%rbp)'],
+        }
+        for name, insns in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(Unbounded):
+                    bound({'entry': frame + insns + tail})
+        # Without a stack-derived %rbp the same instructions address data.
+        self.assertEqual(bound({'entry': ['mov    (%rax,%rbp,1),%rdx', 'ret']}), RED_ZONE)
+        # Nor does a stack address computed into %rbp outside a frame.
+        with self.assertRaises(Unbounded):
+            bound({'entry': ['lea    -0x10(%rsp),%ebp', 'mov    %rax,(%rbp)', 'ret']})
+        # A frame pointer of unknown depth cannot restore %rsp either.
+        with self.assertRaises(Unbounded):
+            bound({'entry': ['push   %rbp', 'lea    (%rsp,%rax,1),%rbp', 'leave', 'ret']})
+
     def test_calls_add_return_address_and_callee(self):
         fns = {'entry': ['sub    $0x18,%rsp', 'call   <leaf>', 'add    $0x18,%rsp', 'ret'],
                'leaf': ['push   %rbx', 'pop    %rbx', 'ret']}
