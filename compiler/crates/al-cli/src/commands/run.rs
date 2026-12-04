@@ -1,0 +1,103 @@
+//! `agentlang run <file.al | bundle | cell.so> [--detach] [host flags…]`.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use super::Command;
+use crate::args::{Args, Spec};
+use crate::launcher::{self, Launch};
+use crate::output::{Ctx, EXIT_USAGE, Failure, Outcome, Success};
+use crate::pipeline::{self, Scratch};
+use crate::target::runtime_dir;
+
+/// The host flags of DESIGN.md §8.3 that take a value; passed through unchanged.
+const HOST_VALUED: &[&str] = &["--tick-ms", "--dt", "--max-ticks", "--grant", "--step-deadline-ms", "--on-fault",
+    "--check-invariants", "--snapshots", "--mem-limit", "--request-timeout-ms"];
+
+pub const COMMAND: Command = Command {
+    name: "run",
+    summary: "build if needed and start agentlang-host (foreground, or --detach)",
+    spec: Spec {
+        usage: "agentlang run <file.al | bundle | cell.so> [--detach] [--paused] [--tick-ms N] [--dt nominal|measured] \
+[--max-ticks N] [--socket-dir DIR] [--grant a,b] [--step-deadline-ms N] [--on-fault park|exit|restore] \
+[--check-invariants never|tick|N] [--snapshots N] [--mem-limit BYTES] [--request-timeout-ms N]",
+        valued: HOST_VALUED,
+        flags: &["--detach", "--paused"],
+        positional: (1, 1),
+    },
+    run,
+};
+
+/// The cell binary to start, the bundle facts, and the scratch directory that holds a fresh build.
+fn input(ctx: &mut Ctx, path: &str) -> Result<(PathBuf, Value, Option<Scratch>), Failure> {
+    let p = Path::new(path);
+    if p.is_dir() {
+        let manifest_path = p.join("manifest.json");
+        let bytes = std::fs::read(&manifest_path).map_err(|e| Failure::io(&manifest_path, "read the bundle manifest", &e))?;
+        let manifest: Value = serde_json::from_slice(&bytes)
+            .map_err(|e| Failure::new(EXIT_USAGE, "E_USAGE", format!("{} is not a bundle manifest: {e}", manifest_path.display()), json!({})))?;
+        let Some(binary) = manifest["binary"].as_str() else {
+            return Err(Failure::usage(format!("{} names no binary", manifest_path.display()), COMMAND.spec.usage));
+        };
+        let facts = json!({"cell_name": manifest["cell_name"], "ir_hash": manifest["ir_hash"],
+            "state_type_hash": manifest["state_type_hash"], "bundle_hash": manifest["bundle_hash"], "dir": p});
+        return Ok((p.join(binary), facts, None));
+    }
+    if path.ends_with(".so") {
+        if !p.is_file() { return Err(Failure::io(p, "read", &std::io::Error::from(std::io::ErrorKind::NotFound))); }
+        return Ok((p.to_path_buf(), json!({}), None));
+    }
+    let ir = pipeline::check_file(ctx, path)?;
+    let scratch = Scratch::new("run")?;
+    let report = pipeline::build(&ir, &scratch.0)?;
+    let mut facts = pipeline::bundle_facts(&report);
+    if let Some(o) = facts.as_object_mut() { o.remove("dir"); o.remove("binary"); o.remove("manifest"); }
+    Ok((report.binary.clone(), facts, Some(scratch)))
+}
+
+fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
+    let host = launcher::find_host()?;
+    let (so, facts, scratch) = input(ctx, &args.pos[0])?;
+    let mut host_args = Vec::new();
+    for (name, value) in &args.ordered {
+        if name == "--detach" { continue; }
+        host_args.push(name.clone());
+        if let Some(v) = value { host_args.push(v.clone()); }
+    }
+    let dir = runtime_dir(ctx);
+    let launch = Launch { host: host.clone(), so: &so, host_args, runtime_dir: dir.clone(), detach: args.has("--detach"), json: ctx.json };
+    let base = |ready: &launcher::Ready| {
+        let mut v = facts.clone();
+        if !v.is_object() { v = json!({}); }
+        v["pid"] = json!(ready.pid);
+        v["cell_name"] = json!(ready.cell_name);
+        v["socket"] = json!(ready.socket);
+        v["id"] = json!(format!("{}-{}", ready.cell_name, ready.pid));
+        v["runtime_dir"] = json!(dir);
+        v["host"] = json!(host);
+        v
+    };
+    if launch.detach {
+        let (ready, log) = launcher::detach(&launch)?;
+        drop(scratch);
+        let mut result = base(&ready);
+        result["detached"] = json!(true);
+        result["log"] = json!(log);
+        let human = format!("started {}-{} (pid {})\n  socket {}\n  log    {}", ready.cell_name, ready.pid, ready.pid, ready.socket, log.display());
+        return Ok(Success::with_human(result, human));
+    }
+    let json_mode = ctx.json;
+    let mut scratch = scratch;
+    let (ready, status) = launcher::foreground(&launch, |ready| {
+        scratch.take();
+        if !json_mode {
+            eprintln!("agentlang: {}-{} running (socket {}); Ctrl-C stops it", ready.cell_name, ready.pid, ready.socket);
+        }
+    })?;
+    let mut result = base(&ready);
+    result["detached"] = json!(false);
+    result["exit_status"] = json!(status.code());
+    let human = format!("{}-{} exited with status {}", ready.cell_name, ready.pid, status.code().unwrap_or(0));
+    Ok(Success::with_human(result, human))
+}

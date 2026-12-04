@@ -1,0 +1,34 @@
+//! `agentlang ir <file.al> [--pseudocode]`: the canonical IR with all hashes.
+
+use serde_json::{Value, json};
+
+use super::Command;
+use crate::args::{Args, Spec};
+use crate::output::{Ctx, Failure, Outcome, Success};
+use crate::pipeline;
+
+pub const COMMAND: Command = Command {
+    name: "ir",
+    summary: "canonical IR and hashes",
+    spec: Spec { usage: "agentlang ir <file.al> [--pseudocode]", valued: &[], flags: &["--pseudocode"], positional: (1, 1) },
+    run,
+};
+
+fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
+    let ir = pipeline::check_file(ctx, &args.pos[0])?;
+    let fin = pipeline::finalize(&ir)?;
+    let ir_value: Value = serde_json::from_slice(&fin.ir_json).map_err(|e| Failure::internal(format!("ir.json: {e}")))?;
+    let manifest = serde_json::to_value(&fin.manifest).map_err(|e| Failure::internal(format!("manifest: {e}")))?;
+    let types: serde_json::Map<String, Value> = ir.types.iter().map(|(n, t)| (n.clone(), json!(t.type_hash))).collect();
+    let mut result = json!({"file": args.pos[0], "cell_name": fin.manifest.cell_name, "ir_hash": fin.ir_hash,
+        "state_type": fin.manifest.state_type, "state_type_hash": fin.manifest.state_type_hash,
+        "type_hashes": types, "fn_body_hashes": fin.fn_body_hashes, "manifest": manifest, "ir": ir_value});
+    let human = if args.has("--pseudocode") {
+        let text = format!("// cell {} #{}\n{}", fin.manifest.cell_name, fin.ir_hash, al_ir::render_pseudocode(&ir));
+        result["pseudocode"] = json!(text);
+        text
+    } else {
+        String::from_utf8_lossy(&fin.ir_json).into_owned()
+    };
+    Ok(Success::with_human(result, human))
+}

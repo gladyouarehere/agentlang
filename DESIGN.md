@@ -1112,6 +1112,7 @@ Positions are 1-based; columns count Unicode scalar values. Trap names appear in
 | Ownership | `E_MOVE_REQUIRED` (an `Owned` place used as a value without `move`) |
 | Mutability | `E_MUTATE_IN` covers every write or `inout` borrow through something immutable, including assignment to an immutable `let` |
 | Units and tools | `E_UNIT_STALE_BASE`, `E_EVAL_RESULT_NOT_COPY`, `E_CALL_ARG`, `E_CALL_ARG_UNSUPPORTED`, `E_APPLY_BASE_REQUIRED`, `E_APPLY_MIGRATE_FILE`, `E_CC_FAILED`, `E_INTERNAL`, `E_USAGE` |
+| CLI (`agentlang`) | `E_IO` (a file cannot be read or written; exit 3), `E_TRANSPORT` (connecting failed, or the connection closed before a complete reply: the request may or may not have taken effect; exit 3), `E_HOST_NOT_FOUND`, `E_HOST_START` (the host exited before its ready line without a structured error; exit 3), `E_HOST_EXIT` (a foreground host exited non-zero without a structured error; exit 3), `E_FMT_DIFF` (`fmt --check`: not canonical; exit 1) |
 | Patch invariant list | `E_PATCH_INVARIANT_LIST` (repeated clear or clear mixed with replacement predicates) |
 | Host state | `E_STATE_INVALID` (structural validation failed after a native signal; restore an independent snapshot or restart from a checkpoint) |
 | Warnings | `W_UNUSED_VARIABLE`, `W_UNUSED_PARAM`, `W_CAP_UNUSED`, `W_MIGRATE_UNUSED` |

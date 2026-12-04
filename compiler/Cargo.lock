@@ -20,6 +20,7 @@ dependencies = [
  "al-codegen-c",
  "al-ir",
  "al-syntax",
+ "libc",
  "serde",
  "serde_json",
 ]
