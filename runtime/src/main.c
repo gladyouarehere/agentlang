@@ -267,6 +267,12 @@ static bool extensions_ready(al_json_t *ready)
     return true;
 }
 
+static void extensions_tick(al_host_t *host)
+{
+    for (size_t e = 0; extensions[e]; e++)
+        if (extensions[e]->tick) extensions[e]->tick(host);
+}
+
 static void *cell_main(void *arg)
 {
     run_t *run = arg;
@@ -292,7 +298,8 @@ static void *cell_main(void *arg)
         }
     }
     al_rpc_config_t rcfg = {.dir = run->dir, .request_timeout_ms = run->opts->request_timeout_ms,
-                            .project_dir = run->project_dir, .store_dir = run->cfg.store_dir};
+                            .project_dir = run->project_dir, .store_dir = run->cfg.store_dir,
+                            .after_tick = extensions_tick};
     al_rpc_t *rpc = al_rpc_start(host, &rcfg, &err);
     if (!rpc) {
         al_host_destroy(host);

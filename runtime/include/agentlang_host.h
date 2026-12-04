@@ -321,6 +321,8 @@ typedef struct al_host_ext {
     bool (*post_create)(al_host_t *host, al_host_error_t *err);
     /* Optional: extra members of the ready line, written into its open object. */
     bool (*ready)(al_json_t *ready);
+    /* Optional: runs at the update point after each tick of the host loop. */
+    void (*tick)(al_host_t *host);
 } al_host_ext_t;
 
 #endif
