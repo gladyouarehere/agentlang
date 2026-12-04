@@ -8,13 +8,13 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
-| [tk-ccd1a2](.tickets/tk-ccd1a2.md) | open | high | task | &#91;v0.2 S2&#93; Confine the entire managed verification and native-build job |  |
 | [tk-160b7e](.tickets/tk-160b7e.md) | open | high | task | &#91;v0.2 S5&#93; Reconcile interrupted submissions and restore acknowledged state without replay |  |
 | [tk-718612](.tickets/tk-718612.md) | open | high | task | &#91;v0.2 S4&#93; Enforce durable, proposal-scoped operator approval and denial |  |
 | [tk-76f647](.tickets/tk-76f647.md) | open | high | task | &#91;v0.2 S6&#93; Prove the managed release boundary and recovery in real processes |  |
 | [tk-e8b7d7](.tickets/tk-e8b7d7.md) | open | high | task | &#91;v0.2 S3&#93; Run the single-cell supervisor and commit ordinary source patches |  |
 | [tk-f2c1f7](.tickets/tk-f2c1f7.md) | open | high | task | &#91;v0.2 S7&#93; Qualify and document the integrated v0.2 release candidate |  |
 | [tk-cce88b](.tickets/tk-cce88b.md) | open | medium | task | &#91;v0.2 S5&#93; Ship a runnable two-principal demo and agent/operator runbook |  |
+| [tk-ea1e5a](.tickets/tk-ea1e5a.md) | open | low | bug | managed&#95;cli test helper races EPIPE when the CLI exits before reading stdin |  |
 
 ## Closed tickets
 
@@ -99,6 +99,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-311f07](.tickets/tk-311f07.md) | done | high | task | &#91;v0.2 S1&#93; Persist exact proposals, decisions and receipts without a second cell-store writer |  |
 | [tk-34b36b](.tickets/tk-34b36b.md) | done | high | task | &#91;v0.2 S1&#93; Verify and build seed or patch source inside a disposable worker |  |
 | [tk-3b0a05](.tickets/tk-3b0a05.md) | done | high | task | &#91;v0.2 S2&#93; Bootstrap and monitor the private host and its managed store |  |
+| [tk-ccd1a2](.tickets/tk-ccd1a2.md) | done | high | task | &#91;v0.2 S2&#93; Confine the entire managed verification and native-build job |  |
 | [tk-f12c03](.tickets/tk-f12c03.md) | done | high | task | &#91;v0.2 S0&#93; Implement the managed wire contract and proposal identity |  |
 | [tk-fe4fe6](.tickets/tk-fe4fe6.md) | done | high | task | &#91;v0.2 S0&#93; Run a managed host on an inherited stream without publishing a socket |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
