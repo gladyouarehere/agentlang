@@ -249,6 +249,21 @@ fn exceeds(_pad: [u8; 65536]) -> u8 { return read(in 0u8); }
 }
 
 #[test]
+fn borrowed_string_charges_its_aligned_descriptor_not_its_contents() {
+    for text in ["", "a literal longer than its descriptor"] {
+        let diagnostics = check(&format!(r#"
+extern "C" fn al_log_str(in msg: str) caps [log] -> void;
+fn fits(_pad: [u8; 65520]) caps [log] -> void {{ al_log_str(in "{text}"); }}
+fn exceeds(_pad: [u8; 65521]) caps [log] -> void {{ al_log_str(in "{text}"); }}
+"#));
+        let errs = errors(&diagnostics);
+        let [error] = errs.as_slice() else { panic!("{diagnostics:?}") };
+        assert_eq!(error.code, "E_FRAME_TOO_LARGE");
+        assert_eq!(error.details, serde_json::json!({"function":"exceeds", "size":65544, "limit":65536}));
+    }
+}
+
+#[test]
 fn fix_texts_are_the_expected_edits() {
     let fixed = |snippet: &str| apply(snippet, errors(&check(snippet))[0]);
     assert!(fixed(NEGATIVE[0].0).contains("x + cast<u8>(y)"));

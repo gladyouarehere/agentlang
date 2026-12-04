@@ -400,7 +400,11 @@ impl<'a> Body<'a> {
     }
 
     fn temp(&mut self, ty: &Ty) {
-        if let Some(layout) = self.layout(ty) { self.frame.push(layout); }
+        if *ty == Ty::Str {
+            self.frame.push((16, 8)); // ABI 1 al_str_t; the literal bytes are static.
+        } else if let Some(layout) = self.layout(ty) {
+            self.frame.push(layout);
+        }
     }
 
     // ----- statements ----------------------------------------------------------------------------
