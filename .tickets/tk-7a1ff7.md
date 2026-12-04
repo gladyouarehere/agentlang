@@ -1,11 +1,11 @@
 ---
 id: tk-7a1ff7
 type: task
-status: open
+status: done
 priority: high
 title: Spec: settle the implementation readings found by the v0.1 audit
 created_at: 2026-12-04T03:49:28Z
-updated_at: 2026-12-04T03:49:28Z
+updated_at: 2026-12-04T04:13:43Z
 created_by: claude
 tags: spec, v0.1, design
 depends_on:
@@ -34,3 +34,6 @@ DESIGN.md (wording clarifications / §11 rows), tests/conformance/README.md and 
 
 ## Log
 - 2026-12-04T03:49:28Z [claude] created
+- 2026-12-04T04:02:55Z [codex-spec] claimed (ttl=45m, pid=2446051)
+- 2026-12-04T04:03:52Z [codex-spec] note: Decisions: (1) Arena slots and the exclusive handles() entry bound are high, not cap or len; finite float-to-int truncates before checking representability (255.75/-0.75 → 255/0 as u8); e/E with an optional sign and between-digit underscores are legal in decimal float runs; 1. is INT then Dot, so return 1.; fails at the semicolon. These readings expose logical state rather than allocator capacity and preserve deterministic numeric behavior. (2) Orderly shutdown destroys running and paused states, never parked state (test_lifecycle). (3) Both unit kinds reject a matching-base unit with the wrong state type as E_STATE_HASH_MISMATCH before execution (unit.c). (4) Keep TRAP_SIGNAL as the tier-2 name for codes >100 and TRAP_UNKNOWN for unmapped lower codes; these are reporting names, not new numbered language traps (al_trap_name). (5) Use the apply and REPL argument E2E scripts and lexer::tests::invalid_source_utf8_reports_original_location as actual diagnostic oracles. (6) make test-compiler builds the h
+- 2026-12-04T04:13:43Z [codex-spec] done: Implemented and integrated in 4c29ed6. make test passed, including syntax, native conformance and paused-host E2E. Separate intermittent RPC shutdown timeout tracked in tk-d0f0b1.

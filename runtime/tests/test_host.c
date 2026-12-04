@@ -491,6 +491,7 @@ static void test_basics(void)
     EXPECT(r, is_str(&r, "result.state_type", "FlockState") && is_null(&r, "result.base_ir_hash"));
     EXPECT(r, num(&r, "result.memory.live.blocks") == 3 && num(&r, "result.memory.live.bytes") > 0);
     EXPECT(r, count(&r, "result.memory.snapshots") == 0 && !flag(&r, "result.tainted"));
+    EXPECT(r, at(&r, "result.restart_advice") && is_null(&r, "result.restart_advice"));
     EXPECT(r, num(&r, "result.timing.steps") == 3 && num(&r, "result.timing.max_step_ns") > 0);
     EXPECT(r, is_str(&r, "result.timing.dt", "nominal") && is_null(&r, "result.last_fault"));
     EXPECT(r, num(&r, "result.history.entries") == 1 && count(&r, "result.caps.declared") == 0);
@@ -1304,6 +1305,12 @@ static void test_lifecycle(void)
 
 /* ---- 12. Tier 2 ---------------------------------------------------------------- */
 
+static bool recommends_restart(const reply_t *r)
+{
+    const char *advice = str(r, "result.restart_advice");
+    return flag(r, "result.tainted") && advice && strstr(advice, "restart");
+}
+
 static void test_tier2(void)
 {
     live_host_t l = start_default("cell_counter_v1");
@@ -1313,6 +1320,7 @@ static void test_tier2(void)
     ticks(h, 1);
     reply_t r = inspect(h);
     EXPECT(r, is_str(&r, "result.status", "parked") && flag(&r, "result.tainted"));
+    EXPECT(r, recommends_restart(&r));
     EXPECT(r, is_str(&r, "result.last_fault.kind", "signal") && num(&r, "result.last_fault.signal") > 0);
     EXPECT(r, is_null(&r, "result.last_fault.site") && is_null(&r, "result.last_fault.function"));
     EXPECT(r, flag(&r, "result.last_fault.validation.valid") && flag(&r, "result.last_fault.tainted"));
@@ -1324,10 +1332,9 @@ static void test_tier2(void)
     CHECK(al_host_status(h) == AL_HOST_RUNNING);
     ticks(h, 1);
     CHECK(state_i64(h, "count") == 5);
-    /* host.tainted: recovery does not clear the taint; every later inspect reports it.
-     * (The restart advice of DESIGN.md §7.4 is not implemented yet: tk-1b10f3.) */
+    /* host.tainted: recovery clears neither the taint nor the restart advice. */
     r = inspect(h);
-    EXPECT(r, flag(&r, "result.tainted") && is_str(&r, "result.status", "running"));
+    EXPECT(r, recommends_restart(&r) && is_str(&r, "result.status", "running"));
     drop(&r);
     stop(&l);
 
@@ -1406,6 +1413,9 @@ static void test_invalid_state(void)
     drop(&r);
     call_ok(h, "rollback", "{\"mode\":\"snapshot\",\"generation\":1,\"probation_ticks\":0}");
     CHECK(state_i64(h, "count") == 2 && al_host_tainted(h));
+    r = inspect(h);
+    EXPECT(r, recommends_restart(&r));
+    drop(&r);
     ticks(h, 1);
     CHECK(state_i64(h, "count") == 3);
     r = call(h, "rollback", "{\"mode\":\"snapshot\",\"generation\":%llu}", (unsigned long long)damaged_gen);

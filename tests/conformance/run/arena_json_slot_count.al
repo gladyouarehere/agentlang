@@ -1,4 +1,4 @@
-//! expect: UNSPECIFIED Is Arena JSON slots the arena high watermark or its allocated capacity?
+//! expect-state: {"values":{"len":1,"slots":2,"items":[{"handle":{"index":0,"gen":1},"value":12}]}}
 //! ticks: 1
 
 struct State {
@@ -16,5 +16,6 @@ fn counter.init() -> State {
 
 fn counter.step(inout s: State, dt: f64) -> void {
     arena_alloc(inout s.values, 12);
-    arena_alloc(inout s.values, 34);
+    let last = arena_alloc(inout s.values, 34);
+    assert arena_free(inout s.values, last);
 }
