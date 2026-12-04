@@ -466,6 +466,10 @@ fn live_checkpoint_every_records_the_requested_cadence() {
     assert_eq!(r["exit_status"], json!(0));
 
     let store = t.path("selected");
+    assert_periodic_ticks(&store);
+}
+
+fn assert_periodic_ticks(store: &Path) {
     let journal = std::fs::read_to_string(store.join("journal.ndjson")).unwrap();
     let ticks: Vec<u64> = journal.lines().filter_map(|line| {
         let record: Value = serde_json::from_str(line).unwrap();
@@ -485,14 +489,16 @@ fn live_store_restores_after_kill_from_another_working_directory() {
     let other = Tmp::new("after-kill");
     let counter = fixture("counter.al");
     let store = t.path("selected");
-    let Some(r) = live_run(&t, &host, &[counter.to_str().unwrap(), "--store", "selected", "--paused", "--detach"])
-        else { return };
+    let Some(r) = live_run(&t, &host, &[counter.to_str().unwrap(), "--store", "selected", "--paused", "--detach",
+        "--checkpoint-every", "2", "--tick-ms", "60000"]) else { return };
     assert_eq!(r["store_dir"], json!(store));
-    t.json(&["tick", "counter", "3"], 0);
     let mutation = "state.count = state.count + 40;";
     t.json(&["exec", "counter", mutation], 0);
     let checkpoint = t.json(&["checkpoint", "counter"], 0);
-    assert_eq!(checkpoint["result"]["tick"], json!(3));
+    assert_eq!(checkpoint["result"]["tick"], json!(0));
+    let batch = t.json(&["tick", "counter", "5"], 0);
+    assert_eq!(batch["result"], json!({"tick": 5, "ticks_run": 5, "status": "paused"}));
+    assert_periodic_ticks(&store);
     let before = t.json(&["history", "counter"], 0);
     assert!(before["result"]["entries"].as_array().unwrap().iter()
         .any(|e| e["kind"] == "exec" && e["source"] == mutation), "{before}");
@@ -519,10 +525,10 @@ fn live_store_restores_after_kill_from_another_working_directory() {
         .expect("the same host already started from the selected store");
     assert_eq!(r["store_dir"], json!(store));
     assert_eq!(r["store"]["restored"], json!(true));
-    assert_eq!(r["store"]["tick"], json!(3));
+    assert_eq!(r["store"]["tick"], json!(4));
     let ls = other.json(&["list"], 0);
     assert_eq!(ls["result"]["processes"][0]["project_dir"], json!(other.dir.canonicalize().unwrap()));
-    assert_eq!(other.json(&["state", "counter"], 0)["result"]["value"], json!({"count": 43, "step_size": 1}));
+    assert_eq!(other.json(&["state", "counter"], 0)["result"]["value"], json!({"count": 44, "step_size": 1}));
     assert_eq!(other.json(&["history", "counter"], 0)["result"], before["result"]);
     other.json(&["stop", "counter"], 0);
 }

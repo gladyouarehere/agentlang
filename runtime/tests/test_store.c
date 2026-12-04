@@ -555,7 +555,7 @@ typedef struct launch {
     const char *cell; /* fixture name; NULL: the stored head */
     const char *name; /* the stored cell's expected name (run <cell-name> --store); NULL: unchecked */
     bool restore, unit, restore_on_fault, grants_set;
-    uint32_t keep, grant_count;
+    uint32_t keep, grant_count, checkpoint_every;
     const char *const *grants;
 } launch_t;
 
@@ -588,7 +588,8 @@ static bool try_open(session_t *se, const char *store, const launch_t *l, reply_
         cfg.grants_set = true;
     }
     if (l->restore_on_fault) cfg.on_fault = AL_ON_FAULT_RESTORE;
-    al_store_options_t o = {.dir = store, .cell = l->name, .restore = l->restore, .keep = l->keep};
+    al_store_options_t o = {.dir = store, .cell = l->name, .restore = l->restore, .keep = l->keep,
+                            .checkpoint_every = l->checkpoint_every};
     al_host_error_t err;
     al_host_error_init(&err);
     al_json_t j = {0};
@@ -1868,10 +1869,7 @@ static void test_extension(void)
     al_json_destroy(&ready);
 
     /* --checkpoint-every 3: anchors at ticks 3 and 6, then the shutdown checkpoint. */
-    for (int i = 0; i < 7; i++) {
-        al_host_tick(h);
-        al_ext_store.tick(h);
-    }
+    ticks(h, 7);
     r = journal_rec(store.p, 2);
     EXPECT(r, is_str(&r, "reason", "periodic") && num(&r, "tick") == 3);
     drop(&r);
@@ -2112,6 +2110,7 @@ static void checkpoint_cadence_child(void)
     al_host_config_t cfg;
     al_host_config_init(&cfg);
     cfg.tick_ms = 16;
+    cfg.max_ticks = 9;
     cfg.so_path = fx("cell_counter_v1");
     cfg.gen_dir = gen.p;
     al_host_error_t err;
@@ -2124,10 +2123,12 @@ static void checkpoint_cadence_child(void)
     CHECK(h);
     al_json_destroy(&j);
     CHECK(al_ext_store.post_create(h, &err));
-    for (int i = 0; i < 5; i++) {
-        al_host_tick(h);
-        al_ext_store.tick(h);
-    }
+    reply_t batch = call(h, "pause", NULL);
+    expect_ok(&batch);
+    drop(&batch);
+    batch = call(h, "tick", "{\"count\":5}");
+    EXPECT(batch, ok(&batch) && num(&batch, "result.ticks_run") == 5 && num(&batch, "result.tick") == 5);
+    drop(&batch);
     /* reserve, root commit, then periodic anchors at ticks 2 and 4 only. */
     CHECK(journal_count(store.p) == 4);
     reply_t r = journal_rec(store.p, 2);
@@ -2138,22 +2139,33 @@ static void checkpoint_cadence_child(void)
     EXPECT(r, is_str(&r, "reason", "periodic") && num(&r, "tick") == 4 && num(&r, "seq") == 4);
     drop(&r);
     /* The next due tick is 2 after the newest anchor, including a requested one. */
-    al_host_tick(h); /* 6 */
     reply_t c = call(h, "checkpoint", NULL);
-    EXPECT(c, ok(&c) && num(&c, "result.tick") == 6);
+    EXPECT(c, ok(&c) && num(&c, "result.tick") == 5);
     drop(&c);
-    al_ext_store.tick(h);
-    al_host_tick(h); /* 7 */
-    al_ext_store.tick(h);
+    batch = call(h, "resume", NULL);
+    expect_ok(&batch);
+    drop(&batch);
+    al_host_tick(h); /* 6 */
     CHECK(journal_count(store.p) == 5);
-    al_host_tick(h); /* 8 */
-    al_ext_store.tick(h);
+    al_host_tick(h); /* 7 */
     r = journal_rec(store.p, -1);
-    EXPECT(r, is_str(&r, "reason", "periodic") && num(&r, "tick") == 8 && num(&r, "seq") == 6);
+    EXPECT(r, is_str(&r, "reason", "periodic") && num(&r, "tick") == 7 && num(&r, "seq") == 6);
+    drop(&r);
+    /* The last permitted step is due for a checkpoint, even in an oversized batch. */
+    batch = call(h, "pause", NULL);
+    expect_ok(&batch);
+    drop(&batch);
+    batch = call(h, "tick", "{\"count\":5}");
+    EXPECT(batch, ok(&batch) && num(&batch, "result.ticks_run") == 2 && num(&batch, "result.tick") == 9);
+    drop(&batch);
+    int status;
+    CHECK(al_host_should_exit(h, &status) && status == 0);
+    r = journal_rec(store.p, -1);
+    EXPECT(r, is_str(&r, "reason", "periodic") && num(&r, "tick") == 9 && num(&r, "seq") == 7);
     drop(&r);
     al_host_destroy(h);
     r = journal_rec(store.p, -1);
-    EXPECT(r, num(&r, "seq") == 6); /* the periodic anchor already holds this state */
+    EXPECT(r, num(&r, "seq") == 7); /* the periodic anchor already holds this state */
     drop(&r);
     CHECK(entries(gen.p) == 0);
 }
@@ -2164,6 +2176,27 @@ static void test_checkpoint(void)
     if (getenv("AL_TEST_STORE_CADENCE")) {
         checkpoint_cadence_child();
         return;
+    }
+    for (int uncertain = 0; uncertain <= 1; uncertain++) {
+        path_t failed = new_dir("cadence-fail");
+        session_t se;
+        open_ok(&se, failed.p, &(launch_t){.cell = "cell_counter_v1", .checkpoint_every = 2});
+        reply_t r = call(se.h, "pause", NULL);
+        expect_ok(&r);
+        drop(&r);
+        arm(uncertain ? "journal.sync" : "checkpoint.write", AL_STORE_FAIL, 1);
+        r = call(se.h, "tick", "{\"count\":5}");
+        expect_error(&r, "E_STORE_WRITE");
+        EXPECT(r, num(&r, "error.details.ticks_run") == 4);
+        if (uncertain) EXPECT(r, flag(&r, "error.details.indeterminate"));
+        drop(&r);
+        CHECK(al_host_tick_count(se.h) == 4 && al_host_should_exit(se.h, NULL) == (uncertain != 0));
+        CHECK(!armed_left());
+        disarm();
+        crash_session(&se);
+        open_ok(&se, failed.p, &(launch_t){.restore = true});
+        CHECK(al_host_tick_count(se.h) == (uncertain ? 4u : 2u));
+        close_session(&se);
     }
     /* keep = 0: the newest AL_STORE_DEFAULT_KEEP optional checkpoints, plus the bound root. */
     CHECK(AL_STORE_DEFAULT_KEEP == 3);
@@ -2298,8 +2331,9 @@ static void test_required_anchor(void)
 
     /* (f) Probation steps are anchored, never replayed. */
     path_t prob = new_dir("req-probation");
-    open_ok(&se, prob.p, &(launch_t){.cell = "store_counter_two"});
+    open_ok(&se, prob.p, &(launch_t){.cell = "store_counter_two", .checkpoint_every = 1});
     CHECK(patch_ok(se.h, "store_counter_plus1", IR_S2, IR_S1, 2) == 2);
+    CHECK(records_where(prob.p, "checkpoint", NULL, 0) == 0);
     CHECK(state_i64(se.h, "count") == 5 && al_host_tick_count(se.h) == 2);
     c = commit_of(prob.p, 2);
     EXPECT(c, num(&c, "checkpoint.bytes") > 0 && num(&c, "probation_ticks") == 2 && num(&c, "tick") == 2);

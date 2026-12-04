@@ -176,6 +176,8 @@ typedef struct al_host_store {
      * the store already reserved (a failed root commit leaves a reservation). 0: 1. */
     uint64_t (*first_gen)(void *user, al_host_t *host);
     void *user;
+    /* Successful non-probation step. Report a manual batch failure in err; NULL for scheduled steps. */
+    void (*after_step)(void *user, al_host_t *host, al_host_error_t *err);
 } al_host_store_t;
 
 /* ---- Configuration and life cycle ---------------------------------------- */

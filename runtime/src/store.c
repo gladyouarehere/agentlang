@@ -1067,6 +1067,7 @@ static bool sync_surviving_entries(al_store_t *s, al_host_error_t *err)
 static al_host_store_outcome_t store_commit(void *user, al_host_t *host, const al_host_commit_t *c,
                                             al_host_error_t *err);
 static bool store_reserve(void *user, al_host_t *host, uint64_t gen, al_host_error_t *err);
+static void store_after_step(void *user, al_host_t *host, al_host_error_t *error);
 static void store_before_destroy(void *user, al_host_t *host);
 static bool store_fault_restore(void *user, al_host_t *host);
 static bool store_load_state(void *user, al_host_t *host, al_host_recovery_t *rec, al_host_error_t *err);
@@ -1239,6 +1240,7 @@ al_store_t *al_store_open(const al_store_options_t *opts, al_host_config_t *cfg,
     cfg->store_dir = s->dir;
     cfg->store.reserve_gen = store_reserve;
     cfg->store.commit = store_commit;
+    cfg->store.after_step = s->checkpoint_every ? store_after_step : NULL;
     cfg->store.before_destroy = store_before_destroy;
     cfg->store.fault_restore = store_fault_restore;
     cfg->store.user = s;
@@ -2192,15 +2194,16 @@ bool al_store_report(const al_store_t *s, al_json_t *j)
     return ok && al_json_array_end(j) && al_json_object_end(j);
 }
 
-static void store_tick(al_store_t *s, al_host_t *host)
+static void store_after_step(void *user, al_host_t *host, al_host_error_t *error)
 {
-    if (!s->checkpoint_every || s->broken || s->head == SIZE_MAX) return;
+    al_store_t *s = user;
     uint64_t tick = al_host_tick_count(host);
     if (tick == s->anchor_tick || (tick > s->anchor_tick && tick - s->anchor_tick < s->checkpoint_every)) return;
-    if (live_quarantined(host)) return;
-    al_host_error_t err;
-    al_host_error_init(&err);
-    if (!checkpoint_now(s, host, "periodic", NULL, NULL, &err)) warn_stderr("periodic checkpoint", &err);
+    al_host_error_t warning;
+    al_host_error_t *err = error ? error : &warning;
+    al_host_error_init(err);
+    if (!checkpoint_now(s, host, "periodic", NULL, NULL, err) && !error)
+        warn_stderr("periodic checkpoint", err);
 }
 
 /* ==== The agentlang-host extension ========================================== */
@@ -2294,11 +2297,6 @@ static bool ext_ready(al_json_t *ready)
     return !ext_store || al_store_report(ext_store, ready);
 }
 
-static void ext_tick(al_host_t *host)
-{
-    if (ext_store) store_tick(ext_store, host);
-}
-
 const al_host_ext_t al_ext_store = {
     .name = "store",
     .usage = "--store[=DIR] or --store DIR (the cell's store directory), --restore, --checkpoint-every N "
@@ -2308,5 +2306,4 @@ const al_host_ext_t al_ext_store = {
     .pre_create = ext_pre_create,
     .post_create = ext_post_create,
     .ready = ext_ready,
-    .tick = ext_tick,
 };

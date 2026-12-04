@@ -1522,7 +1522,7 @@ static double next_dt(al_host_t *host, uint64_t start)
     return dt < 0 ? 0 : dt > 10 * nominal ? 10 * nominal : dt;
 }
 
-static bool do_step(al_host_t *host, bool debug, al_host_fault_t *f)
+static bool do_step(al_host_t *host, bool debug, al_host_fault_t *f, al_host_error_t *checkpoint_error)
 {
     const code_t *code = host->active.code;
     double dt = debug ? nominal_dt(host) : next_dt(host, now_ns());
@@ -1546,6 +1546,8 @@ static bool do_step(al_host_t *host, bool debug, al_host_fault_t *f)
         }
     }
     if (host->cfg.max_ticks && host->live.tick >= host->cfg.max_ticks) request_exit(host, 0);
+    if (host->cfg.store.after_step)
+        host->cfg.store.after_step(host->cfg.store.user, host, checkpoint_error);
     return true;
 }
 
@@ -1554,7 +1556,7 @@ void al_host_tick(al_host_t *host)
     if (host->stopped || host->shutdown_done || atomic_load(&host->exit_requested)) return;
     if (host->status != AL_HOST_RUNNING || host->live.invalid) return;
     al_host_fault_t f;
-    do_step(host, false, &f);
+    do_step(host, false, &f, NULL);
 }
 
 static void orderly_shutdown(al_host_t *host)
@@ -2068,12 +2070,19 @@ static void m_tick(al_host_t *host, const al_host_req_t *req, al_host_reply_t *r
     }
     /* A step that reaches --max-ticks requests the exit: stop the batch at that boundary. */
     uint32_t ran = 0;
+    al_host_error_t err;
+    al_host_error_init(&err);
     for (; ran < count && !atomic_load(&host->exit_requested); ran++) {
         al_host_fault_t f;
-        if (!do_step(host, true, &f)) {
+        if (!do_step(host, true, &f, &err)) {
             const char *code = strcmp(f.kind, "invariant") == 0 ? "E_INVARIANT_VIOLATION"
                                : al_host_fault_is_timeout(&f) ? "E_STEP_TIMEOUT" : "E_STEP_TRAP";
             reply_fault(reply, code, "a step faulted; the cell is parked", &f, ran, true);
+            return;
+        }
+        if (err.code) {
+            al_host_error_u64(&err, "ticks_run", ran + 1);
+            al_host_reply_host_error(reply, &err);
             return;
         }
     }
