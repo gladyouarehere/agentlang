@@ -8,7 +8,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
-| [tk-b23522](.tickets/tk-b23522.md) | open | high | task | Verify v0.1 test coverage against the specification and run the complete suite |  |
 | [tk-0355a2](.tickets/tk-0355a2.md) | open | low | idea | &#91;v0.2&#93; Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | open | low | idea | &#91;v0.2&#93; Language: modules, generics &#38; second-class closures |  |
 | [tk-549aab](.tickets/tk-549aab.md) | open | low | idea | &#91;v0.2&#93; Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |
@@ -48,6 +47,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-2f79e7](.tickets/tk-2f79e7.md) | done | high | task | Define a pointer-free checkpoint wire format and validated decoding order |  |
 | [tk-61831f](.tickets/tk-61831f.md) | done | high | task | Exhaustively check bounded patch queue schedules against the swap contract |  |
 | [tk-66f823](.tickets/tk-66f823.md) | done | high | task | Differentially test compiled integer operations against a mathematical oracle |  |
+| [tk-b23522](.tickets/tk-b23522.md) | done | high | task | Verify v0.1 test coverage against the specification and run the complete suite |  |
 | [tk-c7a30d](.tickets/tk-c7a30d.md) | done | high | task | Run the first live counter acceptance suite as soon as the CLI can patch |  |
 | [tk-0d14a2](.tickets/tk-0d14a2.md) | done | high | task | Map v0.1 observable behavior to test owners before implementation |  |
 | [tk-2dc597](.tickets/tk-2dc597.md) | done | high | task | al-check: validate extern declarations against the platform catalog |  |
@@ -69,6 +69,10 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-9dad93](.tickets/tk-9dad93.md) | done | high | task | Tests: host timing, parking, reclaim, history and unit-deadline gaps (v0.1 audit, round 2) |  |
 | [tk-9e9689](.tickets/tk-9e9689.md) | done | high | task | Tests: store default directory, attempt records, committed grants, clean-stop arena handles and fault-restore evidence (v0.1 audit, round 2) |  |
 | [tk-a7eccc](.tickets/tk-a7eccc.md) | done | high | task | Tests: generated descriptor, typed-output determinism, native contract and stack bounds (v0.1 audit, round 2) |  |
+| [tk-63ddd8](.tickets/tk-63ddd8.md) | done | high | task | Distinguish snapshot tick recovery and forced migration timeout in host tests |  |
+| [tk-640128](.tickets/tk-640128.md) | done | high | task | Replay the two remaining model schedules against the real RPC queue |  |
+| [tk-21993b](.tickets/tk-21993b.md) | done | high | bug | Charge materialized non-place in arguments at the 64 KiB source-frame limit |  |
+| [tk-d45976](.tickets/tk-d45976.md) | done | high | task | Assert fixed ABI descriptor member widths even when padding hides a change |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
