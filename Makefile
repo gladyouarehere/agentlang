@@ -30,6 +30,11 @@ test-e2e: all
 	./tests/e2e/run.sh
 endif
 
+.PHONY: test-managed
+test-managed:
+	@command -v python3 >/dev/null || { echo '{"ok":false,"error":"python3 required"}'; exit 1; }
+	@python3 -IB tests/e2e/managed/qualify.py
+
 asan:
 	$(MAKE) -C runtime asan
 ifneq ($(wildcard tests/e2e/run.sh),)

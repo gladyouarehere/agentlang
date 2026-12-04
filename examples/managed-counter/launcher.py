@@ -122,8 +122,8 @@ class Demo:
                 os.set_inheritable(3, True)
             else:
                 os.dup2(fd3, 3, inheritable=True)
-        return subprocess.Popen(wrap + ["--", *argv], close_fds=False, preexec_fn=delegate,
-                                stdin=subprocess.DEVNULL, **kw)
+        kw.setdefault("stdin", subprocess.DEVNULL)
+        return subprocess.Popen(wrap + ["--", *argv], close_fds=False, preexec_fn=delegate, **kw)
 
     def operator_env(self):
         return {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": self.args.operator_home,
@@ -396,7 +396,7 @@ class Demo:
                 os.unlink(path)
 
 
-def main():
+def main(demo_class=Demo):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--example", required=True)
     p.add_argument("--work", required=True)
@@ -409,7 +409,7 @@ def main():
     args = p.parse_args()
     os.closerange(3, 1 << 16)  # only stdio crosses into the principals
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(130))
-    demo = Demo(args)
+    demo = demo_class(args)
     try:
         demo.run_demo()
         return 0
