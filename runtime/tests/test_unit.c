@@ -497,18 +497,54 @@ static void test_quota(void)
     stop(&t);
 }
 
-static void test_invalid_state(void)
+static void test_unit_signals(void)
 {
     test_host_t t = {0};
-    start(&t, "cell_flock_v1", 0);
-    patch(&t, "cell_flock_invalid", IR_FD, IR_F1);
-    al_host_tick(t.host);
-    CHECK(al_host_status(t.host) == AL_HOST_PARKED);
-    reply_t r = unit(&t, "eval", "unit_eval", UNIT_IR2, "");
-    error_is(&r, "E_STATE_INVALID");
+    start(&t, "unit_cell", 0);
+    patch(&t, "unit_cell_next", UNIT_IR2, UNIT_IR1);
+    state_copy_t before = save(&t);
+    reply_t r = unit(&t, "exec", "unit_signal_exec", UNIT_IR2, "");
+    error_is(&r, "E_EXEC_TRAP");
+    EXPECT(&r, text_is(&r, "error.details.fault.kind", "signal") && flag(&r, "error.details.restored"));
+    EXPECT(&r, !flag(&r, "error.details.fault.validation.valid") &&
+               text_is(&r, "error.details.fault.validation.reason", "invalid counts"));
     drop(&r);
-    r = unit(&t, "exec", "unit_repair", UNIT_IR2, "");
-    error_is(&r, "E_STATE_INVALID");
+    unchanged(&t, before);
+    typed_eval(&t, 4);
+
+    r = unit(&t, "eval", "unit_signal_eval", UNIT_IR2, "");
+    error_is(&r, "E_EVAL_TRAP");
+    EXPECT(&r, text_is(&r, "error.details.fault.kind", "signal") &&
+               flag(&r, "error.details.fault.validation.valid"));
+    drop(&r);
+    step(&t, 5);
+
+    r = unit(&t, "eval", "unit_signal_eval", UNIT_IR2, "");
+    error_is(&r, "E_EVAL_TRAP");
+    EXPECT(&r, !flag(&r, "error.details.fault.validation.valid") &&
+               text_is(&r, "error.details.fault.validation.reason", "invalid counts"));
+    drop(&r);
+    r = call(t.host, "inspect", "{}");
+    EXPECT(&r, flag(&r, "ok") && flag(&r, "result.tainted") && text_is(&r, "result.status", "parked"));
+    EXPECT(&r, text_is(&r, "result.last_fault.phase", "eval") &&
+               !flag(&r, "result.last_fault.validation.valid"));
+    drop(&r);
+    const char *blocked[] = {"state", "resume", "tick", "eval", "exec"};
+    for (size_t i = 0; i < sizeof(blocked) / sizeof(*blocked); ++i) {
+        r = call(t.host, blocked[i], "{}");
+        error_is(&r, "E_STATE_INVALID");
+        drop(&r);
+    }
+
+    r = call(t.host, "rollback", "{\"mode\":\"snapshot\",\"probation_ticks\":0}");
+    EXPECT(&r, flag(&r, "ok"));
+    drop(&r);
+    r = call(t.host, "state", "{\"path\":\"amount\"}");
+    EXPECT(&r, flag(&r, "ok") && sint(&r, "result.value") == 4);
+    drop(&r);
+    step(&t, 5);
+    r = call(t.host, "inspect", "{}");
+    EXPECT(&r, flag(&r, "result.tainted") && text_is(&r, "result.status", "running"));
     drop(&r);
     stop(&t);
 }
@@ -519,7 +555,7 @@ static void *run(void *arg)
     test_units();
     test_unit_deadlines();
     test_quota();
-    test_invalid_state();
+    test_unit_signals();
     return NULL;
 }
 

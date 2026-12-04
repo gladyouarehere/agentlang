@@ -1284,6 +1284,7 @@ static bool run_migrate(al_host_t *host, const al_cell_descriptor_t *d, const al
     al_host_run_guarded(host, out->domain, imports, call_migrate, &c, deadline_ms, &r);
     if (r.kind == AL_GUARD_OK) return true;
     al_host_fault_describe(host, d->trap_sites, d->trap_site_count, &r, "migrate", &err->fault);
+    after_trap(host, d, out->state, NULL, &r, &err->fault);
     bool timeout = al_host_fault_is_timeout(&err->fault);
     al_host_error_set(err, timeout ? "E_MIGRATION_TIMEOUT" : "E_MIGRATION_TRAP",
                       "migration %s", timeout ? "exceeded its deadline" : "trapped");
@@ -1511,6 +1512,16 @@ static void steady_fault(al_host_t *host, const al_host_fault_t *f, bool debug)
         park(host);
         request_exit(host, AL_HOST_EXIT_FAULT);
     } else if (!restore_on_fault(host) && !host->stopped) {
+        park(host);
+    }
+}
+
+void al_host_after_unit_trap(al_host_t *host, const al_guard_result_t *r,
+                             bool restores_state, al_host_fault_t *f)
+{
+    after_trap(host, host->active.code->d, host->live.state, NULL, r, f);
+    if (!restores_state && host->live.invalid) {
+        host->last_fault = *f;
         park(host);
     }
 }
