@@ -12,7 +12,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-00b51b](.tickets/tk-00b51b.md) | open | high | bug | Checkpoint at each due tick inside a paused tick batch |  |
 | [tk-060fa2](.tickets/tk-060fa2.md) | open | high | bug | Preserve indeterminate patch and apply outcomes in the CLI |  |
 | [tk-12ef45](.tickets/tk-12ef45.md) | open | high | bug | Check active invariants when resuming a paused cell |  |
-| [tk-3ab953](.tickets/tk-3ab953.md) | open | high | bug | Keep failed restart cleanup from writing a shutdown anchor |  |
 | [tk-96a0fe](.tickets/tk-96a0fe.md) | open | high | bug | Sync the surviving journal prefix before advertising a recovered head |  |
 | [tk-983171](.tickets/tk-983171.md) | open | high | bug | Publish the live recovery checkpoint before replacing faulted state |  |
 | [tk-a061b5](.tickets/tk-a061b5.md) | open | high | bug | Do not treat explicitly requested generation zero as an omitted rollback target |  |
@@ -129,6 +128,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-640128](.tickets/tk-640128.md) | done | high | task | Replay the two remaining model schedules against the real RPC queue |  |
 | [tk-21993b](.tickets/tk-21993b.md) | done | high | bug | Charge materialized non-place in arguments at the 64 KiB source-frame limit |  |
 | [tk-d45976](.tickets/tk-d45976.md) | done | high | task | Assert fixed ABI descriptor member widths even when padding hides a change |  |
+| [tk-3ab953](.tickets/tk-3ab953.md) | done | high | bug | Keep failed restart cleanup from writing a shutdown anchor |  |
 | [tk-f2b6f7](.tickets/tk-f2b6f7.md) | done | high | bug | Use scalar return ABI for an enum-root cell initializer |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
