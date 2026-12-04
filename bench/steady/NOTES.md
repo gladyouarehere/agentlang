@@ -75,10 +75,11 @@ shipped code are never changed, and each private copy starts with a banner that 
 Every textual replacement must match exactly once, so a change to the header or the generator
 fails loudly. It never silently measures the wrong thing.
 
-- `no_overflow` (header): the checked `add`/`sub`/`mul` helpers keep the
-  `__builtin_*_overflow` result (a multiplication by a constant, the plain product) and
-  drop the trap branch. Division, negation, shift-range
-  and cast checks stay. They are rare in these workloads and mostly constant-folded.
+- `no_overflow` (header): the checked `add`/`sub`/`mul` helpers keep the arithmetic
+  result and drop the trap branch. Unsigned addition and multiplication by a constant
+  use the plain result; the other cases use the `__builtin_*_overflow` result.
+  Division, negation, shift-range and cast checks stay. They are rare in these
+  workloads and mostly constant-folded.
 - `no_bounds` (header): `al_index` returns `i` and `al_arena_at` skips the generation check.
   This removes **bounds and handle checks** together.
 - `no_backedge_safepoint` (generated.c): deletes the `al_safepoint` line that starts every

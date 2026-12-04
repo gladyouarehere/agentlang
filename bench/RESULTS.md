@@ -180,6 +180,27 @@ Two configurations were dropped because they made gcc slower somewhere. An inlin
 that is not cold takes gcc's `calls` back to 3.88× and costs 2 % on `particles`, for 2 % on
 `arith`. A cold safepoint helper costs gcc 9 % on `particles` (see 2).
 
+### Unsigned addition in `arith` (tk-3c9d49)
+
+The unsigned-add helper tests `a > MAX - b` before computing the sum. Clang can
+then emit a narrow add for the LCG's masked result, independent of the wide add
+used to test for overflow. The same three additions in the inner loop still
+trap at their original sites. Signed addition is unchanged.
+
+Same generated C and `-O2` flags before and after; same host and unchanged C
+reference per compiler, interleaved on CPU 5 (Core Ultra 7 255H P-core, AC,
+shared machine). Three rounds of seven samples at 40 steps per sample, with all
+400,000 iterations per step. Every run matched checksum `6708802629025` before
+and after timing. Times are µs per step, median / p95.
+
+| Compiler | Before | After | C reference | After / C |
+|---|---:|---:|---:|---:|
+| clang 23.1.3 | 607.26 / 661.55 | 530.97 / 553.97 | 372.68 / 384.35 | 1.425× |
+| gcc 16.2.1 | 627.10 / 660.99 | 600.30 / 629.49 | 578.94 / 646.83 | 1.037× |
+
+Both compilers met the 1.5× target in this run. Clang's private `no_overflow`
+control measured 361.99 µs median; it is not a deployable alternative.
+
 ## Patch latency (item 4)
 
 Real `agentlang-host`, 30 runs per row, `probation_ticks: 1`, `snapshot: full`, no store.
@@ -275,7 +296,7 @@ consistent improvement during probation. The 5 ms submit budget is still missed.
 |---|---|
 | `matrix` 1.96–2.60× (back-edge safepoints) | tk-6d7506 — strip-mine back-edge polls in counted loops (done: 0.91–1.36×) |
 | `particles` 2.85–5.63× (generation and bounds checks) | tk-06326c — elide repeated arena generation checks, hoist bounds checks |
-| `calls` 3.00–4.04×, `arith` with clang 2.01× (entry checks, overflow checks) | tk-c3bac3 — cheaper entry checks and overflow checks (done; see *Entry and overflow checks*) |
+| `calls` 3.00–4.04×, `arith` with clang 2.01× (entry checks, overflow checks) | tk-c3bac3 — cheaper entry checks and overflow checks; tk-3c9d49 — checked `arith` at 1.425× Clang C |
 | code-only submit-to-commit 52 ms at 100 MiB | tk-85eba6 — cheaper full-snapshot clone |
 
 The pause budget was met for every case up to 1 MiB.
