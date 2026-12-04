@@ -1826,6 +1826,45 @@ static void test_tick_config(void)
     CHECK(al_host_status(h) == AL_HOST_PARKED && al_host_generation(h) == 2);
     stop(&l);
 
+    /* ... and resume from a paused cell is checked too: a failure changes
+     * nothing (still paused, same tick, no fault, no status event, nothing
+     * scheduled); after a repair resume continues. */
+    al_host_config_add_observer(&cfg, &recorder);
+    l = start(&cfg, "cell_flock_v1");
+    h = l.h;
+    patch_ok(h, "cell_flock_neg", IR_F9, IR_F1, "\"probation_ticks\":0");
+    call_ok(h, "pause", NULL);
+    uint64_t at = al_host_tick_count(h);
+    r = call(h, "tick", "{\"count\":2}");
+    EXPECT(r, ok(&r) && num(&r, "result.ticks_run") == 2 && is_str(&r, "result.status", "paused"));
+    drop(&r);
+    CHECK(state_i64(h, "count") == -1 && al_host_tick_count(h) == at + 2);
+    nevents = 0;
+    r = call(h, "resume", NULL);
+    expect_error(&r, "E_INVARIANT_VIOLATION");
+    EXPECT(r, is_str(&r, "error.details.fault.phase", "resume") &&
+                  is_str(&r, "error.details.fault.kind", "invariant"));
+    EXPECT(r, is_str(&r, "error.details.fault.invariant", "state.count >= 0") &&
+                  num(&r, "error.details.fault.tick") == (int64_t)(at + 2));
+    drop(&r);
+    CHECK(al_host_status(h) == AL_HOST_PAUSED && rec_count("ev:status") == 0);
+    ticks(h, 3);
+    CHECK(al_host_tick_count(h) == at + 2 && state_i64(h, "count") == -1);
+    r = inspect(h);
+    EXPECT(r, is_str(&r, "result.status", "paused") && is_null(&r, "result.last_fault"));
+    drop(&r);
+    r = call(h, "tick", NULL); /* the single-step debugger stays available */
+    EXPECT(r, ok(&r) && num(&r, "result.tick") == (int64_t)(at + 3));
+    drop(&r);
+    CHECK(clone_with_count(h, 5));
+    r = call(h, "resume", NULL);
+    EXPECT(r, ok(&r) && is_str(&r, "result.status", "running") && num(&r, "result.tick") == (int64_t)(at + 3));
+    drop(&r);
+    CHECK(rec_count("ev:status:running") == 1 && state_i64(h, "count") == 5);
+    ticks(h, 1);
+    CHECK(al_host_status(h) == AL_HOST_RUNNING && al_host_tick_count(h) == at + 4);
+    stop(&l);
+
     /* --check-invariants tick: the first violating step parks. */
     config(&cfg);
     cfg.check_invariants = 1;

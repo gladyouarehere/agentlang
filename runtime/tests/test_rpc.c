@@ -2432,6 +2432,35 @@ static void test_tick_rollback(void)
     free(dir);
 }
 
+/* DESIGN.md §7.5: resume from a paused cell re-checks invariants even under
+ * --check-invariants never. A failure leaves the cell paused at the same tick
+ * with no recorded fault (repair and resume: test_host.c test_tick_config). */
+static void test_paused_resume(void)
+{
+    char *dir = new_dir("presume");
+    host_t h;
+    start(&h, &(spawn_opts_t){.cell = "cell_flock_v1", .dir = dir, .args = {"--paused"}});
+    reply_t r = call(&h, "{\"v\":1,\"method\":\"patch\",\"params\":{\"so_path\":\"%s\",\"ir_hash\":\"" IR_F9
+                         "\",\"base_ir_hash\":\"" IR_F1 "\",\"probation_ticks\":0}}", fx("cell_flock_neg"));
+    EXPECT(r, ok_reply(&r));
+    drop(&r);
+    tick(&h, 1);
+    r = call(&h, "{\"v\":1,\"id\":\"res\",\"method\":\"resume\"}");
+    EXPECT(r, err_is(&r, "E_INVARIANT_VIOLATION") && is_str(&r, "id", "res") &&
+              is_str(&r, "error.details.fault.phase", "resume") &&
+              is_str(&r, "error.details.fault.kind", "invariant") &&
+              is_str(&r, "error.details.fault.invariant", "state.count >= 0") &&
+              is_u64(&r, "error.details.fault.tick", 1));
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"id\":\"i\",\"method\":\"inspect\"}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.status", "paused") && is_u64(&r, "result.tick", 1) &&
+              is_null(&r, "result.last_fault"));
+    drop(&r);
+    shutdown_host(&h);
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
 static reply_t call_unit(const host_t *h, const char *method, const char *fixture)
 {
     return call(h, "{\"v\":1,\"id\":\"%s\",\"method\":\"%s\",\"params\":"
@@ -2556,7 +2585,8 @@ int main(void)
         {"directory_owner", test_directory_owner}, {"discovery", test_discovery},
         {"default_timeout", test_default_timeout},
         {"inspect_source", test_inspect_source}, {"state_none", test_state_none},
-        {"tick_rollback", test_tick_rollback}, {"eval_exec", test_eval_exec}, {"checkpoint", test_checkpoint},
+        {"tick_rollback", test_tick_rollback}, {"paused_resume", test_paused_resume},
+        {"eval_exec", test_eval_exec}, {"checkpoint", test_checkpoint},
         {"signal_shutdown", test_signal_shutdown}, {"parked_shutdown", test_parked_shutdown},
         {"update_point", test_update_point},
         {"update_point_thread", test_update_point_thread},

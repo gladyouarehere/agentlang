@@ -2020,16 +2020,23 @@ static void m_resume(al_host_t *host, const al_host_req_t *req, al_host_reply_t 
         reply_error_text(reply, "E_NOT_PARKED", "the cell is running");
         return;
     }
-    if (host->status == AL_HOST_PARKED) {
-        al_host_fault_t f;
-        if (!al_host_check_invariants(host, NULL, NULL, host->live.state, host->live.domain,
-                                      host->cfg.step_deadline_ms, &f)) {
-            f.phase = "resume";
-            if (host->live.invalid) host->last_fault = f;
-            reply_fault(reply, "E_INVARIANT_VIOLATION", "invariants still fail; the cell stays parked",
-                        &f, 0, false);
-            return;
+    /* DESIGN.md §7.5: invariants are always checked on resume, from a parked or
+     * a paused cell, regardless of --check-invariants. A failure changes
+     * nothing: the cell keeps its status, tick and last fault. Only a check
+     * that leaves the live state invalid (§7.4) records its fault and parks. */
+    al_host_fault_t f;
+    if (!al_host_check_invariants(host, NULL, NULL, host->live.state, host->live.domain,
+                                  host->cfg.step_deadline_ms, &f)) {
+        f.phase = "resume";
+        if (host->live.invalid) {
+            host->last_fault = f;
+            park(host);
         }
+        reply_fault(reply, "E_INVARIANT_VIOLATION",
+                    host->status == AL_HOST_PARKED ? "invariants still fail; the cell stays parked"
+                                                   : "invariants fail; the cell stays paused",
+                    &f, 0, false);
+        return;
     }
     set_status(host, AL_HOST_RUNNING);
     reply_status(host, reply);
