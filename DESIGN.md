@@ -879,7 +879,7 @@ The steady-state `--on-fault` policy is `park` (default), `exit`, or `restore`. 
 
 ### 7.6 Generations, History, Rollback vs. Restore
 
-- The host numbers generations monotonically from 1. A rollback creates a *new* generation number that runs older code; history is append-only. Each history entry records a monotonic `seq`, `gen`, `ir_hash`, `state_type_hash`, `kind` (`start` | `patch` | `rollback` | `exec`), `parent_gen`, `status` (`active` | `superseded` | `rolled_back` | `rejected` | `applied`), timestamp, and `note`. A rejected patch has `gen: null`. An `exec` entry carries the generation it ran on, status `applied`, and its source text; it does not create a generation.
+- The host numbers generations monotonically from 1. A rollback creates a *new* generation number that runs older code; history is append-only. Each history entry records a monotonic `seq`, `gen`, `ir_hash`, `state_type_hash`, `kind` (`start` | `patch` | `rollback` | `exec`), `parent_gen`, `status` (`active` | `superseded` | `rolled_back` | `rejected` | `applied`), `timestamp` (integer milliseconds since the Unix epoch, 1970-01-01 00:00:00 UTC), and `note`. A rejected patch has `gen: null`. An `exec` entry carries the generation it ran on, status `applied`, and its source text; it does not create a generation.
 - The **history ring** retains the code of the active generation and of the last 8 committed (`superseded`) generations, loaded and ready. Rolled-back and rejected candidates are unloaded immediately and occupy no slot. State snapshots are expensive, so they have their own budget: `--snapshots N` (default 1) keeps the pre-commit snapshots of the last `N` commits.
 - `rollback` has two modes. In **both**, an omitted `generation` selects the most recently superseded generation in the ring whose `ir_hash` differs from the active one. If there is no such target, or a named target is not retained, return `E_ROLLBACK_UNAVAILABLE`. Choose the target before checking mode-specific requirements; do not skip to another generation.
   - **`mode: code`** (default) — reactivate the target's code on the **current** state. Requires equal `state_type_hash` (`E_ROLLBACK_NEEDS_MIGRATION` otherwise: write a forward patch with a `migrate`, or use snapshot mode). Runs through the same invariant gate and probation as a patch, with the same `probation_ticks` and `deadline_ms` parameters and defaults.
@@ -1021,7 +1021,7 @@ Each request line may contain at most 1 MiB (1,048,576 bytes), **excluding** its
 | `resume` | Leave the parked state after re-checking invariants, or the paused state. |
 | `pause`, `tick` | §7.5: stop stepping; run `count` steps while paused. |
 | `interrupt` | Request `TRAP_INTERRUPT` at the next safepoint; answered by the RPC thread. |
-| `history` | Ordered generation history (§7.6); with a store, committed entries include `commit_id`, `parent_commit` and `artifact_id` across restarts (§7.8). |
+| `history` | Ordered generation history (§7.6); each entry's `timestamp` is Unix time in milliseconds. With a store, committed entries include `commit_id`, `parent_commit` and `artifact_id` across restarts (§7.8). |
 | `eval`, `exec` | §8.6. |
 | `checkpoint` | Write a checkpoint now (§7.8). |
 | `shutdown` | Graceful stop, in this order: stop ticking; write the final checkpoint when a store is configured; run `destroy` under the guard for a running or paused cell (skip a parked cell, whose state may be mid-update); answer requests still queued with `E_SHUTTING_DOWN`; remove socket and sidecar. `SIGTERM` and `SIGINT` do the same. |
