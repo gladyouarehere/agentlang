@@ -107,6 +107,24 @@ fn run_all(cc: &str, opt: &str, sanitize: bool) {
 }
 
 #[test]
+fn numeric_expectations_compare_without_rounding_integers() {
+    use serde_json::json;
+
+    let exact = json!(9_007_199_254_740_992u64);
+    let next = json!(9_007_199_254_740_993u64);
+    let float = json!(9_007_199_254_740_992.0);
+    assert!(!subset(&next, &float));
+    assert!(!subset(&float, &next));
+    assert!(subset(&float, &exact));
+    assert!(subset(&exact, &float));
+    assert!(!subset(&json!(-1), &json!(-1.5)));
+    assert!(subset(&json!(i64::MIN), &json!(i64::MIN as f64)));
+    assert!(subset(&json!(u64::MAX), &json!(u64::MAX)));
+    assert!(!subset(&json!(u64::MAX), &json!(u64::MAX - 1)));
+    assert!(!subset(&json!(u64::MAX), &json!(18_446_744_073_709_551_616.0)));
+}
+
+#[test]
 fn run_corpus_gcc() {
     if !have("gcc") { eprintln!("notice: gcc not found; skipped"); return; }
     run_all("gcc", "-O2", false);
