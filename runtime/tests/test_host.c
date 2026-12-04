@@ -29,6 +29,15 @@ static const char *build_dir;
 static char tmp_root[512];
 static unsigned dir_counter;
 
+static _Thread_local unsigned fail_domain_alloc_in;
+void *__real_al_domain_alloc(al_domain_t *domain, size_t size, size_t align);
+
+void *__wrap_al_domain_alloc(al_domain_t *domain, size_t size, size_t align)
+{
+    if (fail_domain_alloc_in && --fail_domain_alloc_in == 0) return NULL;
+    return __real_al_domain_alloc(domain, size, align);
+}
+
 static const char *fx(const char *name)
 {
     static char paths[8][1024];
@@ -2704,6 +2713,58 @@ static void domain_report(al_host_t *h, char *buf, size_t cap)
     drop(&r);
 }
 
+/* memory.host-quota (§7.7): a partially cloned snapshot must remain retryable. */
+static void test_snapshot_rollback_oom(void)
+{
+    al_host_config_t cfg;
+    config(&cfg);
+    cfg.snapshots = 2;
+    cfg.grants_set = true;
+    live_host_t l = start(&cfg, "cell_flock_v1");
+    al_host_t *h = l.h;
+    ticks(h, 2);
+    char *snapshot = state_text(h);
+    int64_t snapshot_bytes = (int64_t)al_domain_bytes(al_host_live_domain(h));
+    int64_t snapshot_blocks = (int64_t)al_domain_count(al_host_live_domain(h));
+    patch_ok(h, "cell_flock_noinv", IR_FNOINV, IR_F1, "\"grant\":[\"log\"],\"probation_ticks\":0");
+    ticks(h, 1);
+    char *before = state_text(h);
+    char domains_before[512], domains_after[512];
+    domain_report(h, domains_before, sizeof(domains_before));
+
+    const char *request = "{\"mode\":\"snapshot\",\"generation\":1,\"probation_ticks\":0}";
+    fail_domain_alloc_in = 3; /* root and arena slots succeed; the generation buffer fails */
+    reply_t r = call(h, "rollback", "%s", request);
+    expect_error(&r, "E_OOM");
+    CHECK(fail_domain_alloc_in == 0);
+    drop(&r);
+    expect_untouched(h, before, 2, 1);
+    CHECK(al_host_tick_count(h) == 3);
+    free(before);
+    r = inspect(h);
+    EXPECT(r, is_str(&r, "result.ir_hash", IR_FNOINV) && is_str(&r, "result.caps.granted[0]", "log"));
+    drop(&r);
+    domain_report(h, domains_after, sizeof(domains_after));
+    CHECK(strcmp(domains_before, domains_after) == 0);
+
+    r = call(h, "rollback", "%s", request);
+    EXPECT(r, ok(&r) && num(&r, "result.new_gen") == 3 && num(&r, "result.discarded_ticks") == 1);
+    drop(&r);
+    expect_untouched(h, snapshot, 3, 1);
+    CHECK(al_host_tick_count(h) == 2);
+    free(snapshot);
+    r = inspect(h);
+    EXPECT(r, is_str(&r, "result.ir_hash", IR_F1) && is_str(&r, "result.caps.granted[0]", "log"));
+    EXPECT(r, num(&r, "result.memory.live.bytes") == snapshot_bytes &&
+              num(&r, "result.memory.live.blocks") == snapshot_blocks);
+    EXPECT(r, count(&r, "result.memory.snapshots") == 2 &&
+              num(&r, "result.memory.snapshots[0].gen") == 1 &&
+              num(&r, "result.memory.snapshots[0].bytes") == snapshot_bytes &&
+              num(&r, "result.memory.snapshots[0].blocks") == snapshot_blocks);
+    drop(&r);
+    stop(&l);
+}
+
 /* memory.trap-reclaim (§7.7, A23) */
 static void test_reclaim_domains(void)
 {
@@ -3271,6 +3332,7 @@ static void *cell_main(void *arg)
         {"probation_checks", test_probation_checks},
         {"candidate_fault_tick", test_candidate_fault_tick}, {"terminal_participant", test_terminal_participant},
         {"retention", test_retention}, {"rollback_trials", test_rollback_trials},
+        {"snapshot_rollback_oom", test_snapshot_rollback_oom},
         {"reclaim_domains", test_reclaim_domains},
         {"store_veto_untouched", test_store_veto_untouched},
         {"history_timestamps", test_history_timestamps},

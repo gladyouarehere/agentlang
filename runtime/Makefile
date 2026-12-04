@@ -126,6 +126,7 @@ $(fixture_host): $(BUILD)/tests/fixture-main.o $(archive)
 endif
 
 $(BUILD)/tests/test_guard: private override LDFLAGS += -Wl,--wrap=pthread_mutex_lock
+$(BUILD)/tests/test_host: private override LDFLAGS += -Wl,--wrap=al_domain_alloc
 
 ifneq ($(strip $(tools) $(tests)),)
 $(tools) $(tests): %: %.o $(archive)
