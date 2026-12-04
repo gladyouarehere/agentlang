@@ -235,6 +235,26 @@ fn type_mismatch_details_distinguish_expected_and_found() {
 }
 
 #[test]
+fn repeat_arrays_check_byte_size_not_just_element_count() {
+    let src = "fn f() -> void { let _a = [0u64; 536870912]; }";
+    let diagnostics = check(src);
+    let errs = errors(&diagnostics);
+    let [error] = errs.as_slice() else { panic!("{diagnostics:?}") };
+    assert_eq!((error.code, &src[error.span.start..error.span.end]), ("E_TARGET_UNSUPPORTED", "[0u64; 536870912]"));
+
+    let src = "fn f() -> [u64; 536870912] { return [0u64; 536870912]; }";
+    let (ast, parsed) = parse_program(src, "test.al");
+    assert!(parsed.is_empty(), "{parsed:?}");
+    let (_, diagnostics) = al_ir::lower(ast.unwrap());
+    let errs = errors(&diagnostics);
+    let [error] = errs.as_slice() else { panic!("{diagnostics:?}") };
+    assert_eq!((error.code, &src[error.span.start..error.span.end]), ("E_TARGET_UNSUPPORTED", "[u64; 536870912]"));
+
+    // A return slot avoids the separate 64 KiB local-frame limit.
+    accept(&format!("fn f() -> [u64; 536870911] {{ return [0u64; 536870911]; }}{CELL}"));
+}
+
+#[test]
 fn source_frame_limit_includes_live_parameters_locals_and_temporaries() {
     let diagnostics = |temporary_bytes| check(&format!(r#"
 fn take(in temporary: [u8; {temporary_bytes}], a: u8, b: u8) -> u8 {{

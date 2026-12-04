@@ -169,7 +169,7 @@ typedef struct al_host_store {
     bool (*reserve_gen)(void *user, al_host_t *host, uint64_t gen, al_host_error_t *err);
     al_host_store_outcome_t (*commit)(void *user, al_host_t *host, const al_host_commit_t *commit,
                                       al_host_error_t *err);
-    void (*before_destroy)(void *user, al_host_t *host);  /* final checkpoint at orderly shutdown */
+    bool (*before_destroy)(void *user, al_host_t *host, al_host_error_t *err);
     bool (*fault_restore)(void *user, al_host_t *host);   /* on-fault restore without a snapshot */
     bool (*load_state)(void *user, al_host_t *host, al_host_recovery_t *rec, al_host_error_t *err);
     /* Fresh start (no load_state): the first generation to hand out, above every generation
@@ -216,6 +216,9 @@ void al_host_tick(al_host_t *host);
  * response object of DESIGN.md §8.2 into a fresh writer. */
 void al_host_request(al_host_t *host, const al_json_doc_t *doc, const al_json_value_t *request,
                      al_json_t *reply);
+/* Run remaining orderly shutdown work unless the service already stopped. A failed
+ * final checkpoint skips destroy; a known veto leaves the host available for retry. */
+bool al_host_finalize(al_host_t *host, al_host_error_t *err);
 /* Orderly shutdown if not done yet (destroy hook unless parked), unload, free. */
 void al_host_destroy(al_host_t *host);
 

@@ -1072,7 +1072,7 @@ static al_host_store_outcome_t store_commit(void *user, al_host_t *host, const a
                                             al_host_error_t *err);
 static bool store_reserve(void *user, al_host_t *host, uint64_t gen, al_host_error_t *err);
 static void store_after_step(void *user, al_host_t *host, al_host_error_t *error);
-static void store_before_destroy(void *user, al_host_t *host);
+static bool store_before_destroy(void *user, al_host_t *host, al_host_error_t *err);
 static bool store_fault_restore(void *user, al_host_t *host);
 static bool store_load_state(void *user, al_host_t *host, al_host_recovery_t *rec, al_host_error_t *err);
 static uint64_t store_first_gen(void *user, al_host_t *host);
@@ -1602,16 +1602,13 @@ static bool live_quarantined(al_host_t *host)
     return err.code && strcmp(err.code, "E_STATE_INVALID") == 0;
 }
 
-static void store_before_destroy(void *user, al_host_t *host)
+static bool store_before_destroy(void *user, al_host_t *host, al_host_error_t *err)
 {
     al_store_t *s = user;
-    if (s->broken || s->head == SIZE_MAX) return;
     /* An anchor of exactly this state exists already. */
-    if (s->anchor_commit == s->recs[s->head].seq && s->anchor_tick == al_host_tick_count(host) && !s->mutated)
-        return;
-    al_host_error_t err;
-    al_host_error_init(&err);
-    if (!checkpoint_now(s, host, "shutdown", NULL, NULL, &err)) warn_stderr("final checkpoint", &err);
+    if (!s->broken && s->head != SIZE_MAX && s->anchor_commit == s->recs[s->head].seq &&
+        s->anchor_tick == al_host_tick_count(host) && !s->mutated) return true;
+    return checkpoint_now(s, host, "shutdown", NULL, NULL, err);
 }
 
 /* ==== Recovery ============================================================== */

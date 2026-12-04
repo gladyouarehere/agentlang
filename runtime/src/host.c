@@ -108,6 +108,7 @@ struct al_host {
     method_t *methods;
     size_t method_count, method_cap;
 
+    bool scheduled_step_started;
     uint64_t prev_step_start, last_step_ns, max_step_ns, total_step_ns, timed_steps;
 
     _Atomic uint64_t step_started;
@@ -1514,18 +1515,22 @@ static void steady_fault(al_host_t *host, const al_host_fault_t *f, bool debug)
     }
 }
 
-static double next_dt(al_host_t *host, uint64_t start)
+static double scheduled_dt(al_host_t *host)
 {
     double nominal = nominal_dt(host);
-    if (host->cfg.dt_mode != AL_DT_MEASURED || !host->prev_step_start) return nominal;
-    double dt = (double)(start - host->prev_step_start) / (double)NS_PER_SEC;
+    if (host->cfg.dt_mode != AL_DT_MEASURED) return nominal;
+    if (!host->scheduled_step_started) {
+        host->scheduled_step_started = true;
+        return nominal;
+    }
+    double dt = (double)(now_ns() - host->prev_step_start) / (double)NS_PER_SEC;
     return dt < 0 ? 0 : dt > 10 * nominal ? 10 * nominal : dt;
 }
 
 static bool do_step(al_host_t *host, bool debug, al_host_fault_t *f, al_host_error_t *checkpoint_error)
 {
     const code_t *code = host->active.code;
-    double dt = debug ? nominal_dt(host) : next_dt(host, now_ns());
+    double dt = debug ? nominal_dt(host) : scheduled_dt(host);
     al_guard_result_t r;
     run_step(host, code, &host->live, dt, host->cfg.step_deadline_ms, &r);
     host->dirty = true;
@@ -1559,20 +1564,24 @@ void al_host_tick(al_host_t *host)
     do_step(host, false, &f, NULL);
 }
 
-static void orderly_shutdown(al_host_t *host)
+bool al_host_finalize(al_host_t *host, al_host_error_t *err)
 {
-    if (host->shutdown_done) return;
+    if (host->stopped || host->shutdown_done) return true;
+    if (host->live.state && !host->live.invalid && host->cfg.store.before_destroy &&
+        !host->cfg.store.before_destroy(host->cfg.store.user, host, err)) {
+        if (!host->stopped && host->status == AL_HOST_RUNNING) set_status(host, AL_HOST_PAUSED);
+        return false;
+    }
     host->shutdown_done = true;
-    if (host->stopped || !host->live.state || host->live.invalid) return;
-    if (host->cfg.store.before_destroy) host->cfg.store.before_destroy(host->cfg.store.user, host);
-    if (host->stopped) return; /* an uncertain shutdown checkpoint: no further mutations */
+    if (!host->live.state || host->live.invalid) return true;
     const al_cell_descriptor_t *d = host->active.code->d;
-    if (host->status == AL_HOST_PARKED || !d->destroy) return;
+    if (host->status == AL_HOST_PARKED || !d->destroy) return true;
     call_t c = {.state = host->live.state};
     al_guard_result_t r;
     invoke(host, host->active.code, host->live.domain, call_destroy, &c, host->cfg.step_deadline_ms, &r);
     if (r.kind != AL_GUARD_OK)
         al_host_fault_describe(host, d->trap_sites, d->trap_site_count, &r, "destroy", &host->last_fault);
+    return true;
 }
 
 /* ==== Replies and parameters ================================================ */
@@ -2133,7 +2142,12 @@ static void m_shutdown(al_host_t *host, const al_host_req_t *req, al_host_reply_
 {
     (void)req;
     (void)user;
-    orderly_shutdown(host);
+    al_host_error_t err;
+    al_host_error_init(&err);
+    if (!al_host_finalize(host, &err)) {
+        al_host_reply_host_error(reply, &err);
+        return;
+    }
     request_exit(host, 0);
     al_host_reply_result(reply);
 }
@@ -2547,7 +2561,10 @@ al_host_t *al_host_create(const al_host_config_t *cfg, al_json_t *err_json)
 void al_host_destroy(al_host_t *host)
 {
     if (!host) return;
-    orderly_shutdown(host);
+    al_host_error_t err;
+    al_host_error_init(&err);
+    if (!al_host_finalize(host, &err))
+        fprintf(stderr, "agentlang-host: final checkpoint: %s: %s\n", err.code, err.message);
     host_free(host);
 }
 

@@ -2,6 +2,7 @@ extern "C" fn al_log_str(in text: str) caps [log] -> void;
 
 enum Color { Red, Blue }
 struct Pair { delta: i64, tag: Color }
+struct Sample { x: f32 }
 struct State {
     count: i64,
     step_size: i64,
@@ -32,4 +33,6 @@ fn counter.exact(in s: State, x: u64) -> u64 { return x; }
 fn counter.option(in s: State, x: Option<u8>) -> Option<u8> { return x; }
 fn counter.array(in s: State, x: [i64; 2]) -> i64 { return x[0usize]; }
 fn counter.float(in s: State, x: f64) -> f64 { return x; }
+fn counter.single(in s: State, x: f32) -> f32 { return x; }
+fn counter.sample(in s: State, p: Sample) -> f32 { return p.x; }
 fn counter.local(in s: State, inout n: i64) -> i64 { n += 1; return n; }
