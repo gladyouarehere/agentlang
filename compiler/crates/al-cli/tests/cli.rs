@@ -398,6 +398,43 @@ fn failed_native_build_keeps_stdout_clean() {
     t.assert_clean();
 }
 
+/// A bundle destination that cannot be written is a filesystem failure (`E_IO`, exit 3), never a
+/// compile failure, whether the directory cannot be created or a file cannot be staged or published.
+#[test]
+fn unwritable_bundle_destination_is_e_io() {
+    let t = Tmp::new("bundle-io");
+    let src = fixture("counter.al");
+    let src = src.to_str().unwrap();
+    let check = |v: &Value, path: &std::path::Path, action: &str| {
+        assert_eq!(error_code(v), "E_IO", "{v}");
+        assert_eq!(v["error"]["details"]["path"].as_str(), Some(path.to_str().unwrap()), "{v}");
+        assert_eq!(v["error"]["details"]["action"].as_str(), Some(action), "{v}");
+        assert!(v["error"]["details"]["os_error"].as_str().is_some_and(|s| !s.is_empty()), "{v}");
+    };
+
+    // `-o` names an existing regular file: the bundle directory cannot be created.
+    let file = t.write("taken", "not a directory\n");
+    let v = t.json(&["build", src, "-o", file.to_str().unwrap()], 3);
+    check(&v, &file, "create");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "not a directory\n", "the file must be left alone");
+
+    // The first staged file and the manifest published last are blocked by directories of the same name.
+    for name in ["generated.c", "manifest.json"] {
+        let out = t.path(&format!("blocked-{name}.albundle"));
+        std::fs::create_dir_all(out.join(name).join("occupied")).unwrap();
+        let v = t.json(&["build", src, "-o", out.to_str().unwrap()], 3);
+        check(&v, &out.join(name), "write");
+        // No temporary file is left behind in the destination.
+        let leftovers: Vec<String> = std::fs::read_dir(&out).unwrap().filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with('.')).collect();
+        assert!(leftovers.is_empty(), "{name}: {leftovers:?}");
+    }
+
+    // A writable destination still builds.
+    let v = t.json(&["build", src, "-o", t.path("ok.albundle").to_str().unwrap()], 0);
+    assert!(v["result"]["bundle_hash"].is_string(), "{v}");
+}
+
 // ---- explain --------------------------------------------------------------------------------
 
 /// Every `E_…` code of the DESIGN.md §8.2 section (method tables and the paragraphs after them).

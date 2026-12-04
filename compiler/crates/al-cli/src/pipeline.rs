@@ -76,9 +76,9 @@ pub fn finalize(ir: &ProgramIr) -> Result<FinalIr, Failure> {
 }
 
 /// Maps a build failure: generated code the C compiler rejects and unsupported profiles are compile
-/// diagnostics (exit 1); internal errors are exit 3.
+/// diagnostics (exit 1); an unwritable bundle destination (`E_IO`) and internal errors are exit 3.
 pub fn codegen_failure(e: CodegenError) -> Failure {
-    let exit = if e.code == "E_INTERNAL" { EXIT_TARGET } else { EXIT_DIAGNOSTICS };
+    let exit = if matches!(e.code, "E_INTERNAL" | "E_IO") { EXIT_TARGET } else { EXIT_DIAGNOSTICS };
     Failure::new(exit, e.code, e.message, e.details)
 }
 

@@ -109,6 +109,13 @@ pub(crate) fn cc_failed(message: impl Into<String>, details: serde_json::Value) 
     CodegenError::new("E_CC_FAILED", message, details)
 }
 
+/// A bundle destination that cannot be created or written (§8.4 `E_IO`): a filesystem problem, not a
+/// compile failure, so it never reports `E_CC_FAILED`.
+pub(crate) fn io_failed(path: &Path, action: &str, e: &std::io::Error) -> CodegenError {
+    CodegenError::new("E_IO", format!("cannot {action} {}: {e}", path.display()),
+        json!({"path": path, "action": action, "os_error": e.to_string()}))
+}
+
 fn unsupported(message: impl Into<String>, details: serde_json::Value) -> CodegenError {
     CodegenError::new("E_TARGET_UNSUPPORTED", message, details)
 }
@@ -274,16 +281,19 @@ pub(crate) fn build_with(out_dir: &Path, opts: &BuildOptions, generator: impl Fn
     manifest.build = Some(ManifestBuild { cc: native.profile.identity(), flags: native.flags.join(" ") });
     let manifest_json = al_ir::emit_manifest(&manifest).map_err(|e| CodegenError::new("E_INTERNAL", format!("manifest: {e}"), json!({})))?;
 
-    let out_io = |e: std::io::Error| cc_failed(format!("cannot write the bundle: {e}"), json!({"dir": out_dir}));
-    fs::create_dir_all(out_dir).map_err(out_io)?;
-    write_atomic(&out_dir.join("generated.c"), generated.c_source.as_bytes()).map_err(out_io)?;
-    write_atomic(&out_dir.join("agentlang_rt.h"), RT_HEADER.as_bytes()).map_err(out_io)?;
-    write_atomic(&out_dir.join("ir.json"), &generated.ir_json).map_err(out_io)?;
-    write_atomic(&out_dir.join("source.al"), generated.source.as_bytes()).map_err(out_io)?;
+    fs::create_dir_all(out_dir).map_err(|e| io_failed(out_dir, "create", &e))?;
+    let write = |name: &str, bytes: &[u8]| {
+        let path = out_dir.join(name);
+        write_atomic(&path, bytes).map_err(|e| io_failed(&path, "write", &e))
+    };
+    write("generated.c", generated.c_source.as_bytes())?;
+    write("agentlang_rt.h", RT_HEADER.as_bytes())?;
+    write("ir.json", &generated.ir_json)?;
+    write("source.al", generated.source.as_bytes())?;
     let binary = out_dir.join(&binary_name);
-    native.publish(&binary).map_err(out_io)?;
+    native.publish(&binary).map_err(|e| io_failed(&binary, "write", &e))?;
     // The manifest names the binary, so it is published last.
-    write_atomic(&out_dir.join("manifest.json"), &manifest_json).map_err(out_io)?;
+    write("manifest.json", &manifest_json)?;
 
     Ok(BundleReport { dir: out_dir.to_path_buf(), bundle_hash, binary, manifest, generated, profile: native.profile,
         flags: native.flags, cc_output: native.cc_output, stack: native.stack, symbols: native.symbols })
