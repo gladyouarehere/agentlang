@@ -220,7 +220,7 @@ static int report(run_t *r)
     al_json_t sj = {0};
     bool valid = false;
     if (r->state && strcmp(r->status, "init_failed") != 0) {
-        al_reflect_options_t opts = {0, SIZE_MAX, SIZE_MAX};
+        al_reflect_options_t opts = AL_REFLECT_UNPAGED;
         al_reflect_page_t page;
         valid = al_reflect_write(r->d->types, r->d->state_type, r->state, &opts, &sj, &page);
     }

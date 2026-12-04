@@ -1859,7 +1859,7 @@ static void m_state(al_host_t *host, const al_host_req_t *req, al_host_reply_t *
         path_error_reply(reply, path, &pe);
         return;
     }
-    al_reflect_options_t opts = {(size_t)offset, (size_t)limit, (size_t)depth};
+    al_reflect_options_t opts = {.offset = offset, .limit = limit, .depth = depth};
     al_reflect_page_t page;
     al_json_t value = {0};
     if (!al_reflect_write(d->types, type, ptr, &opts, &value, &page) || !al_json_data(&value)) {

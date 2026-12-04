@@ -732,7 +732,7 @@ static char *dump(const al_type_desc_t *types, uint32_t type, const void *state)
 {
     al_json_t j = {0};
     al_reflect_page_t page;
-    al_reflect_options_t opts = {0, 1000, SIZE_MAX};
+    al_reflect_options_t opts = {.limit = 1000, .depth = SIZE_MAX};
     CHECK(al_reflect_write(types, type, state, &opts, &j, &page));
     const char *data = al_json_data(&j);
     char *copy = data ? strdup(data) : NULL;
