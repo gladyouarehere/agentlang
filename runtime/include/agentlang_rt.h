@@ -181,6 +181,19 @@ __attribute__((visibility("default"))) const al_unit_descriptor_t *al_unit_descr
 
 /* A standalone header translation unit has no callers. */
 #define AL_PRIVATE_INLINE static inline __attribute__((__unused__))
+/* Trap and poll slow paths are kept out of line and cold, and the tests that reach them are
+ * marked unlikely, so that gcc and clang lay out the checked hot path as straight-line code. */
+#define AL_PRIVATE_COLD static __attribute__((__unused__, __cold__, __noinline__))
+#if defined(__has_builtin)
+# if __has_builtin(__builtin_expect)
+#  define AL_PRIVATE_UNLIKELY(x) __builtin_expect(!!(x), 0)
+# endif
+#elif defined(__GNUC__)
+# define AL_PRIVATE_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#endif
+#ifndef AL_PRIVATE_UNLIKELY
+# define AL_PRIVATE_UNLIKELY(x) (x)
+#endif
 
 AL_PRIVATE_INLINE const char *al_trap_name(uint32_t code)
 {
@@ -202,21 +215,31 @@ AL_PRIVATE_INLINE const char *al_trap_name(uint32_t code)
     }
 }
 
-AL_PRIVATE_INLINE _Noreturn void al_trap(al_ctx_t *ctx, uint32_t code, uint32_t site)
+AL_PRIVATE_COLD void al_trap_slow(al_ctx_t *ctx, uint32_t code, uint32_t site)
 {
     ctx->api->trap(ctx, code, site);
+}
+
+AL_PRIVATE_INLINE _Noreturn void al_trap(al_ctx_t *ctx, uint32_t code, uint32_t site)
+{
+    al_trap_slow(ctx, code, site);
     for (;;) {}
+}
+
+AL_PRIVATE_COLD void al_safepoint_slow(al_ctx_t *ctx, uint32_t site)
+{
+    ctx->api->safepoint(ctx, site);
 }
 
 AL_PRIVATE_INLINE void al_safepoint(al_ctx_t *ctx, uint32_t site)
 {
-    if (atomic_load_explicit(&ctx->poll, memory_order_relaxed) != 0)
-        ctx->api->safepoint(ctx, site);
+    if (AL_PRIVATE_UNLIKELY(atomic_load_explicit(&ctx->poll, memory_order_relaxed) != 0))
+        al_safepoint_slow(ctx, site);
 }
 
 AL_PRIVATE_INLINE void al_stack_check_frame(al_ctx_t *ctx, uintptr_t frame, uint32_t site)
 {
-    if (frame < ctx->stack_limit)
+    if (AL_PRIVATE_UNLIKELY(frame < ctx->stack_limit))
         al_trap(ctx, AL_TRAP_STACK_OVERFLOW, site);
 }
 
@@ -254,7 +277,7 @@ AL_PRIVATE_INLINE void *al_arena_at(al_ctx_t *ctx, const al_arena_t *a, al_handl
 #if !defined(AL_FORCE_PORTABLE_OVERFLOW)
 # if defined(__has_builtin)
 #  if __has_builtin(__builtin_add_overflow) && __has_builtin(__builtin_sub_overflow) && \
-      __has_builtin(__builtin_mul_overflow)
+      __has_builtin(__builtin_mul_overflow) && __has_builtin(__builtin_constant_p)
 #   define AL_PRIVATE_OVERFLOW_BUILTINS 1
 #  endif
 # elif defined(__GNUC__) && __GNUC__ >= 5
@@ -265,12 +288,14 @@ AL_PRIVATE_INLINE void *al_arena_at(al_ctx_t *ctx, const al_arena_t *a, al_handl
 #ifdef AL_PRIVATE_OVERFLOW_BUILTINS
 # define AL_PRIVATE_CHECK_BIN(OP, T, OPERATOR, OVERFLOW) \
     T out; \
-    if (__builtin_##OP##_overflow(a, b, &out)) al_trap(ctx, AL_TRAP_INT_OVERFLOW, site); \
+    if (AL_PRIVATE_UNLIKELY(__builtin_##OP##_overflow(a, b, &out))) al_trap(ctx, AL_TRAP_INT_OVERFLOW, site); \
     return out;
+# define AL_PRIVATE_CONSTANT(x) __builtin_constant_p(x)
 #else
 # define AL_PRIVATE_CHECK_BIN(OP, T, OPERATOR, OVERFLOW) \
     if (OVERFLOW) al_trap(ctx, AL_TRAP_INT_OVERFLOW, site); \
     return (T)(a OPERATOR b);
+# define AL_PRIVATE_CONSTANT(x) 0
 #endif
 
 #define AL_PRIVATE_DEF_CHECK_BIN(TAG, T, OP, OPERATOR, OVERFLOW) \
@@ -278,12 +303,29 @@ AL_PRIVATE_INLINE void *al_arena_at(al_ctx_t *ctx, const al_arena_t *a, al_handl
         AL_PRIVATE_CHECK_BIN(OP, T, OPERATOR, OVERFLOW) \
     }
 
+/* Multiplication. When one operand is a compile-time constant c, BY_CONSTANT (the overflow test
+ * for b == c) folds to comparisons of the other operand with constant bounds. They run beside a
+ * plain product instead of a widening multiply on the dependency chain. al_mul_by_constant_*
+ * is correct for any b; only its speed depends on b being constant. */
+#define AL_PRIVATE_DEF_CHECK_MUL(TAG, T, BY_CONSTANT, OVERFLOW) \
+    AL_PRIVATE_INLINE T al_mul_by_constant_##TAG(al_ctx_t *ctx, T a, T b, uint32_t site) { \
+        if (AL_PRIVATE_UNLIKELY(BY_CONSTANT)) al_trap(ctx, AL_TRAP_INT_OVERFLOW, site); \
+        return (T)(a * b); \
+    } \
+    AL_PRIVATE_INLINE T al_mul_##TAG(al_ctx_t *ctx, T a, T b, uint32_t site) { \
+        if (AL_PRIVATE_CONSTANT(b)) return al_mul_by_constant_##TAG(ctx, a, b, site); \
+        if (AL_PRIVATE_CONSTANT(a)) return al_mul_by_constant_##TAG(ctx, b, a, site); \
+        AL_PRIVATE_CHECK_BIN(mul, T, *, OVERFLOW) \
+    }
+
 #define AL_PRIVATE_SIGNED_ARITH(TAG, T, MIN, MAX) \
     AL_PRIVATE_DEF_CHECK_BIN(TAG, T, add, +, \
         (b > 0 && a > (MAX) - b) || (b < 0 && a < (MIN) - b)) \
     AL_PRIVATE_DEF_CHECK_BIN(TAG, T, sub, -, \
         (b > 0 && a < (MIN) + b) || (b < 0 && a > (MAX) + b)) \
-    AL_PRIVATE_DEF_CHECK_BIN(TAG, T, mul, *, \
+    AL_PRIVATE_DEF_CHECK_MUL(TAG, T, \
+        b > 0 ? a > (MAX) / b || a < (MIN) / b \
+              : b < -1 ? a < (MAX) / b || a > (MIN) / b : b == -1 && a == (MIN), \
         a > 0 ? (b > 0 ? a > (MAX) / b : b < (MIN) / a) \
               : a < 0 && (b > 0 ? a < (MIN) / b : b < 0 && a < (MAX) / b)) \
     AL_PRIVATE_INLINE T al_div_##TAG(al_ctx_t *ctx, T a, T b, uint32_t site) { \
@@ -304,7 +346,8 @@ AL_PRIVATE_INLINE void *al_arena_at(al_ctx_t *ctx, const al_arena_t *a, al_handl
 #define AL_PRIVATE_UNSIGNED_ARITH(TAG, T, MAX) \
     AL_PRIVATE_DEF_CHECK_BIN(TAG, T, add, +, (uint64_t)a > (uint64_t)(MAX) - b) \
     AL_PRIVATE_DEF_CHECK_BIN(TAG, T, sub, -, a < b) \
-    AL_PRIVATE_DEF_CHECK_BIN(TAG, T, mul, *, b != 0 && (uint64_t)a > (uint64_t)(MAX) / b) \
+    AL_PRIVATE_DEF_CHECK_MUL(TAG, T, b != 0 && (uint64_t)a > (uint64_t)(MAX) / b, \
+        b != 0 && (uint64_t)a > (uint64_t)(MAX) / b) \
     AL_PRIVATE_INLINE T al_div_##TAG(al_ctx_t *ctx, T a, T b, uint32_t site) { \
         if (b == 0) al_trap(ctx, AL_TRAP_DIV_ZERO, site); \
         return (T)(a / b); \
@@ -326,7 +369,9 @@ AL_PRIVATE_UNSIGNED_ARITH(usize, size_t, SIZE_MAX)
 
 #undef AL_PRIVATE_UNSIGNED_ARITH
 #undef AL_PRIVATE_SIGNED_ARITH
+#undef AL_PRIVATE_DEF_CHECK_MUL
 #undef AL_PRIVATE_DEF_CHECK_BIN
+#undef AL_PRIVATE_CONSTANT
 #undef AL_PRIVATE_CHECK_BIN
 #undef AL_PRIVATE_OVERFLOW_BUILTINS
 

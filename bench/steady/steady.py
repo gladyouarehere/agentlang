@@ -76,8 +76,10 @@ HEADER_PATCHES = {
          "# error \"benchmark variant without overflow checks needs the overflow builtins\"\n"
          "#endif\n"
          "#ifdef AL_PRIVATE_OVERFLOW_BUILTINS\n# define AL_PRIVATE_CHECK_BIN"),
-        ("    if (__builtin_##OP##_overflow(a, b, &out)) al_trap(ctx, AL_TRAP_INT_OVERFLOW, site); \\\n",
+        ("    if (AL_PRIVATE_UNLIKELY(__builtin_##OP##_overflow(a, b, &out))) al_trap(ctx, AL_TRAP_INT_OVERFLOW, site); \\\n",
          "    (void)__builtin_##OP##_overflow(a, b, &out); (void)ctx; (void)site; \\\n"),
+        ("        if (AL_PRIVATE_UNLIKELY(BY_CONSTANT)) al_trap(ctx, AL_TRAP_INT_OVERFLOW, site); \\\n",
+         "        (void)ctx; (void)site; \\\n"),
     ],
     "bounds": [
         ("    if (i >= n)\n        al_trap(ctx, AL_TRAP_INDEX_OOB, site);\n    return i;\n",

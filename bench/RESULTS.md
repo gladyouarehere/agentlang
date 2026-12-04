@@ -51,6 +51,61 @@ The guard also publishes the entry sample, sets the jump target, runs the checke
 and synchronizes with interrupt delivery on exit. Reusing the previous exit as the next
 entry would incorrectly charge idle time to `inspect` step timings.
 
+## Entry and overflow checks (tk-c3bac3)
+
+`agentlang_rt.h` changed in three ways; the generated code, the ABI and trap behavior did not:
+
+1. **Multiplication by a constant** compares the other operand against constant bounds
+   (`a > MAX / c`, folded at compile time) and then forms the plain product. Previously
+   `__builtin_mul_overflow` produced a widening `mul` with the overflow flag on the
+   loop-carried dependency chain. The general path is unchanged, and
+   `runtime/tests/test_mul.c` checks the new test exhaustively for 8-bit operands and against
+   an exact 128-bit reference for wider ones.
+2. **Cold slow paths.** The calls into `api->trap` and `api->safepoint` are made from small
+   out-of-line helpers marked `cold` (`al_trap_slow`, `al_safepoint_slow`). The poll, stack and
+   add/sub/mul overflow tests are marked unlikely. Before, clang placed the entry poll and stack
+   check on taken branches: three taken jumps per call of `fib`.
+3. **Measured and rejected: folding the entry poll into the stack-limit comparison**
+   (DESIGN.md §7.4). Deleting the entry poll entirely, which bounds what folding could gain,
+   removes 13 % of the instructions of `calls` but only 1 % of its cycles with both
+   compilers. That does not justify changing the ABI meaning of `stack_limit`.
+
+Was gcc's `calls` gap caused by `al_trap` being an indirect call through `ctx->api`? No.
+With every trap and poll replaced by `__builtin_trap()`, gcc still runs at 3.7× of C. The
+reference is fast because gcc turns `fib` and `depth` into loops. Any check that must run in
+each activation prevents this: the per-activation frame sample, the entry poll, or the
+overflow trap of the non-reassociable accumulation. Only `unchecked` gets it back. The
+remaining gap is the cost of the checks' semantics, not of their encoding.
+
+Because the load on the shared machine made wall-clock samples swing by up to 2×, the
+comparison counts user-mode cycles with `perf_event_open` on one performance core, for the
+same `generated.c` compiled once against the previous header and once against the new
+one. Each configuration ran 3 times, interleaved; the medians are below, and the spread
+between runs is under 1 %. Megacycles per step, ratio to the C reference in parentheses:
+
+| Workload | Compiler | Before | After | C |
+|---|---|---:|---:|---:|
+| calls | gcc | 1.080 (3.90×) | 1.053 (3.81×) | 0.277 |
+| calls | clang | 1.689 (2.90×) | 1.013 (1.74×) | 0.582 |
+| arith | gcc | 3.156 (1.44×) | 2.140 (0.98×) | 2.186 |
+| arith | clang | 2.533 (2.01×) | 2.204 (1.75×) | 1.260 |
+| matrix | gcc | 1.540 (2.74×) | 1.140 (2.03×) | 0.562 |
+| matrix | clang | 1.603 (1.96×) | 1.264 (1.54×) | 0.820 |
+| particles | gcc | 2.638 (2.76×) | 2.657 (2.78×) | 0.955 |
+| particles | clang | 3.074 (5.62×) | 2.652 (4.85×) | 0.547 |
+| arrays | gcc | 1.592 (1.16×) | 1.666 (1.21×) | 1.373 |
+| arrays | clang | 2.563 (1.19×) | 2.562 (1.19×) | 2.159 |
+
+`calls` and `arith` improve with both compilers. `arith` with gcc now matches C; with clang
+it misses the 1.5× budget, since the remaining overhead is the checked additions on its
+dependency chain. `calls` with clang drops from 2.90× to 1.74×. `calls` with gcc improves
+only 2.5 %, for the reason above. The back-edge polls of `matrix` also become cheaper: they
+use the same `al_safepoint`. One regression: `arrays` with gcc is 5 % slower (1.16× → 1.21×,
+still within budget). With the trap path cold, gcc materializes the carry of one checked add
+in the inner loop (`setc` / `test` / `jne`) instead of branching on it. Without `cold`,
+`calls` with gcc gets slower than before and `arith` with gcc loses 6 %, so the
+cold slow path stays.
+
 ## Patch latency (item 4)
 
 Real `agentlang-host`, 30 runs per row, `probation_ticks: 1`, `snapshot: full`, no store.
@@ -121,7 +176,7 @@ Budget (≤ one tick period up to 1 MiB): met in every case.
 |---|---|
 | `matrix` 1.96–2.60× (back-edge safepoints) | tk-6d7506 — strip-mine back-edge polls in counted loops |
 | `particles` 2.85–5.63× (generation and bounds checks) | tk-06326c — elide repeated arena generation checks, hoist bounds checks |
-| `calls` 3.00–4.04×, `arith` with clang 2.01× (entry checks, overflow checks) | tk-c3bac3 — cheaper entry checks and overflow checks |
+| `calls` 3.00–4.04×, `arith` with clang 2.01× (entry checks, overflow checks) | tk-c3bac3 — cheaper entry checks and overflow checks (done; see *Entry and overflow checks*) |
 | guard cost 89–95 ns | tk-a6740c — reduce the fixed guard cost per tick |
 | code-only submit-to-commit 52 ms at 100 MiB | tk-85eba6 — cheaper full-snapshot clone |
 
