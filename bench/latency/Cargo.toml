@@ -1,0 +1,21 @@
+[package]
+name = "al-bench-latency"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Patch latency, pause, eval and checkpoint benchmarks against a real agentlang host (tk-fe5ae0)"
+
+# A standalone package: not a member of the compiler workspace.
+[workspace]
+
+[[bin]]
+name = "al-bench-latency"
+path = "src/main.rs"
+
+[dependencies]
+al-syntax = { path = "../../compiler/crates/al-syntax" }
+al-ir = { path = "../../compiler/crates/al-ir" }
+al-check = { path = "../../compiler/crates/al-check" }
+al-codegen-c = { path = "../../compiler/crates/al-codegen-c" }
+serde_json = "1"
+libc = "0.2"
