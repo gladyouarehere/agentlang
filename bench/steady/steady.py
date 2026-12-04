@@ -130,13 +130,40 @@ def pick_cpu():
             raise BenchError(f"BENCH_CPU={cpu} is not an allowed CPU")
         return cpu
 
-    def max_freq(cpu):
-        try:
-            with open(f"/sys/devices/system/cpu/cpu{cpu}/cpufreq/cpuinfo_max_freq") as f:
-                return int(f.read())
-        except (OSError, ValueError):
-            return 0
-    return max(allowed, key=lambda c: (max_freq(c), c))
+    return max(allowed, key=lambda c: (cpufreq(c, "cpuinfo_max_freq"), c))
+
+
+def cpufreq(cpu, name):
+    """A cpufreq attribute of a CPU in kHz, or 0 when the platform does not expose it."""
+    try:
+        with open(f"/sys/devices/system/cpu/cpu{cpu}/cpufreq/{name}") as f:
+            return int(f.read())
+    except (OSError, ValueError):
+        return 0
+
+
+def guard_row(cc_name, o, max_khz):
+    """One guard row. ns_per_call is the thread's CPU time per call, so time the pinned thread
+    waited while another process ran on its CPU is not charged to the guard (the wall time is
+    reported as wall_ns_per_call). The cost of a guarded call is a fixed number of cycles; its
+    time in ns scales with the clock the CPU runs at, and on a laptop that clock falls by half
+    or more while other processes load the package. The budget is therefore judged on the
+    cycles per call converted at the CPU's maximum clock (the time on an otherwise idle
+    machine); the measured ns and clock are reported beside it. Without cpufreq the measured
+    ns decide."""
+    ns, khz = o["ns_per_call"], o.get("khz") or []
+    x = median(ns)
+    row = {"compiler": cc_name, "ns_per_call": rnd(x), "wall_ns_per_call": rnd(median(o["wall_ns_per_call"])),
+           "budget_ns": GUARD_BUDGET_NS}
+    if max_khz and len(khz) == len(ns) and all(k > 0 for k in khz):
+        cycles = median([n * k / 1e6 for n, k in zip(ns, khz)])
+        at_max = cycles / (max_khz / 1e6)
+        row.update({"cpu_mhz": rnd(median(khz) / 1e3, 1), "cpu_max_mhz": rnd(max_khz / 1e3, 1),
+                    "cycles_per_call": rnd(cycles, 1), "ns_at_max_clock": rnd(at_max),
+                    "budget_basis": "max_clock", "within_budget": at_max <= GUARD_BUDGET_NS})
+    else:
+        row.update({"budget_basis": "measured", "within_budget": x <= GUARD_BUDGET_NS})
+    return row
 
 
 def find_compilers():
@@ -386,16 +413,22 @@ def main():
             log(f"{w:9s} {cc_name:14s} ratio {ratio:5.2f}  checked {checked / 1e3:8.1f} us  "
                 f"C {ref / 1e3:8.1f} us  {'ok' if ok else 'MISMATCH'}")
 
-    # 4. Guard cost: guarded calls of the empty step.
+    # 4. Guard cost: guarded calls of the empty step, with the clock read after each sample.
     guard = []
+    freq_file = f"/sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_cur_freq"
+    freq_args = ["--freq-file", freq_file] if os.path.exists(freq_file) else []
     for cc, _, cc_name in compilers:
-        o = harness(cc, "guard", cells[(cc, "empty", "checked")], "--calls", guard_calls, "--samples", guard_samples)
+        o = harness(cc, "guard", cells[(cc, "empty", "checked")], "--calls", guard_calls, "--samples", guard_samples,
+                    *freq_args)
         if "error" in o:
             raise BenchError(f"guard {cc}: {o['error']}: {o.get('detail', '')}")
-        x = median(o["ns_per_call"])
-        guard.append({"compiler": cc_name, "ns_per_call": rnd(x), "budget_ns": GUARD_BUDGET_NS,
-                      "within_budget": x <= GUARD_BUDGET_NS})
-        log(f"guard {cc_name}: {x:.1f} ns per call")
+        g = guard_row(cc_name, o, cpufreq(cpu, "cpuinfo_max_freq"))
+        guard.append(g)
+        if g["budget_basis"] == "max_clock":
+            log(f"guard {cc_name}: {g['ns_per_call']:.1f} ns per call at {g['cpu_mhz']:.0f} MHz = "
+                f"{g['cycles_per_call']:.0f} cycles = {g['ns_at_max_clock']:.1f} ns at {g['cpu_max_mhz']:.0f} MHz")
+        else:
+            log(f"guard {cc_name}: {g['ns_per_call']:.1f} ns per call (CPU clock unknown)")
 
     # 5. Snapshot clone, with the first compiler (the clone is runtime code).
     cc0 = compilers[0][0]

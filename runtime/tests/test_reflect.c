@@ -2,7 +2,9 @@
 #include "agentlang_reflect.h"
 
 #include <assert.h>
+#include <float.h>
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 typedef struct { uint8_t tag; al_handle_t value; } option_handle;
@@ -185,6 +187,319 @@ static void nested_options(void)
     dump(table, WRAPPER, &row, NULL, "{\"row\":{\"some\":[null,{\"some\":{\"index\":23,\"gen\":9}}]}}");
 }
 
+/* §8.7: all three nonfinite strings, for f32 and f64, at the root and nested. */
+static void nonfinite_floats(void)
+{
+#define SCALAR(K, T, V, text) dump(&(al_type_desc_t){.kind=K}, 0, &(T){V}, NULL, text)
+    SCALAR(AL_K_F64, double, -INFINITY, "\"-Infinity\"");
+    SCALAR(AL_K_F32, float, -INFINITY, "\"-Infinity\"");
+    SCALAR(AL_K_F64, double, INFINITY, "\"Infinity\"");
+    SCALAR(AL_K_F32, float, NAN, "\"NaN\"");
+    SCALAR(AL_K_F64, double, -NAN, "\"NaN\"");
+    SCALAR(AL_K_F32, float, -NAN, "\"NaN\"");
+    SCALAR(AL_K_F64, double, -DBL_MAX, "-1.7976931348623157e+308");
+#undef SCALAR
+    typedef struct { double neg, pos, nan, zero; float fneg; } floats;
+    enum { F64, F32, FLOATS, ROW3, OPT, T_N };
+    typedef struct { uint8_t tag; double v; } opt_f64;
+    static const al_field_desc_t ff[] = {FIELD(floats, neg, F64), FIELD(floats, pos, F64),
+                                         FIELD(floats, nan, F64), FIELD(floats, zero, F64),
+                                         FIELD(floats, fneg, F32)};
+    const al_type_desc_t table[T_N] = {
+        [F64] = {.kind=AL_K_F64, .size=8, .align=8, .is_copy=1},
+        [F32] = {.kind=AL_K_F32, .size=4, .align=4, .is_copy=1},
+        [FLOATS] = {.kind=AL_K_STRUCT, .size=sizeof(floats), .align=_Alignof(floats), .count=5,
+                    .fields=ff, .is_copy=1},
+        [ROW3] = {.kind=AL_K_ARRAY, .size=sizeof(double[3]), .elem=F64, .count=3, .is_copy=1},
+        [OPT] = {.kind=AL_K_OPTION, .size=sizeof(opt_f64), .elem=F64, .is_copy=1,
+                 .payload_offset=offsetof(opt_f64, v)},
+    };
+    floats f = {-INFINITY, INFINITY, NAN, -0.0, -INFINITY};
+    al_reflect_page_t page = dump(table, FLOATS, &f, NULL,
+        "{\"neg\":\"-Infinity\",\"pos\":\"Infinity\",\"nan\":\"NaN\",\"zero\":-0,\"fneg\":\"-Infinity\"}");
+    assert(!page.truncated && !page.has_total);
+    dump(table, ROW3, (double[3]){-INFINITY, 0.5, INFINITY}, NULL, "[\"-Infinity\",0.5,\"Infinity\"]");
+    dump(table, OPT, &(opt_f64){1, -INFINITY}, NULL, "{\"some\":\"-Infinity\"}");
+}
+
+/* Appends n arena items {"handle":{"index":i,"gen":1},"value":i} for i in [first, first+n). */
+static size_t append_items(char *out, size_t at, size_t cap, uint32_t first, uint32_t n)
+{
+    for (uint32_t i = first; i < first + n; i++) {
+        int k = snprintf(out + at, cap - at, "%s{\"handle\":{\"index\":%u,\"gen\":1},\"value\":%u}",
+                         i == first ? "" : ",", (unsigned)i, (unsigned)i);
+        assert(k > 0 && (size_t)k < cap - at);
+        at += (size_t)k;
+    }
+    return at;
+}
+
+/* §8.7 paging: the reflect.window oracle fixture, default bound 64 and the
+ * requested window applied to the first container only. */
+static void window_checks(void)
+{
+    enum { WU32 = N_TYPES, WARENA, WPAIR, WROW5, WOUTER, WT_N };
+    typedef struct { al_arena_t a[2]; } pair;
+    typedef struct { uint32_t row[5]; al_arena_t inner; } outer;
+    al_type_desc_t table[WT_N];
+    memcpy(table, types, sizeof(types));
+    static const al_field_desc_t of[] = {FIELD(outer, row, WROW5), FIELD(outer, inner, WARENA)};
+    table[WU32] = (al_type_desc_t){.kind=AL_K_U32, .size=4, .align=4, .is_copy=1};
+    table[WARENA] = (al_type_desc_t){.kind=AL_K_ARENA, .size=sizeof(al_arena_t), .elem=WU32};
+    table[WPAIR] = (al_type_desc_t){.kind=AL_K_ARRAY, .size=sizeof(pair), .elem=WARENA, .count=2};
+    table[WROW5] = (al_type_desc_t){.kind=AL_K_ARRAY, .size=sizeof(uint32_t[5]), .elem=WU32,
+                                    .count=5, .is_copy=1};
+    table[WOUTER] = (al_type_desc_t){.kind=AL_K_STRUCT, .size=sizeof(outer), .count=2, .fields=of};
+    al_domain_t *d = al_domain_create(0);
+    assert(d);
+
+    /* Oracle fixture: occupied 0/2/7, high 9, cap 16. */
+    al_arena_t sparse;
+    al_arena_init_in(&sparse, 4, 4);
+    for (uint32_t i = 0; i < 9; i++) {
+        al_handle_t h;
+        uint32_t v = 10 * i;
+        assert(al_arena_alloc_in(d, &sparse, &v, sizeof(v), &h));
+        assert(h.index == i && h.gen == 1);
+    }
+    static const uint32_t freed[] = {1, 3, 4, 5, 6, 8};
+    for (size_t i = 0; i < sizeof(freed)/sizeof(*freed); i++)
+        assert(al_arena_free_in(&sparse, (al_handle_t){freed[i], 1}));
+    assert(sparse.len == 3 && sparse.high == 9 && sparse.cap == 16);
+    al_reflect_options_t opt = AL_REFLECT_DEFAULTS;
+    opt.offset = 1; opt.limit = 1;
+    al_reflect_page_t page = dump(table, WARENA, &sparse, &opt,
+        "{\"len\":3,\"slots\":9,\"items\":[{\"handle\":{\"index\":2,\"gen\":1},\"value\":20}]}");
+    assert(page.has_total && page.total == 3 && page.truncated);
+    opt.offset = 2;
+    page = dump(table, WARENA, &sparse, &opt,
+        "{\"len\":3,\"slots\":9,\"items\":[{\"handle\":{\"index\":7,\"gen\":1},\"value\":70}]}");
+    assert(page.has_total && page.total == 3 && page.truncated);
+    opt.offset = 0; opt.limit = 0;
+    page = dump(table, WARENA, &sparse, &opt, "{\"len\":3,\"slots\":9,\"items\":[]}");
+    assert(page.total == 3 && page.truncated);
+    opt.offset = 3; opt.limit = 1;
+    page = dump(table, WARENA, &sparse, &opt, "{\"len\":3,\"slots\":9,\"items\":[]}");
+    assert(page.total == 3 && page.truncated);
+    const char *all = "{\"len\":3,\"slots\":9,\"items\":[{\"handle\":{\"index\":0,\"gen\":1},\"value\":0},"
+                      "{\"handle\":{\"index\":2,\"gen\":1},\"value\":20},"
+                      "{\"handle\":{\"index\":7,\"gen\":1},\"value\":70}]}";
+    page = dump(table, WARENA, &sparse, NULL, all);
+    assert(page.has_total && page.total == 3 && !page.truncated);
+
+    /* Array neighbors of the same window. */
+    uint32_t row[5] = {5, 6, 7, 8, 9};
+    opt.offset = 1; opt.limit = 2;
+    page = dump(table, WROW5, row, &opt, "[6,7]");
+    assert(page.has_total && page.total == 5 && page.truncated);
+    opt.offset = 4; opt.limit = 1;
+    page = dump(table, WROW5, row, &opt, "[9]");
+    assert(page.total == 5 && page.truncated);
+
+    /* Default bound: exactly 64 items fit, the 65th is cut. */
+    enum { BIG = 70, TEXT = 8192 };
+    al_arena_t big;
+    al_arena_init_in(&big, 4, 4);
+    for (uint32_t i = 0; i < BIG; i++) {
+        al_handle_t h;
+        assert(al_arena_alloc_in(d, &big, &i, sizeof(i), &h));
+    }
+    static char expected[TEXT];
+    size_t at = (size_t)snprintf(expected, TEXT, "{\"len\":%d,\"slots\":%d,\"items\":[", BIG, BIG);
+    at = append_items(expected, at, TEXT, 0, 64);
+    snprintf(expected + at, TEXT - at, "]}");
+    page = dump(table, WARENA, &big, NULL, expected);
+    assert(page.has_total && page.total == BIG && page.truncated);
+    opt = AL_REFLECT_DEFAULTS;
+    page = dump(table, WARENA, &big, &opt, expected);
+    assert(page.total == BIG && page.truncated);
+    /* The requested limit replaces the default for the first container. */
+    opt.limit = 66;
+    at = (size_t)snprintf(expected, TEXT, "{\"len\":%d,\"slots\":%d,\"items\":[", BIG, BIG);
+    at = append_items(expected, at, TEXT, 0, 66);
+    snprintf(expected + at, TEXT - at, "]}");
+    page = dump(table, WARENA, &big, &opt, expected);
+    assert(page.total == BIG && page.truncated);
+    opt.offset = 6; opt.limit = 64;
+    at = (size_t)snprintf(expected, TEXT, "{\"len\":%d,\"slots\":%d,\"items\":[", BIG, BIG);
+    at = append_items(expected, at, TEXT, 6, 64);
+    snprintf(expected + at, TEXT - at, "]}");
+    page = dump(table, WARENA, &big, &opt, expected);
+    assert(page.total == BIG && page.truncated);
+
+    /* First container only: the window selects arenas[1]; arenas[1] itself gets
+     * offset 0 and the default bound 64, and total describes the outer array. */
+    pair p = {{sparse, big}};
+    opt.offset = 1; opt.limit = 1;
+    at = (size_t)snprintf(expected, TEXT, "[{\"len\":%d,\"slots\":%d,\"items\":[", BIG, BIG);
+    at = append_items(expected, at, TEXT, 0, 64);
+    snprintf(expected + at, TEXT - at, "]}]");
+    page = dump(table, WPAIR, &p, &opt, expected);
+    assert(page.has_total && page.total == 2 && page.truncated);
+    /* The sparse arena nested second is not offset by the first container's window. */
+    opt.offset = 0; opt.limit = 1;
+    p.a[0] = big; p.a[1] = sparse;
+    at = (size_t)snprintf(expected, TEXT, "[{\"len\":%d,\"slots\":%d,\"items\":[", BIG, BIG);
+    at = append_items(expected, at, TEXT, 0, 64);
+    snprintf(expected + at, TEXT - at, "]}]");
+    page = dump(table, WPAIR, &p, &opt, expected);
+    assert(page.total == 2 && page.truncated);
+    opt.offset = 1; opt.limit = 5;
+    at = (size_t)snprintf(expected, TEXT, "[%s]", all);
+    page = dump(table, WPAIR, &p, &opt, expected);
+    assert(page.total == 2 && page.truncated);
+    /* Under a struct, the first container in declaration order takes the window
+     * (row), the later arena gets the default window and is not cut. */
+    outer o;
+    memcpy(o.row, row, sizeof(row));
+    o.inner = sparse;
+    opt.offset = 2; opt.limit = 1;
+    at = (size_t)snprintf(expected, TEXT, "{\"row\":[7],\"inner\":%s}", all);
+    page = dump(table, WOUTER, &o, &opt, expected);
+    assert(page.has_total && page.total == 5 && page.truncated);
+    /* A later container beyond the default bound still truncates the page. */
+    o.inner = big;
+    opt.offset = 0; opt.limit = 5;
+    at = (size_t)snprintf(expected, TEXT, "{\"row\":[5,6,7,8,9],\"inner\":{\"len\":%d,\"slots\":%d,\"items\":[", BIG, BIG);
+    at = append_items(expected, at, TEXT, 0, 64);
+    snprintf(expected + at, TEXT - at, "]}}");
+    page = dump(table, WOUTER, &o, &opt, expected);
+    assert(page.total == 5 && page.truncated);
+    /* Unpaged output lifts the bound for every container. */
+    opt = AL_REFLECT_UNPAGED;
+    at = (size_t)snprintf(expected, TEXT, "{\"row\":[5,6,7,8,9],\"inner\":{\"len\":%d,\"slots\":%d,\"items\":[", BIG, BIG);
+    at = append_items(expected, at, TEXT, 0, BIG);
+    snprintf(expected + at, TEXT - at, "]}}");
+    page = dump(table, WOUTER, &o, &opt, expected);
+    assert(page.total == 5 && !page.truncated);
+
+    al_arena_destroy_in(d, &sparse);
+    al_arena_destroy_in(d, &big);
+    assert(al_domain_bytes(d) == 0 && al_domain_count(d) == 0);
+    al_domain_destroy(d);
+}
+
+typedef struct {
+    const al_arena_t *seen[8];
+    uint32_t elems[8];
+    size_t n, stop_after;
+} visit_log;
+
+static bool record_arena(const al_arena_t *arena, uint32_t elem, void *user)
+{
+    visit_log *log = user;
+    assert(log->n < 8);
+    log->seen[log->n] = arena;
+    log->elems[log->n] = elem;
+    return ++log->n != log->stop_after;
+}
+
+/* §7.7: the visitor reports every arena exactly once, in declaration and index
+ * order, with its element type, and never descends into Copy values. */
+static void visitor_order(const state *s)
+{
+    visit_log log = {.n = 0};
+    assert(al_reflect_walk_arenas(types, STATE, s, record_arena, &log));
+    assert(log.n == 2);
+    assert(log.seen[0] == &s->arenas[0] && log.seen[1] == &s->arenas[1]);
+    assert(log.elems[0] == POINT && log.elems[1] == POINT);
+
+    typedef struct { uint32_t tag; al_arena_t pts; } inner;
+    typedef struct { al_arena_t first; inner in[2]; point grid[2][2]; al_arena_t last; } nested;
+    enum { VU32 = N_TYPES, VARENA_U32, VINNER, VINNERS, VNESTED, VT_N };
+    static const al_field_desc_t inf[] = {FIELD(inner, tag, VU32), FIELD(inner, pts, ARENA)};
+    static const al_field_desc_t nf[] = {FIELD(nested, first, VARENA_U32), FIELD(nested, in, VINNERS),
+                                         FIELD(nested, grid, GRID), FIELD(nested, last, VARENA_U32)};
+    al_type_desc_t table[VT_N];
+    memcpy(table, types, sizeof(types));
+    table[VU32] = (al_type_desc_t){.kind=AL_K_U32, .size=4, .align=4, .is_copy=1};
+    table[VARENA_U32] = (al_type_desc_t){.kind=AL_K_ARENA, .size=sizeof(al_arena_t), .elem=VU32};
+    table[VINNER] = (al_type_desc_t){.kind=AL_K_STRUCT, .size=sizeof(inner), .count=2, .fields=inf};
+    table[VINNERS] = (al_type_desc_t){.kind=AL_K_ARRAY, .size=sizeof(inner[2]), .elem=VINNER, .count=2};
+    table[VNESTED] = (al_type_desc_t){.kind=AL_K_STRUCT, .size=sizeof(nested), .count=4, .fields=nf};
+    nested v;
+    memset(&v, 0, sizeof(v));
+    al_arena_init_in(&v.first, 4, 4);
+    al_arena_init_in(&v.in[0].pts, sizeof(point), _Alignof(point));
+    al_arena_init_in(&v.in[1].pts, sizeof(point), _Alignof(point));
+    al_arena_init_in(&v.last, 4, 4);
+    const al_arena_t *order[] = {&v.first, &v.in[0].pts, &v.in[1].pts, &v.last};
+    const uint32_t elems[] = {VU32, POINT, POINT, VU32};
+    for (int pass = 0; pass < 2; pass++) {
+        log = (visit_log){.n = 0};
+        assert(al_reflect_walk_arenas(table, VNESTED, &v, record_arena, &log));
+        assert(log.n == 4);
+        for (size_t i = 0; i < 4; i++)
+            assert(log.seen[i] == order[i] && log.elems[i] == elems[i]);
+    }
+    /* A visitor that refuses stops the walk at once. */
+    log = (visit_log){.n = 0, .stop_after = 2};
+    assert(!al_reflect_walk_arenas(table, VNESTED, &v, record_arena, &log));
+    assert(log.n == 2 && log.seen[1] == order[1]);
+    /* Copy-only values report nothing. */
+    log = (visit_log){.n = 0};
+    assert(al_reflect_walk_arenas(table, GRID, s->grid, record_arena, &log) && log.n == 0);
+}
+
+typedef struct { void *keep[16]; size_t n; } keep_list;
+
+static bool collect_buffers(const al_arena_t *arena, uint32_t elem, void *user)
+{
+    (void)elem;
+    keep_list *k = user;
+    assert(k->n + 2 <= 16);
+    k->keep[k->n++] = arena->slots;
+    k->keep[k->n++] = arena->gens;
+    return true;
+}
+
+/* §7.7: a clone is charged to its own domain; reclaiming with the visitor keeps
+ * exactly its buffers, and releasing the domain leaves the source intact. */
+static void clone_domain_release(const state *s, const al_domain_t *source_domain)
+{
+    size_t source_bytes = al_domain_bytes(source_domain);
+    size_t source_count = al_domain_count(source_domain);
+    al_domain_t *d = al_domain_create(0);
+    assert(d);
+    state copy;
+    assert(al_reflect_clone(types, STATE, s, &copy, d));
+    size_t clone_bytes = 0;
+    for (size_t i = 0; i < 2; i++)
+        clone_bytes += (size_t)s->arenas[i].cap * (s->arenas[i].stride + sizeof(uint32_t));
+    assert(al_domain_count(d) == 4 && al_domain_bytes(d) == clone_bytes);
+    validate_state(&copy, true);
+
+    /* An abandoned allocation is reclaimed; the clone's referenced buffers stay. */
+    void *stray = al_domain_alloc(d, 100, 8);
+    assert(stray && al_domain_count(d) == 5);
+    keep_list k = {.n = 0};
+    assert(al_reflect_walk_arenas(types, STATE, &copy, collect_buffers, &k) && k.n == 4);
+    assert(al_domain_retain_only(d, k.keep, k.n) == 1);
+    assert(al_domain_count(d) == 4 && al_domain_bytes(d) == clone_bytes);
+    validate_state(&copy, true);
+
+    /* Releasing everything brings the tally to zero without touching the source. */
+    assert(al_domain_retain_only(d, NULL, 0) == 4);
+    assert(al_domain_count(d) == 0 && al_domain_bytes(d) == 0);
+    al_domain_destroy(d);
+    assert(al_domain_bytes(source_domain) == source_bytes);
+    assert(al_domain_count(source_domain) == source_count);
+    validate_state((state *)s, true);
+
+    /* Destroying a populated clone domain directly also frees it (ASan-checked). */
+    d = al_domain_create(0);
+    assert(d && al_reflect_clone(types, STATE, s, &copy, d));
+    assert(al_domain_count(d) == 4);
+    al_domain_destroy(d);
+
+    /* A clone that fails part-way leaves a domain that is still destroyable. */
+    d = al_domain_create(clone_bytes - 1);
+    assert(d && !al_reflect_clone(types, STATE, s, &copy, d));
+    assert(al_domain_bytes(d) < clone_bytes);
+    al_domain_destroy(d);
+    validate_state((state *)s, true);
+}
+
 int main(void)
 {
     nested_options();
@@ -204,6 +519,10 @@ int main(void)
     paths(&s);
     corruptions(&s);
     page_checks(&s);
+    nonfinite_floats();
+    window_checks();
+    visitor_order(&s);
+    clone_domain_release(&s, d);
     assert(al_reflect_clone(types, STATE, &s, &copy, d2));
     assert(al_domain_count(d2) == 4);
     for (size_t i = 0; i < 2; i++) {

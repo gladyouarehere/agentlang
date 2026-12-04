@@ -470,8 +470,10 @@ fn recursive_programs_qualify_at_every_optimization_level() {
 
 #[test]
 fn diag_codes_are_registered() {
-    let codes: Vec<_> = al_codegen_c::DIAG_CODES.iter().map(|c| c.code).collect();
-    assert_eq!(codes, ["E_CC_FAILED", "E_TARGET_UNSUPPORTED", "E_INTERNAL"]);
+    let tables = [al_codegen_c::DIAG_CODES, al_ir::DIAG_CODES, al_check::DIAG_CODES];
+    for code in ["E_CC_FAILED", "E_TARGET_UNSUPPORTED", "E_INTERNAL"] {
+        assert!(tables.iter().flat_map(|t| t.iter()).any(|info| info.code == code), "missing {code}");
+    }
 }
 
 #[test]

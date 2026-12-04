@@ -122,6 +122,112 @@ static void numbers(void) {
     assert(al_cast_enum_to_u32(2) == 2);
 }
 
+/* DESIGN.md 7.1: trap codes numbered from 1 in the 4.8 order, signal base 100. */
+static void abi_trap_constants(void) {
+    static const struct { uint32_t code, number; const char *name; } table[] = {
+        {AL_TRAP_INT_OVERFLOW, 1, "TRAP_INT_OVERFLOW"},
+        {AL_TRAP_DIV_ZERO, 2, "TRAP_DIV_ZERO"},
+        {AL_TRAP_SHIFT_RANGE, 3, "TRAP_SHIFT_RANGE"},
+        {AL_TRAP_CAST_RANGE, 4, "TRAP_CAST_RANGE"},
+        {AL_TRAP_INDEX_OOB, 5, "TRAP_INDEX_OOB"},
+        {AL_TRAP_STALE_HANDLE, 6, "TRAP_STALE_HANDLE"},
+        {AL_TRAP_UNWRAP_NONE, 7, "TRAP_UNWRAP_NONE"},
+        {AL_TRAP_ASSERT, 8, "TRAP_ASSERT"},
+        {AL_TRAP_OOM, 9, "TRAP_OOM"},
+        {AL_TRAP_STACK_OVERFLOW, 10, "TRAP_STACK_OVERFLOW"},
+        {AL_TRAP_DEADLINE, 11, "TRAP_DEADLINE"},
+        {AL_TRAP_INTERRUPT, 12, "TRAP_INTERRUPT"},
+        {AL_TRAP_INVALID_STATE, 13, "TRAP_INVALID_STATE"},
+    };
+    _Static_assert(sizeof table / sizeof table[0] == 13, "thirteen trap codes");
+    for (size_t i = 0; i < sizeof table / sizeof table[0]; ++i) {
+        assert(table[i].code == table[i].number && table[i].number == i + 1);
+        assert(strcmp(al_trap_name(table[i].code), table[i].name) == 0);
+    }
+    _Static_assert(AL_TRAP_SIGNAL_BASE == 100, "signal base");
+    assert(AL_TRAP_SIGNAL_BASE == UINT32_C(100));
+    assert(strcmp(al_trap_name(0), "TRAP_UNKNOWN") == 0);
+    assert(strcmp(al_trap_name(14), "TRAP_UNKNOWN") == 0);
+    assert(strcmp(al_trap_name(AL_TRAP_SIGNAL_BASE + 11), "TRAP_SIGNAL") == 0);
+    assert(AL_RT_ABI_VERSION == 1u);
+}
+
+/* Literal ABI 1 layouts, independent of the header's own _Static_asserts. */
+static void abi_struct_layouts(void) {
+    assert(sizeof(al_handle_t) == 8 && _Alignof(al_handle_t) == 4);
+    assert(offsetof(al_handle_t, index) == 0 && offsetof(al_handle_t, gen) == 4);
+    assert(sizeof(al_arena_t) == 40 && _Alignof(al_arena_t) == 8);
+    assert(offsetof(al_arena_t, slots) == 0 && offsetof(al_arena_t, gens) == 8);
+    assert(offsetof(al_arena_t, cap) == 16 && offsetof(al_arena_t, high) == 20);
+    assert(offsetof(al_arena_t, len) == 24 && offsetof(al_arena_t, free_head) == 28);
+    assert(offsetof(al_arena_t, stride) == 32 && offsetof(al_arena_t, align) == 36);
+    assert(sizeof(al_str_t) == 16 && _Alignof(al_str_t) == 8);
+    assert(offsetof(al_str_t, ptr) == 0 && offsetof(al_str_t, len) == 8);
+    assert(sizeof(al_ctx_t) == 40 && _Alignof(al_ctx_t) == 8);
+    assert(offsetof(al_ctx_t, api) == 0 && offsetof(al_ctx_t, poll) == 8);
+    assert(offsetof(al_ctx_t, reserved) == 12 && offsetof(al_ctx_t, stack_limit) == 16);
+    assert(offsetof(al_ctx_t, imports) == 24 && offsetof(al_ctx_t, host) == 32);
+}
+
+/* DESIGN.md 4.8 has only bool -> int casts (0 / 1); int -> bool is `x != 0`. */
+#define BOOL_CAST(T, HI) do { \
+    assert(al_cast_bool_to_##T(false) == 0 && al_cast_bool_to_##T(true) == 1); \
+    assert(al_cast_bool_to_##T(HI != 0) == 1 && al_cast_bool_to_##T(HI == 0) == 0); \
+} while (0)
+
+static void bool_cast_bounds(void) {
+    BOOL_CAST(i8, INT8_MAX); BOOL_CAST(i16, INT16_MIN); BOOL_CAST(i32, INT32_MIN);
+    BOOL_CAST(i64, INT64_MIN); BOOL_CAST(u8, UINT8_MAX); BOOL_CAST(u16, UINT16_MAX);
+    BOOL_CAST(u32, UINT32_MAX); BOOL_CAST(u64, UINT64_MAX); BOOL_CAST(usize, SIZE_MAX);
+    /* Bool results feed the checked casts and arithmetic without leaving 0..1. */
+    assert(al_cast_u64_to_u8(&ctx, al_cast_bool_to_u64(true), SITE) == 1);
+    EXPECT_TRAP(INT_OVERFLOW, al_sub_u8(&ctx, al_cast_bool_to_u8(false),
+                                        al_cast_bool_to_u8(true), SITE));
+    assert(al_neg_i8(&ctx, al_cast_bool_to_i8(true), SITE) == -1);
+    /* Enum bounds at both ends of the variant range. */
+    assert(al_cast_u32_to_enum(&ctx, 0, 1, SITE) == 0);
+    EXPECT_TRAP(CAST_RANGE, al_cast_u32_to_enum(&ctx, 1, 1, SITE));
+    EXPECT_TRAP(CAST_RANGE, al_cast_u32_to_enum(&ctx, 0, 0, SITE));
+    EXPECT_TRAP(CAST_RANGE, al_cast_u32_to_enum(&ctx, UINT32_MAX, UINT32_MAX, SITE));
+    assert(al_cast_u32_to_enum(&ctx, UINT32_MAX - 1, UINT32_MAX, SITE) == UINT32_MAX - 1);
+}
+
+/* The overflow edges of the fallback comparisons (AL_FORCE_PORTABLE_OVERFLOW). */
+static void overflow_edges(void) {
+    assert(al_mul_u16(&ctx, 255, 257, SITE) == UINT16_MAX);
+    EXPECT_TRAP(INT_OVERFLOW, al_mul_u16(&ctx, 65535, 65535, SITE));
+    EXPECT_TRAP(INT_OVERFLOW, al_mul_u16(&ctx, 256, 256, SITE));
+    assert(al_mul_u64(&ctx, 0, UINT64_MAX, SITE) == 0 && al_mul_u64(&ctx, UINT64_MAX, 0, SITE) == 0);
+    assert(al_mul_u64(&ctx, UINT64_C(0xffffffff), UINT64_C(0x100000001), SITE) == UINT64_MAX);
+    EXPECT_TRAP(INT_OVERFLOW, al_mul_u64(&ctx, UINT64_C(0x100000000), UINT64_C(0x100000000), SITE));
+    assert(al_add_u8(&ctx, 200, 55, SITE) == 255);
+    EXPECT_TRAP(INT_OVERFLOW, al_add_u8(&ctx, 200, 56, SITE));
+    assert(al_sub_u32(&ctx, 5, 5, SITE) == 0);
+    EXPECT_TRAP(INT_OVERFLOW, al_sub_u32(&ctx, 5, 6, SITE));
+    assert(al_add_i8(&ctx, -100, -28, SITE) == INT8_MIN);
+    EXPECT_TRAP(INT_OVERFLOW, al_add_i8(&ctx, -100, -29, SITE));
+    assert(al_sub_i16(&ctx, -1, INT16_MAX, SITE) == INT16_MIN);
+    EXPECT_TRAP(INT_OVERFLOW, al_sub_i16(&ctx, -2, INT16_MAX, SITE));
+    assert(al_sub_i32(&ctx, -1, INT32_MIN, SITE) == INT32_MAX);
+    EXPECT_TRAP(INT_OVERFLOW, al_sub_i32(&ctx, 0, INT32_MIN, SITE));
+    /* Signed multiplication in all four sign quadrants. */
+    assert(al_mul_i8(&ctx, -64, 2, SITE) == INT8_MIN);
+    EXPECT_TRAP(INT_OVERFLOW, al_mul_i8(&ctx, 64, 2, SITE));
+    assert(al_mul_i8(&ctx, 2, -64, SITE) == INT8_MIN);
+    EXPECT_TRAP(INT_OVERFLOW, al_mul_i8(&ctx, 2, -65, SITE));
+    assert(al_mul_i8(&ctx, -1, -127, SITE) == 127);
+    EXPECT_TRAP(INT_OVERFLOW, al_mul_i8(&ctx, -2, -64, SITE));
+    assert(al_mul_i64(&ctx, INT64_MIN, 1, SITE) == INT64_MIN);
+    EXPECT_TRAP(INT_OVERFLOW, al_mul_i64(&ctx, INT64_MIN, 2, SITE));
+    EXPECT_TRAP(INT_OVERFLOW, al_mul_i64(&ctx, -1, INT64_MIN, SITE));
+    EXPECT_TRAP(INT_OVERFLOW, al_mul_i64(&ctx, INT64_MIN, INT64_MIN, SITE));
+    assert(al_mul_i64(&ctx, INT64_C(-3037000499), INT64_C(3037000499), SITE) ==
+           INT64_C(-9223372030926249001));
+    assert(al_mul_i32(&ctx, 0, INT32_MIN, SITE) == 0 && al_mul_i32(&ctx, INT32_MIN, 0, SITE) == 0);
+    /* A succeeding call after a trap. */
+    assert(al_add_usize(&ctx, SIZE_MAX - 1, 1, SITE) == SIZE_MAX);
+}
+
 static void places(void) {
     uint32_t slots[] = {11, 22, 33}, gens[] = {1, 3, 2};
     al_arena_t a = { .slots = slots, .gens = gens, .cap = 3, .high = 3, .len = 2,
@@ -151,7 +257,11 @@ int main(void) {
     al_safepoint(&ctx, SITE);
     assert(polls == 1 && !atomic_load(&ctx.poll));
     assert(strcmp(al_trap_name(AL_TRAP_INVALID_STATE), "TRAP_INVALID_STATE") == 0);
+    abi_trap_constants();
+    abi_struct_layouts();
     numbers();
+    bool_cast_bounds();
+    overflow_edges();
     places();
     return 0;
 }

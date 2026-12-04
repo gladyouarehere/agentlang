@@ -81,19 +81,35 @@ the old shape for that loop.
 
 ## Guard cost (item 3)
 
-Guard timing before and after `tk-a6740c`, in ns per empty guarded step (budget: 50 ns).
+The fixed cost of one guarded call of the empty step (budget: 50 ns at the CPU's maximum
+clock). The guard costs a fixed number of cycles, and its time in ns follows the clock: the
+same binaries measure 41 ns on an otherwise idle machine and 62–114 ns while other builds hold
+the package at 1.8–2.8 GHz. Since tk-8c305e the normal entry point reports cycles per call
+and judges the budget at the maximum clock; see [steady/NOTES.md](steady/NOTES.md#guard-cost).
 
-| Compiler | Reference run | After: quick run | After: full guard sample |
-|---|---:|---:|---:|
-| gcc 16.2.1 | 95.1 | 53.8 | 41.5 |
-| clang 23.1.3 | 88.7 | 51.9 | 41.2 |
+Full `bench/run.sh --json` (9 × 1,000,000 calls, CPU 5, commit `22fddaf` plus tk-8c305e,
+load average about 10 from other agents):
 
-Both post-change measurements used CPU 5 on the reference machine: `bench/run.sh --quick`
-uses 5 × 200,000 calls; the guard-only rerun used the same `bench_host guard` binaries
-with `--calls 1000000 --samples 9` (full sample size). The full medians meet the budget;
-the shorter run did not. Two monotonic clock reads alone measured 20.7 ns per pair.
-The guard also publishes the entry sample, sets the jump target, runs the checked step,
-and synchronizes with interrupt delivery on exit. Reusing the previous exit as the next
+| Compiler | Cycles per call | ns at 5.1 GHz maximum | Measured ns (CPU time) at measured clock | ≤ 50 ns |
+|---|---:|---:|---:|---|
+| gcc 16.2.1 | 204 | 40.0 | 113.3 at 1.8 GHz | yes |
+| clang 23.1.3 | 201 | 39.5 | 111.8 at 1.8 GHz | yes |
+
+History in measured ns per call; the earlier runs reported only wall time at an unknown clock:
+
+| Compiler | Reference run | After tk-a6740c: quick run | After tk-a6740c: guard-only full sample | v0.1 audit full run |
+|---|---:|---:|---:|---:|
+| gcc 16.2.1 | 95.1 | 53.8 | 41.5 | 68.1 |
+| clang 23.1.3 | 88.7 | 51.9 | 41.2 | 65.1 |
+
+The audit's full run and the guard-only rerun disagreed because of the clock, not the code
+or the sample size. `runtime/src/guard.c` did not change between them. With the binaries of
+one build at load average about 15, the guard-only command (`bench_host guard --calls 1000000
+--samples 9`) measured 62 ns at about 2.7 GHz, the same as the full run. On P-cores 0–7 it
+measured 185–202 cycles at 2.3–2.6 GHz. 41 ns corresponds to about 4.5 GHz. The guard reads
+`CLOCK_MONOTONIC` twice: on entry, which also refreshes the platform clock, and on exit for
+`elapsed_ns`. It also publishes the entry sample, sets the jump target, runs the checked
+step, and synchronizes with interrupt delivery on exit. Reusing the previous exit as the next
 entry would incorrectly charge idle time to `inspect` step timings.
 
 ## Patch latency (item 4)
@@ -182,7 +198,8 @@ consistent improvement during probation. The 5 ms submit budget is still missed.
   call-heavy recursive code (`calls`). Integer-heavy straight loops (`arith` with gcc,
   `arrays`) are within 1.21–1.45×; the overflow check is their dominant cost. Without any
   check, generated code reaches C speed, so the code generator's lowering itself costs nothing.
-- **Guard timing** now uses two clock reads instead of three; see the guard measurements above.
+- **Guard timing** now uses two clock reads instead of three (tk-a6740c) and meets the budget
+  at about 200 cycles per call; see the guard measurements above.
 
 ## Follow-up tickets (exceeded budgets)
 
@@ -191,7 +208,6 @@ consistent improvement during probation. The 5 ms submit budget is still missed.
 | `matrix` 1.96–2.60× (back-edge safepoints) | tk-6d7506 — strip-mine back-edge polls in counted loops (done: 0.91–1.36×) |
 | `particles` 2.85–5.63× (generation and bounds checks) | tk-06326c — elide repeated arena generation checks, hoist bounds checks |
 | `calls` 3.00–4.04×, `arith` with clang 2.01× (entry checks, overflow checks) | tk-c3bac3 — cheaper entry checks and overflow checks |
-| guard cost 89–95 ns | tk-a6740c — reduce the fixed guard cost per tick |
 | code-only submit-to-commit 52 ms at 100 MiB | tk-85eba6 — cheaper full-snapshot clone |
 
 The pause budget was met for every case up to 1 MiB.

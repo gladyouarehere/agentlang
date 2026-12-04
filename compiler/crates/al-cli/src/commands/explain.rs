@@ -41,7 +41,7 @@ pub fn entries() -> Vec<(&'static str, Value)> {
     out
 }
 
-/// The entries for a code (several crates may document the same code from their side).
+/// Look up a code, accepting a trap name without its `TRAP_` prefix.
 pub fn lookup(code: &str) -> Vec<Value> {
     let code = code.trim().trim_start_matches('#').to_ascii_uppercase();
     let all = entries();
@@ -79,4 +79,18 @@ fn run(_ctx: &mut Ctx, args: &Args) -> Outcome {
     let human = found.iter().map(render).collect::<Vec<_>>().join("\n");
     let code = found[0]["code"].clone();
     Ok(Success::with_human(json!({"code": code, "entries": found}), human))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_registered_code_has_one_complete_explanation() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (code, entry) in super::entries() {
+            assert!(seen.insert(code), "duplicate explanation for {code}");
+            for field in ["title", "explanation", "example", "fix"] {
+                assert!(entry[field].as_str().is_some_and(|s| !s.trim().is_empty()), "{code}: missing {field}");
+            }
+        }
+    }
 }

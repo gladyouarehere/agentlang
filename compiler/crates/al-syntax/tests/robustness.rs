@@ -118,7 +118,14 @@ fn deterministic_token_mutations_never_panic() {
                 mutant.replace_range(a.start..a.end, &src[b.start..b.end]);
             }
         }
-        let _ = parse_program(mutant, "mutation.al");
+        let (program, diagnostics) = parse_program(&mutant, "mutation.al");
+        assert_eq!(program.is_some(), diagnostics.is_empty(), "mutation {i}: {diagnostics:?}");
+        for error in diagnostics {
+            assert!(al_syntax::DIAG_CODES.iter().any(|info| info.code == error.code), "{error:?}");
+            assert!(!error.message.trim().is_empty(), "{error:?}");
+            assert_eq!(error.span.file, "mutation.al");
+            assert!(mutant.get(error.span.start..error.span.end).is_some(), "{error:?}");
+        }
     }
 }
 
