@@ -70,6 +70,44 @@ fn writable_symbols(so: &std::path::Path) -> std::collections::BTreeSet<String> 
 }
 
 #[test]
+fn generated_c_has_only_the_fixed_warning_prologue() {
+    let dir = TempDir::new("pragma");
+    build(&program(COUNTER), dir.path(), compilers()[0], "-O2", &[]).unwrap();
+    let source = std::fs::read_to_string(dir.path().join("generated.c")).unwrap();
+    // Independent allow-list: expanding the generator's suppressions must fail this test.
+    let mut lines = source.lines();
+    for warning in [
+        "-Wpragmas", "-Wunknown-warning-option", "-Wunused-parameter", "-Wunused-variable",
+        "-Wunused-but-set-variable", "-Wunused-function", "-Winfinite-recursion",
+        "-Wtautological-compare", "-Wtype-limits", "-Wparentheses-equality", "-Wself-assign",
+        "-Wmaybe-uninitialized", "-Woverlength-strings",
+    ] {
+        assert_eq!(lines.next().unwrap(), format!("#pragma GCC diagnostic ignored \"{warning}\""));
+    }
+    for line in lines {
+        if let Some(directive) = line.trim_start().strip_prefix('#') {
+            assert!(!directive.trim_start().starts_with("pragma"), "unexpected directive: {line}");
+        }
+    }
+}
+
+#[test]
+fn fresh_state_size_mismatch_fails_the_c_layout_assertion() {
+    let dir = TempDir::new("fresh-layout");
+    let ccs = compilers();
+    build(&program(COUNTER), dir.path(), ccs[0], "-O2", &[]).unwrap();
+    let path = dir.path().join("generated.c");
+    let source = std::fs::read_to_string(&path).unwrap();
+    // Change the C layout, not the IDL or the generated proof.
+    std::fs::write(&path, source.replacen("} al_t_CounterState;", "    uint64_t extra;\n} al_t_CounterState;", 1)).unwrap();
+    for cc in ccs {
+        let out = Command::new(cc).args(["-std=c17", "-fsyntax-only"]).arg(&path).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains("IDL sizeof mismatch: CounterState"), "{cc}: {stderr}");
+    }
+}
+
+#[test]
 fn bundle_hash_is_sha256_of_generated_c() {
     use sha2::{Digest, Sha256};
     let ir = program(COUNTER);
