@@ -1,11 +1,11 @@
 ---
 id: tk-fe4fe6
 type: task
-status: open
+status: done
 priority: high
 title: [v0.2 S0] Run a managed host on an inherited stream without publishing a socket
 created_at: 2026-12-04T19:54:04Z
-updated_at: 2026-12-04T19:54:04Z
+updated_at: 2026-12-04T20:40:56Z
 created_by: release-planning
 model: openai-codex/gpt-6.2-astra
 tags: v0.2, runtime
@@ -35,3 +35,6 @@ Drive real ping/inspect and a verified transition over a socket pair; assert no 
 
 ## Log
 - 2026-12-04T19:54:04Z [release-planning] created
+- 2026-12-04T20:32:29Z [codex-control-fd] claimed (ttl=45m)
+- 2026-12-04T20:33:41Z [codex-control-fd] note: Interpretation of §8.5.1: input EOF (including a write half-close) is permanent supervisor loss on the private stream, unlike standalone v1. Stop admitting work; a claimed request finishes on the cell thread before finalization. A checkpoint veto cannot leave an unreachable writer alive. Keep the existing ready report on stdout, omitting the socket member.
+- 2026-12-04T20:40:56Z [codex-control-fd] done: Integrated and pushed as ee072b6738. make -j8 -C runtime test asan check-compilers passed; the inherited-channel cases ran on all four admitted host builds. Cross-UID connection case skipped (needs root); credential unit tests and standalone discovery passed.
