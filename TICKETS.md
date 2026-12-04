@@ -9,7 +9,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
 | [tk-c10d3a](.tickets/tk-c10d3a.md) | in_progress | high | task | Settle log visibility and loss at a guarded activation boundary | claude until 2026-12-04T20:06:39Z |
-| [tk-15c4d9](.tickets/tk-15c4d9.md) | in_progress | high | bug | Reserve in-memory history resources before publishing a generation | claude until 2026-12-04T18:56:53Z |
 | [tk-f32a0c](.tickets/tk-f32a0c.md) | open | high | task | Requalify the v0.1 release candidate at one post-fix commit |  |
 | [tk-0355a2](.tickets/tk-0355a2.md) | open | low | idea | &#91;v0.2&#93; Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | open | low | idea | &#91;v0.2&#93; Language: modules, generics &#38; second-class closures |  |
@@ -21,7 +20,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-c10e10](.tickets/tk-c10e10.md) | open | low | idea | &#91;v0.2&#93; Host self-upgrade via checkpoint + re-exec |  |
 | [tk-ef6eae](.tickets/tk-ef6eae.md) | open | low | idea | &#91;v0.2&#93; Language: payload-carrying enums &#38; full pattern matching |  |
 | [tk-f05561](.tickets/tk-f05561.md) | open | low | idea | &#91;v0.2&#93; Deterministic record/replay &#38; shadow probation |  |
-| [tk-018b53](.tickets/tk-018b53.md) | in_progress | low | improvement | Resolve the 100 MiB full-snapshot code-only submit budget on a reference host | claude until 2026-12-04T19:59:34Z |
 
 ## Closed tickets
 
@@ -86,6 +84,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-a061b5](.tickets/tk-a061b5.md) | done | high | bug | Do not treat explicitly requested generation zero as an omitted rollback target |  |
 | [tk-a881a9](.tickets/tk-a881a9.md) | done | high | bug | Reject a cell name that does not match the explicit store |  |
 | [tk-c42191](.tickets/tk-c42191.md) | done | high | bug | Do not report a clean shutdown if its final checkpoint failed |  |
+| [tk-15c4d9](.tickets/tk-15c4d9.md) | done | high | bug | Reserve in-memory history resources before publishing a generation |  |
 | [tk-2d5c09](.tickets/tk-2d5c09.md) | done | high | bug | Validate affected state after tier-2 events in units and migration |  |
 | [tk-895f3c](.tickets/tk-895f3c.md) | done | high | bug | Account for frame-relative memory accesses in host stack qualification |  |
 | [tk-c68dca](.tickets/tk-c68dca.md) | done | high | bug | Make surviving new store directory entries durable on retry |  |
@@ -169,6 +168,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-35cb33](.tickets/tk-35cb33.md) | done | low | bug | Remove the unneeded mut in compiler/crates/al-cli/tests/cli.rs |  |
 | [tk-dcffa5](.tickets/tk-dcffa5.md) | done | low | bug | test&#95;guard: test&#95;fast&#95;path CPU-time bound fails under ASan on a loaded machine |  |
 | [tk-69f0da](.tickets/tk-69f0da.md) | done | low | task | Spec: state the unit of the history entry timestamp (DESIGN.md §7.6, §8.2) |  |
+| [tk-018b53](.tickets/tk-018b53.md) | done | low | improvement | Resolve the 100 MiB full-snapshot code-only submit budget on a reference host |  |
 | [tk-3c9d49](.tickets/tk-3c9d49.md) | done | low | improvement | Address Clang overflow-check cost in the arith workload without relaxing traps |  |
 | [tk-581455](.tickets/tk-581455.md) | done | low | improvement | Separate remaining Clang particle-handle and representation cost before optimizing |  |
 | [tk-766da5](.tickets/tk-766da5.md) | done | low | improvement | Resolve the recursive calls benchmark budget without weakening entry or overflow checks |  |

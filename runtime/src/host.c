@@ -105,6 +105,7 @@ struct al_host {
 
     al_host_history_entry_t *hist;
     size_t hist_len, hist_cap;
+    size_t hist_reserved; /* slots promised to commits in flight (hist_len + reserved <= cap) */
     method_t *methods;
     size_t method_count, method_cap;
 
@@ -836,21 +837,58 @@ static char *dup_or_null(const char *s)
     return s ? strdup(s) : NULL;
 }
 
-static size_t history_push(al_host_t *host, const al_host_history_entry_t *e, bool notify)
+/* The resources of one history entry, acquired before its generation is offered to
+ * vetoes and the store, so that recording a commit cannot fail afterwards (§7.3, §7.6). */
+typedef struct hist_slot {
+    char *note, *source, *grant;
+    bool held;
+} hist_slot_t;
+
+static bool history_reserve(al_host_t *host, const al_host_history_entry_t *e, hist_slot_t *s)
 {
-    al_host_history_entry_t n = *e;
-    n.note = dup_or_null(e->note);
-    n.source = dup_or_null(e->source);
-    n.grant = dup_or_null(e->grant);
-    if ((e->note && !n.note) || (e->source && !n.source) || (e->grant && !n.grant))
+    *s = (hist_slot_t){.note = dup_or_null(e->note), .source = dup_or_null(e->source),
+                       .grant = dup_or_null(e->grant)};
+    if ((e->note && !s->note) || (e->source && !s->source) || (e->grant && !s->grant))
         goto fail;
-    if (host->hist_len == host->hist_cap) {
+    if (host->hist_len + host->hist_reserved == host->hist_cap) {
         size_t cap = host->hist_cap ? 2 * host->hist_cap : 32;
         al_host_history_entry_t *h = realloc(host->hist, cap * sizeof(*h));
         if (!h) goto fail;
         host->hist = h;
         host->hist_cap = cap;
     }
+    host->hist_reserved++;
+    s->held = true;
+    return true;
+
+fail:
+    free(s->note);
+    free(s->source);
+    free(s->grant);
+    *s = (hist_slot_t){0};
+    return false;
+}
+
+static void history_release(al_host_t *host, hist_slot_t *s)
+{
+    if (!s->held) return;
+    free(s->note);
+    free(s->source);
+    free(s->grant);
+    host->hist_reserved--;
+    *s = (hist_slot_t){0};
+}
+
+/* Appends e into a reserved slot; allocates nothing and cannot fail. */
+static size_t history_commit(al_host_t *host, const al_host_history_entry_t *e, hist_slot_t *s,
+                             bool notify)
+{
+    al_host_history_entry_t n = *e;
+    n.note = s->note;
+    n.source = s->source;
+    n.grant = s->grant;
+    *s = (hist_slot_t){0};
+    host->hist_reserved--;
     if (!n.seq) n.seq = host->next_seq++;
     else if (n.seq >= host->next_seq) host->next_seq = n.seq + 1;
     if (!n.timestamp_ms) n.timestamp_ms = wall_ms();
@@ -861,12 +899,13 @@ static size_t history_push(al_host_t *host, const al_host_history_entry_t *e, bo
         emit(host, &ev);
     }
     return index;
+}
 
-fail:
-    free(n.note);
-    free(n.source);
-    free(n.grant);
-    return SIZE_MAX;
+static size_t history_push(al_host_t *host, const al_host_history_entry_t *e, bool notify)
+{
+    hist_slot_t s;
+    if (!history_reserve(host, e, &s)) return SIZE_MAX;
+    return history_commit(host, e, &s, notify);
 }
 
 uint64_t al_host_history_append(al_host_t *host, const al_host_history_entry_t *e)
@@ -1157,8 +1196,18 @@ static bool run_trial(al_host_t *host, trial_t *t, al_host_error_t *err, uint64_
         }
         return reject(host, t, err, NULL);
     }
+    /* Its history entry is reserved before anything is published or offered to the store. */
+    hist_slot_t slot;
+    al_host_history_entry_t want = {.note = (char *)t->note, .grant = t->grant_added};
+    if (!history_reserve(host, &want, &slot)) {
+        al_host_error_set(err, "E_OOM", "cannot reserve the history entry of the candidate");
+        return reject(host, t, err, NULL);
+    }
     uint64_t gen = host->next_gen++; /* never reused, even when reservation fails */
-    if (!reserve(host, gen, err)) return reject(host, t, err, NULL);
+    if (!reserve(host, gen, err)) {
+        history_release(host, &slot);
+        return reject(host, t, err, NULL);
+    }
     uint64_t seq = host->next_seq++;
 
     gen_rec_t prev = host->active;
@@ -1232,7 +1281,7 @@ static bool run_trial(al_host_t *host, trial_t *t, al_host_error_t *err, uint64_
     e.migrated = t->migrated;
     bool notify = vote == VOTE_COMMIT;
     ring_push(host, prev, notify);
-    host->active.entry = history_push(host, &e, notify);
+    host->active.entry = history_commit(host, &e, &slot, notify);
     apply_snapshot_budget(host);
     host->dirty = false;
     t->code = NULL; /* the reference now belongs to the active generation */
@@ -1244,6 +1293,7 @@ static bool run_trial(al_host_t *host, trial_t *t, al_host_error_t *err, uint64_
     return true;
 
 rollback:
+    history_release(host, &slot);
     host->active = prev;
     if (t->in_place && ran > 0) {
         /* Probation mutated the live state: the clone is the pre-patch state. */
@@ -2387,8 +2437,16 @@ static bool start_fresh(al_host_t *host, code_t *code, al_host_error_t *err)
         inst_free(&live);
         return false;
     }
+    hist_slot_t slot;
+    al_host_history_entry_t want = {0};
+    if (!history_reserve(host, &want, &slot)) {
+        al_host_error_set(err, "E_OOM", "cannot reserve the history entry of the initial generation");
+        inst_free(&live);
+        return false;
+    }
     uint64_t gen = host->next_gen++;
     if (!reserve(host, gen, err)) {
+        history_release(host, &slot);
         inst_free(&live);
         return false;
     }
@@ -2399,6 +2457,7 @@ static bool start_fresh(al_host_t *host, code_t *code, al_host_error_t *err)
     al_host_commit_t commit;
     fill_commit(host, &t, gen, seq, &none, live.state, 0, 0, &commit);
     if (decide(host, &commit, err) != VOTE_COMMIT) {
+        history_release(host, &slot);
         inst_free(&live);
         return false;
     }
@@ -2412,7 +2471,7 @@ static bool start_fresh(al_host_t *host, code_t *code, al_host_error_t *err)
     e.gen = gen;
     copy_text(e.ir_hash, sizeof(e.ir_hash), code->ir_hash);
     copy_text(e.state_type_hash, sizeof(e.state_type_hash), code->state_hash);
-    host->active.entry = history_push(host, &e, true);
+    host->active.entry = history_commit(host, &e, &slot, true);
     return true;
 }
 
@@ -2428,6 +2487,8 @@ static bool start_recovered(al_host_t *host, code_t *code, al_host_error_t *err)
     }
     inst_t live = {.state = rec.state, .domain = rec.domain, .tick = rec.tick};
     const char *why = NULL;
+    hist_slot_t slot = {0};
+    al_host_history_entry_t want = {.note = "recovered"};
     if (!rec.state || !rec.domain || !rec.gen) {
         al_host_error_set(err, "E_INIT_FAILED", "load_state returned no state or identity");
     } else if (!al_reflect_validate(d->types, d->state_type, rec.state, &why)) {
@@ -2440,6 +2501,8 @@ static bool start_recovered(al_host_t *host, code_t *code, al_host_error_t *err)
                                          host->cfg.step_deadline_ms, &err->fault)) {
         err->fault.phase = "init";
         init_failed(err, "invariant violated by the recovered state");
+    } else if (!history_reserve(host, &want, &slot)) {
+        al_host_error_set(err, "E_OOM", "cannot reserve the history entry of the recovered generation");
     } else {
         host->live = live;
         host->active = (gen_rec_t){.gen = rec.gen, .seq = rec.commit_seq, .code = code};
@@ -2455,7 +2518,7 @@ static bool start_recovered(al_host_t *host, code_t *code, al_host_error_t *err)
         e.note = "recovered";
         copy_text(e.ir_hash, sizeof(e.ir_hash), code->ir_hash);
         copy_text(e.state_type_hash, sizeof(e.state_type_hash), code->state_hash);
-        host->active.entry = history_push(host, &e, false);
+        host->active.entry = history_commit(host, &e, &slot, false);
         return true;
     }
     inst_free(&live);
