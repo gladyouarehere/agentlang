@@ -1,11 +1,11 @@
 ---
 id: tk-a7eccc
 type: task
-status: open
+status: done
 priority: high
 title: Tests: generated descriptor, typed-output determinism, native contract and stack bounds (v0.1 audit, round 2)
 created_at: 2026-12-04T05:35:24Z
-updated_at: 2026-12-04T05:35:24Z
+updated_at: 2026-12-04T06:08:44Z
 created_by: claude
 tags: testing, v0.1, codegen
 depends_on:
@@ -33,3 +33,6 @@ compiler/crates/al-codegen-c/tests/ (including harness/), new fixtures there.
 
 ## Log
 - 2026-12-04T05:35:24Z [claude] created
+- 2026-12-04T05:57:35Z [codex-codegen] claimed (ttl=45m, pid=4062896)
+- 2026-12-04T05:59:08Z [codex-codegen] note: §6 identifies warning classes, not literal pragma spellings. The test independently pins the existing shared gcc/clang spellings (including the two controls for unknown warnings), their prologue order, and rejects later pragma directives.
+- 2026-12-04T06:08:44Z [codex-codegen] done: Implemented in 547d410; make test-compiler passed with GCC and Clang. Named evidence on tk-b23522.
