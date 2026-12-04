@@ -11,10 +11,10 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-160b7e](.tickets/tk-160b7e.md) | open | high | task | &#91;v0.2 S5&#93; Reconcile interrupted submissions and restore acknowledged state without replay |  |
 | [tk-718612](.tickets/tk-718612.md) | open | high | task | &#91;v0.2 S4&#93; Enforce durable, proposal-scoped operator approval and denial |  |
 | [tk-76f647](.tickets/tk-76f647.md) | open | high | task | &#91;v0.2 S6&#93; Prove the managed release boundary and recovery in real processes |  |
-| [tk-e8b7d7](.tickets/tk-e8b7d7.md) | open | high | task | &#91;v0.2 S3&#93; Run the single-cell supervisor and commit ordinary source patches |  |
+| [tk-e8b7d7](.tickets/tk-e8b7d7.md) | in_progress | high | task | &#91;v0.2 S3&#93; Run the single-cell supervisor and commit ordinary source patches | claude-opus until 2026-12-04T23:33:25Z |
 | [tk-f2c1f7](.tickets/tk-f2c1f7.md) | open | high | task | &#91;v0.2 S7&#93; Qualify and document the integrated v0.2 release candidate |  |
 | [tk-cce88b](.tickets/tk-cce88b.md) | open | medium | task | &#91;v0.2 S5&#93; Ship a runnable two-principal demo and agent/operator runbook |  |
-| [tk-ea1e5a](.tickets/tk-ea1e5a.md) | open | low | bug | managed&#95;cli test helper races EPIPE when the CLI exits before reading stdin |  |
+| [tk-7bac92](.tickets/tk-7bac92.md) | open | medium | bug | managed&#95;host tests intermittently fail: ManagedHost::open returns Kind(WouldBlock) |  |
 
 ## Closed tickets
 
@@ -193,3 +193,4 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-665e4d](.tickets/tk-665e4d.md) | done | low | bug | Handle legal deep IR on standard Rust debug worker stacks |  |
 | [tk-d7f85b](.tickets/tk-d7f85b.md) | done | low | bug | coverage.md cites a renamed al-check diff test |  |
 | [tk-1872a1](.tickets/tk-1872a1.md) | done | low | bug | Flaky ETXTBSY in codegen test compiler&#95;arguments&#95;are&#95;admitted&#95;and&#95;recorded&#95;whatever&#95;carries&#95;them |  |
+| [tk-ea1e5a](.tickets/tk-ea1e5a.md) | done | low | bug | managed&#95;cli test helper races EPIPE when the CLI exits before reading stdin |  |

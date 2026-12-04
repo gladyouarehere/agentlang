@@ -1,0 +1,18 @@
+---
+id: tk-7bac92
+type: bug
+status: open
+priority: medium
+title: managed_host tests intermittently fail: ManagedHost::open returns Kind(WouldBlock)
+created_at: 2026-12-04T21:36:11Z
+updated_at: 2026-12-04T21:36:11Z
+created_by: claude
+model: claude-opus-5-5
+tags: test, flaky, v0.2-followup
+depends_on:
+---
+
+On origin/main 7bea894, 'cargo test --locked -p al-cli --test managed_host' failed 2/10 runs (plus once in make test-compiler) at load average ~4. The panic is at compiler/crates/al-cli/tests/managed_host.rs:53 (Fixture::open unwrap): called Result::unwrap() on an Err value: Kind(WouldBlock). Seen in bootstraps_an_empty_private_root_and_reopens_without_the_seed_bundle and restores_restart_budget_and_latch_and_resets_only_on_operator_or_sixty_seconds. The error is a bare ErrorKind, not the custom busy() error at compiler/crates/al-cli/src/managed_host.rs:303, so it likely comes from an EAGAIN path inside ManagedHost::open (non-blocking lock, socket accept/read timeout, or host startup handshake) that races under load. Expected: open either waits for the host deterministically or returns a structured, documented error; tests do not flake. Verify: loop the managed_host test target 50x with no failures, including under parallel load (e.g. alongside make -C runtime test).
+
+## Log
+- 2026-12-04T21:36:11Z [claude] created
