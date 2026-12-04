@@ -444,6 +444,29 @@ AL_PRIVATE_UNSIGNED_BITS(usize, size_t, 64)
 #undef AL_PRIVATE_UNSIGNED_TRUNC
 #undef AL_PRIVATE_SIGNED_TRUNC
 
+/* Strip-mined counted loops (DESIGN.md §7.4): a range loop polls once per chunk of at most k
+ * iterations. al_strip_end_<T>(i, h, k) is the end of the chunk that starts at i: min(h, i + k),
+ * or i when the range is empty. The distance h - i of a non-empty range is exact in uint64_t, and
+ * i + k is computed only when it is below h, so it fits T. */
+#define AL_PRIVATE_STRIP_END(TAG, T, W) \
+    AL_PRIVATE_INLINE T al_strip_end_##TAG(T i, T h, uint32_t k) { \
+        if (!(i < h)) return i; \
+        if ((uint64_t)h - (uint64_t)i <= k) return h; \
+        return (T)((W)i + (W)k); \
+    }
+
+AL_PRIVATE_STRIP_END(i8, int8_t, int64_t)
+AL_PRIVATE_STRIP_END(i16, int16_t, int64_t)
+AL_PRIVATE_STRIP_END(i32, int32_t, int64_t)
+AL_PRIVATE_STRIP_END(i64, int64_t, int64_t)
+AL_PRIVATE_STRIP_END(u8, uint8_t, uint64_t)
+AL_PRIVATE_STRIP_END(u16, uint16_t, uint64_t)
+AL_PRIVATE_STRIP_END(u32, uint32_t, uint64_t)
+AL_PRIVATE_STRIP_END(u64, uint64_t, uint64_t)
+AL_PRIVATE_STRIP_END(usize, size_t, uint64_t)
+
+#undef AL_PRIVATE_STRIP_END
+
 /* Checked integer casts share their source-width range comparisons. */
 AL_PRIVATE_INLINE int64_t al_private_cast_i64_range(al_ctx_t *ctx, int64_t a,
                                                 int64_t min, int64_t max, uint32_t site) {

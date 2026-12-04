@@ -48,6 +48,37 @@ binary and C reference for 3 rounds of 7 samples × 40 steps; validation and fin
 matched on both compilers. GCC meets the 1.5× budget; Clang still exceeds it. These are
 ratios to C within each run, not wall-clock speedups between runs.
 
+### After strip-mining counted-loop polls (tk-6d7506)
+
+Counted loops now poll once per chunk of at most 4096 iterations, and a range with literal
+bounds and at most 4096 iterations polls once before it starts (DESIGN.md §7.4, A35). The
+same steady-state cells built from the tree before (`base`) and after (`new`) the change, run
+alternately with the same `bench_host` on one CPU, 5 rounds of 5 samples × 100 steps,
+median µs per step. The C reference ran in the same session; the machine was loaded, so
+compare `new ÷ base` rather than single numbers. Both trees predate tk-06326c below, so the
+`particles` rows show the earlier arena code.
+
+| Workload | Compiler | base µs | new µs | new ÷ base | C µs | new ÷ C |
+|---|---|---:|---:|---:|---:|---:|
+| arith | gcc | 1191.1 | 1073.3 | 0.90 | 806.1 | 1.33 |
+| arith | clang | 783.4 | 808.0 | 1.03 | 351.8 | 2.30 |
+| particles | gcc | 1072.0 | 1030.0 | 0.96 | 369.6 | 2.79 |
+| particles | clang | 1111.3 | 1117.0 | 1.01 | 197.7 | 5.65 |
+| calls | gcc | 418.0 | 418.1 | 1.00 | 106.8 | 3.91 |
+| calls | clang | 610.7 | 599.1 | 0.98 | 201.8 | 2.97 |
+| arrays | gcc | 488.9 | 467.1 | 0.96 | 362.6 | 1.29 |
+| arrays | clang | 715.6 | 715.5 | 1.00 | 602.5 | 1.19 |
+| matrix | gcc | 456.2 | 275.9 | **0.60** | 202.2 | **1.36** |
+| matrix | clang | 502.0 | 257.2 | **0.51** | 283.7 | **0.91** |
+
+`matrix` is now within its 1.5× budget with both compilers; no other workload changed beyond
+the noise. A first version chunked every counted loop with K = 1024: `matrix` improved the
+same way, but `arrays` with gcc became 1.6× slower. Its inner loop (`1..4096`, a dependency
+through `a[i - 1]` in memory) then ran as a nested chunk loop, gcc addressed the store and the
+next load with different index expressions, and the core no longer forwarded the stored value
+without the store-to-load latency. A plain loop for short constant ranges and K = 4096 keep
+the old shape for that loop.
+
 ## Guard cost (item 3)
 
 The fixed cost of one guarded call of the empty step (budget: 50 ns at the CPU's maximum
@@ -218,7 +249,8 @@ consistent improvement during probation. The 5 ms submit budget is still missed.
   52 ms cloning the state (`snapshot: none` pauses 0.26 ms), and the migration converts every
   element (47 ms). Checkpoints of 118 MB take about 0.5 s to write and 0.6 s to restore.
 - **Steady state misses its budget on 3 of 5 workloads**, each for one identifiable reason:
-  back-edge polls in tight counted loops (`matrix`, ~100 % of its overhead), arena generation
+  back-edge polls in tight counted loops (`matrix`, ~100 % of its overhead; fixed by
+  tk-6d7506, now 0.9–1.4×, see above), arena generation
   checks on every element access (`particles`, ~55 %), and entry checks plus overflow checks in
   call-heavy recursive code (`calls`). Integer-heavy straight loops (`arith` with gcc,
   `arrays`) are within 1.21–1.45×; the overflow check is their dominant cost. Without any
@@ -230,7 +262,7 @@ consistent improvement during probation. The 5 ms submit budget is still missed.
 
 | Budget missed | Ticket |
 |---|---|
-| `matrix` 1.96–2.60× (back-edge safepoints) | tk-6d7506 — strip-mine back-edge polls in counted loops |
+| `matrix` 1.96–2.60× (back-edge safepoints) | tk-6d7506 — strip-mine back-edge polls in counted loops (done: 0.91–1.36×) |
 | `particles` 2.85–5.63× (generation and bounds checks) | tk-06326c — elide repeated arena generation checks, hoist bounds checks |
 | `calls` 3.00–4.04×, `arith` with clang 2.01× (entry checks, overflow checks) | tk-c3bac3 — cheaper entry checks and overflow checks (done; see *Entry and overflow checks*) |
 | code-only submit-to-commit 52 ms at 100 MiB | tk-85eba6 — cheaper full-snapshot clone |

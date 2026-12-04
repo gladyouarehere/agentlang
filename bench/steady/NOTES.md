@@ -90,8 +90,11 @@ fails loudly. It never silently measures the wrong thing.
 
 Rather than the `#define al_stack_check(...) if (0)` trick, the generated-code edits delete
 lines. Before any edit, each `al_safepoint` line in `generated.c` is classified as an entry
-poll (it directly follows an `al_stack_check` line) or a back-edge poll (it directly follows
-`for (;;) {`). If any poll or stack check fits neither shape, the run fails.
+poll (it directly follows an `al_stack_check` line) or a loop poll, attributed as `backedge`:
+it directly follows `for (;;) {` (a `while` back-edge or the chunk loop of a strip-mined counted
+loop) or directly precedes it (a counted loop with a short constant trip count, DESIGN.md §7.4).
+The only `for (;;) {` without a poll is the inner loop of a chunk, right after its
+`al_strip_end_` line. If any poll, loop or stack check fits none of these shapes, the run fails.
 
 `overhead_share.X = (checked - variant_without_X) / (checked - c_reference)` and
 `unattributed = 1 - sum`. The checks are not independent: a check that blocks an optimisation
