@@ -3053,11 +3053,11 @@ static void test_store_torn_corrupt(void)
 }
 
 /* store.uncertain: an uncertain append of a record that is not a commit. */
-typedef enum { EV_EXEC, EV_FAULT, EV_CHECKPOINT, EV_ATTEMPT } event_kind_t;
+typedef enum { EV_EXEC, EV_FAULT, EV_CHECKPOINT, EV_SHUTDOWN, EV_ATTEMPT } event_kind_t;
 
 static void uncertain_event(event_kind_t kind, const char *point, int mode, bool survives)
 {
-    static const char *const names[] = {"exec", "fault", "checkpoint", "attempt"};
+    static const char *const names[] = {"exec", "fault", "checkpoint", "checkpoint", "attempt"};
     path_t store = new_dir("uncertain-event");
     session_t se;
     bool unit = kind == EV_EXEC;
@@ -3087,7 +3087,7 @@ static void uncertain_event(event_kind_t kind, const char *point, int mode, bool
     } else {
         ticks(se.h, 3);
         arm(point, mode, 0);
-        r = call(se.h, "checkpoint", NULL);
+        r = call(se.h, kind == EV_SHUTDOWN ? "shutdown" : "checkpoint", NULL);
         if (ok(&r) || !is_str(&r, "error.code", "E_STORE_WRITE") || !flag(&r, "error.details.indeterminate"))
             FAIL("uncertain.%s(%s, %d): %s", names[kind], point, mode, r.text);
         drop(&r);
@@ -3124,12 +3124,12 @@ static void uncertain_event(event_kind_t kind, const char *point, int mode, bool
     if (kind == EV_ATTEMPT) EXPECT(r, has_warning(&r, "torn_tail") == !survives);
     if (kind == EV_EXEC) {
         EXPECT(r, count(&r, "store.skipped_exec") == (survives ? 1u : 0u) && num(&r, "store.checkpoint.seq") == 2);
-    } else if (kind == EV_CHECKPOINT) {
+    } else if (kind == EV_CHECKPOINT || kind == EV_SHUTDOWN) {
         EXPECT(r, num(&r, "store.checkpoint.seq") == (survives ? 3 : 2) && num(&r, "store.tick") == (survives ? 3 : 0));
         EXPECT(r, count(&r, "store.warnings") == 0);
     }
     drop(&r);
-    if (kind == EV_CHECKPOINT) CHECK(state_i64(se.h, "count") == (survives ? 3 : 0));
+    if (kind == EV_CHECKPOINT || kind == EV_SHUTDOWN) CHECK(state_i64(se.h, "count") == (survives ? 3 : 0));
     if (kind == EV_EXEC || kind == EV_ATTEMPT) {
         r = call(se.h, "history", NULL);
         EXPECT(r, count(&r, "result.entries") == (survives ? 2u : 1u));
@@ -3139,6 +3139,32 @@ static void uncertain_event(event_kind_t kind, const char *point, int mode, bool
     /* The writer works again and numbers above every surviving record. */
     uint64_t tick = al_host_tick_count(se.h);
     CHECK(checkpoint_ok(se.h, tick) == (survives ? 4u : 3u));
+    close_session(&se);
+}
+
+static void test_shutdown_veto(void)
+{
+    path_t store = new_dir("shutdown-veto");
+    session_t se;
+    open_ok(&se, store.p, &(launch_t){.cell = "cell_counter_v1"});
+    ticks(se.h, 3);
+    const char *points[] = {"checkpoint.write", "journal.append"};
+    for (size_t i = 0; i < sizeof(points) / sizeof(points[0]); i++) {
+        arm(points[i], AL_STORE_FAIL, 0);
+        reply_t r = call(se.h, "shutdown", NULL);
+        expect_error(&r, "E_STORE_WRITE");
+        EXPECT(r, !at(&r, "error.details.indeterminate"));
+        drop(&r);
+        CHECK(al_host_status(se.h) == AL_HOST_PAUSED && !al_host_should_exit(se.h, NULL));
+        ticks(se.h, 1);
+        CHECK(state_i64(se.h, "count") == 3 && journal_count(store.p) == 2);
+    }
+    reply_t r = call(se.h, "shutdown", NULL);
+    EXPECT(r, ok(&r));
+    drop(&r);
+    close_session(&se);
+    open_ok(&se, store.p, &(launch_t){.restore = true});
+    CHECK(state_i64(se.h, "count") == 3 && al_host_tick_count(se.h) == 3);
     close_session(&se);
 }
 
@@ -3229,6 +3255,7 @@ static void *cell_main(void *arg)
         {"fault_restore", test_fault_restore},
         {"store_identity", test_store_identity}, {"store_preappend", test_store_preappend},
         {"store_torn_corrupt", test_store_torn_corrupt}, {"store_uncertain", test_store_uncertain},
+        {"shutdown_veto", test_shutdown_veto},
         {"store_after_sync", test_store_after_sync},
         {"records_grants", test_records_grants}, {"checkpoint", test_checkpoint},
         {"required_anchor", test_required_anchor}, {"restart_selection", test_restart_selection},
