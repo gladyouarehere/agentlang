@@ -11,34 +11,62 @@ use crate::names;
 
 /// The C view of a type table. Types are indexed in table (name) order; that index is both the
 /// reflection-table index and part of the C name of anonymous composites.
+///
+/// A migrating bundle also declares types outside the program's table (`extra`): the old types its
+/// migration reads, keyed `Name#<full hash>` (ticket tk-c935fa), and composites that only migration
+/// code spells. They are declared and proven like the program's types but are not reflected.
 pub struct CTypes<'a> {
     pub table: &'a TypeTable,
     index: BTreeMap<&'a str, u32>,
+    extra: Option<&'a TypeTable>,
+    extra_index: BTreeMap<&'a str, u32>,
 }
 
 impl<'a> CTypes<'a> {
     pub fn new(table: &'a TypeTable) -> Self {
         let index = table.keys().enumerate().map(|(i, k)| (k.as_str(), i as u32)).collect();
-        CTypes { table, index }
+        CTypes { table, index, extra: None, extra_index: BTreeMap::new() }
+    }
+
+    /// A view with additional declared, unreflected types; their keys must not occur in `table`.
+    pub fn with_extra(table: &'a TypeTable, extra: &'a TypeTable) -> Self {
+        let mut ct = Self::new(table);
+        ct.extra_index = extra.keys().enumerate().map(|(i, k)| (k.as_str(), i as u32)).collect();
+        ct.extra = Some(extra);
+        ct
     }
 
     pub fn layout(&self, name: &str) -> &'a TypeLayout {
-        self.table.get(name).unwrap_or_else(|| panic!("type {name} has no layout"))
+        self.try_layout(name).unwrap_or_else(|| panic!("type {name} has no layout"))
     }
 
-    pub fn try_layout(&self, name: &str) -> Option<&'a TypeLayout> { self.table.get(name) }
+    pub fn try_layout(&self, name: &str) -> Option<&'a TypeLayout> {
+        self.table.get(name).or_else(|| self.extra?.get(name))
+    }
 
+    /// The reflection-table index of a type of the program.
     pub fn index(&self, name: &str) -> u32 { self.index[name] }
+
+    /// A name unique among the generated helpers of a type, reflected or not.
+    fn tag(&self, name: &str) -> String {
+        match self.index.get(name) {
+            Some(i) => i.to_string(),
+            None => format!("x{}", self.extra_index[name]),
+        }
+    }
 
     /// The C spelling of a value of this type.
     pub fn c(&self, name: &str) -> String {
         if let Some(p) = names::primitive_c(name) { return p.into(); }
         let t = self.layout(name);
         match t.kind.as_str() {
-            "struct" | "enum" => names::type_name(name),
+            "struct" | "enum" => match name.split_once('#') {
+                Some((base, hash)) => names::old_type_name(base, hash),
+                None => names::type_name(name),
+            },
             "handle" => "al_handle_t".into(),
             "arena" => "al_arena_t".into(),
-            _ => format!("al_g_t{}", self.index(name)),
+            _ => format!("al_g_t{}", self.tag(name)),
         }
     }
 
@@ -66,12 +94,15 @@ impl<'a> CTypes<'a> {
         }
         let mut done = BTreeSet::new();
         let mut out = Vec::new();
-        for name in self.table.keys() { visit(self, name, &mut done, &mut out); }
+        for name in self.table.keys().chain(self.extra.into_iter().flat_map(|t| t.keys())) {
+            visit(self, name, &mut done, &mut out);
+        }
         out
     }
 
     fn key(&self, name: &str) -> &'a str {
-        self.table.get_key_value(name).map(|(k, _)| k.as_str()).unwrap_or_else(|| panic!("type {name} has no layout"))
+        self.table.get_key_value(name).or_else(|| self.extra?.get_key_value(name)).map(|(k, _)| k.as_str())
+            .unwrap_or_else(|| panic!("type {name} has no layout"))
     }
 
     /// Type definitions followed by the `_Static_assert` proof of every aggregate (§6).
@@ -193,7 +224,7 @@ impl<'a> CTypes<'a> {
         protos
     }
 
-    fn drop_fn(&self, name: &str) -> String { format!("al_g_drop{}", self.index(name)) }
+    fn drop_fn(&self, name: &str) -> String { format!("al_g_drop{}", self.tag(name)) }
 
     /// A statement that destroys the owned value at lvalue `lv`.
     pub fn drop_stmt(&self, name: &str, lv: &str) -> String {

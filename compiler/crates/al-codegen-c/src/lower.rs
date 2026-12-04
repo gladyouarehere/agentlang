@@ -122,6 +122,15 @@ enum Ret {
     Aggregate,
 }
 
+/// How a checked `migrate` body reaches the plan's conversions (ticket tk-c935fa): expression slots of
+/// `migrate(in …)` and of struct literals with `..old`, mapped to plan entries (`al_m_<n>`).
+#[derive(Debug, Clone, Default)]
+pub struct MigrationLowering {
+    pub conversions: BTreeMap<usize, usize>,
+    /// The fields a spread fills, in target declaration order, with their conversions.
+    pub field_conversions: BTreeMap<usize, Vec<(String, usize)>>,
+}
+
 /// Lowers one function-like body. Units and migrations reuse it with their own parameters.
 pub struct FnLower<'p, 'a> {
     pub prog: &'p mut Program<'a>,
@@ -136,6 +145,7 @@ pub struct FnLower<'p, 'a> {
     /// Break label of each enclosing loop and whether it is used.
     loops: Vec<(String, bool)>,
     ret: Ret,
+    migration: Option<&'p MigrationLowering>,
 }
 
 /// A parameter of a lowered body, with its C declaration.
@@ -148,7 +158,21 @@ pub struct Param {
 impl<'p, 'a> FnLower<'p, 'a> {
     pub fn new(prog: &'p mut Program<'a>, func: &str, drops: &'p DropPlan) -> Self {
         FnLower { prog, func: func.into(), drops, out: String::new(), indent: 1, next_temp: 1, next_label: 1,
-            scopes: vec![Vec::new()], loops: Vec::new(), ret: Ret::Void }
+            scopes: vec![Vec::new()], loops: Vec::new(), ret: Ret::Void, migration: None }
+    }
+
+    /// The body of a user conversion `void al_m_<n>(al_ctx_t *ctx, const Old *v_<old>, New *al_ret)`:
+    /// `old` is a read-only view, and the result, aggregate or not, is built through `al_ret`.
+    pub fn migration_body(mut self, conv: &'p MigrationLowering, binding: &str, old_ty: &str, body: &Block,
+        entry_site: u32) -> String
+    {
+        self.migration = Some(conv);
+        self.ret = Ret::Aggregate;
+        self.bind(binding, format!("(*{})", names::local(binding)), old_ty);
+        self.line(&format!("al_stack_check(ctx, {entry_site}u);"));
+        self.line(&format!("al_safepoint(ctx, {entry_site}u);"));
+        self.block_body(body);
+        self.out
     }
 
     fn ct(&self) -> &'a CTypes<'a> { self.prog.ct }
@@ -722,11 +746,23 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 let expr = self.binary_op(*op, &operand, &a, &b, site);
                 self.let_temp(&ty, &expr)
             }
-            ExprKind::Migrate(_) => {
-                self.prog.fail("migrate(…) outside a migration".into());
-                "0".into()
+            ExprKind::Migrate(inner) => {
+                let t = self.decl_temp(&ty);
+                self.migrate_into(e, inner, &t);
+                t
             }
         }
+    }
+
+    fn slot(&self, e: &Expr) -> Option<usize> { self.prog.slots.get(&(e as *const Expr as usize)).copied() }
+
+    /// `migrate(in p)`: the place is resolved, then converted by its plan entry into `dest`.
+    fn migrate_into(&mut self, e: &Expr, inner: &Expr, dest: &str) {
+        let n = self.migration.and_then(|m| m.conversions.get(&self.slot(e)?).copied());
+        let Some(n) = n else { self.prog.fail("migrate(…) without a planned conversion".into()); return };
+        let plan = self.plan(inner);
+        let lv = self.resolve(&plan);
+        self.line(&format!("{}(ctx, &({lv}), &({dest}));", names::migration(n)));
     }
 
     /// Evaluates `e` into the fresh lvalue `dest`, building aggregates in place. `dest` must not be
@@ -736,8 +772,17 @@ impl<'p, 'a> FnLower<'p, 'a> {
         let ty = self.ty(e);
         match &e.kind {
             ExprKind::Struct { fields, rest, .. } => {
-                if rest.is_some() { self.prog.fail("..rest outside a migration".into()); }
                 for (name, value) in fields { self.build(value, &format!("{dest}.{}", names::field(name))); }
+                if let Some(rest) = rest {
+                    // `..old`: every remaining field through the conversion of its type.
+                    let filled = self.migration.and_then(|m| m.field_conversions.get(&self.slot(e)?).cloned());
+                    let Some(filled) = filled else { self.prog.fail("..rest without planned conversions".into()); return };
+                    let source = self.lookup(rest);
+                    for (field, n) in filled {
+                        let f = names::field(&field);
+                        self.line(&format!("{}(ctx, &({}.{f}), &({dest}.{f}));", names::migration(n), source.lv));
+                    }
+                }
             }
             ExprKind::Array(items) => {
                 for (i, item) in items.iter().enumerate() { self.build(item, &format!("{dest}.e[{i}]")); }
@@ -755,6 +800,7 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 let c = self.c_ty(&ty);
                 self.line(&format!("{dest} = ({c}){{0}};"));
             }
+            ExprKind::Migrate(inner) => self.migrate_into(e, inner, dest),
             ExprKind::Call(q, args) if self.ct().is_aggregate(&ty) => {
                 // Calls build into `dest`; built-ins that produce a value elsewhere are copied.
                 if let Some(r) = self.call(e, &al_ir::qname(q), args, false, Some(dest)) && r != dest {

@@ -12,11 +12,20 @@
 //! | field | `f_<name>` |
 //! | local or parameter | `v_<name>` |
 //! | compiler temporary | `t<N>_` (no user name is mangled to this shape) |
+//! | struct / enum of the base program in a migration | `al_o_<Name>_<hash8>` |
+//! | conversion of migration plan entry `n` | `al_m_<n>` |
 //! | everything else the generator invents | `al_g_…` |
 
 use std::fmt::Write;
 
 pub fn type_name(name: &str) -> String { format!("al_t_{name}") }
+
+/// A struct or enum of the base program read by a migration: `al_o_<Name>_<hash8>`. Names are
+/// unique within one program, so the prefix only serves the reader; `al_o_` cannot meet `al_t_`.
+pub fn old_type_name(name: &str, hash: &str) -> String { format!("al_o_{name}_{}", &hash[..hash.len().min(8)]) }
+
+/// The conversion of migration plan entry `n` (ticket tk-c935fa).
+pub fn migration(n: usize) -> String { format!("al_m_{n}") }
 
 pub fn fn_name(qualified: &str) -> String {
     match qualified.split_once('.') {

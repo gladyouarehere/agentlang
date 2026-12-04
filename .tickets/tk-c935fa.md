@@ -1,11 +1,11 @@
 ---
 id: tk-c935fa
 type: task
-status: open
+status: done
 priority: high
 title: [P5] al-codegen-c: migration lowering & patch bundles
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T19:52:34Z
+updated_at: 2026-12-04T00:18:25Z
 created_by: design-review
 tags: phase-5, compiler, codegen, migration
 ---
@@ -55,3 +55,7 @@ Split from the code generator ticket so the core can be built in parallel with t
 - 2026-12-03T05:30:23Z [design-review] note: Updated after the ticket-vs-design audit: dependencies, file ownership and cross-ticket interfaces made explicit (see DESIGN.md section 11, A23).
 - 2026-12-03T16:35:49Z [codex] updated
 - 2026-12-03T19:52:34Z [codex-plan] note: Acceptance: qualify generated migrate wrappers for A28 in the shipped profile. Check canonical worked example at zero and one probation tick (420 -> 422 only with a tick; no reply before commit). Exercise differing full old/new type hashes sharing a displayed prefix in the naming component; old layout references must be unambiguous. For two same-element arenas with identical live handle bits, conversion must preserve each migrated arena’s own values, not impose cross-arena provenance.
+- 2026-12-03T23:57:14Z [claude] claimed (ttl=2h)
+- 2026-12-04T00:06:06Z [claude] heartbeat (ttl=2h)
+- 2026-12-04T00:18:19Z [claude] note: Design readings (DESIGN.md is silent or ambiguous here): (1) Trap sites of user migrate blocks: DESIGN §4.8 says sites map to the canonical source.al, but a migrate block is not part of the merged program or its source.al. Chosen reading: fn = 'migrate Name#hash8 -> Target', line/col/expr refer to the patch text that was verified (PatchBuild::patch_source). Derived conversions use fn = 'derived migration of T', line/col 0, expr 'Old#hash8 -> New'. (2) Requirement 1 (al_o_<Name>_<hash8> for every old type read): an old type whose FULL hash equals the new same-named type is the same language type (al-check same_type), so it shares the new C type; otherwise old/new values that the checker allows to mix would be distinct C structs. The base layout of every old type the plan reads is still _Static_assert-ed against the C type that represents it. Handles are nominal (their hash depends only on the element name), so Handle<T> is never respelled. Old/new identity is always compared by full hash, so a shared 8
+- 2026-12-04T00:18:25Z [claude] done: Implemented in 2c301f8 (merged to main as b63067e); cargo test --workspace, make test, make asan and make -C runtime check-compilers pass; the apply part of every tests/conformance/patch case passes with gcc, clang and ASan/UBSan
