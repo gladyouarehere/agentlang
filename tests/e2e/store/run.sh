@@ -1,0 +1,384 @@
+#!/bin/sh
+# Durable generation store suite (DESIGN.md §7.8): restarts through the real CLI, compiler and
+# agentlang-host with `--store DIR`. Every host is started paused and advanced only by explicit
+# `tick`s, so each value below is exact. Hosts are crashed with SIGKILL, never with a sleep.
+#
+#   stop_restore        code-only patch, then a migrating patch; clean stop; `--restore` resumes
+#                       from the shutdown checkpoint: same generation, ir_hash, tick and state
+#   source_roundtrip    after `run <cell-name> --store DIR --restore`, `agentlang source` compiles
+#                       back to the active ir_hash (counter and particle simulation)
+#   kill_after_patch    kill -9 right after a committed migrating patch: `--restore` comes back on
+#                       the committed generation, ir_hash and migrated state
+#   lineage_replay      paused from the root commit on: checkpoint at gen 1, two migrating
+#                       zero-probation patches of an Arena element type, kill -9; `--restore`
+#                       replays both patch commits to gen 3 and both handles still resolve
+#   lineage_broken      as lineage_replay, with the gen 2 artifact deleted: startup fails with
+#                       E_CHECKPOINT_LINEAGE_BROKEN
+#   checkpoint_skipped  two optional checkpoints, kill -9, newest truncated: `--restore` resumes
+#                       at the older checkpoint's tick with a checkpoint_skipped warning
+. "$E2E_LIB/common.sh"
+e2e_init
+
+examples=$(pwd)/../../../examples
+counter=$examples/counter
+sim=$examples/live_sim
+mass_patch=$(pwd)/patch_add_mass.al
+
+# The store needs a host that accepts --store (the CLI's own live tests probe it the same way).
+host=${AGENTLANG_HOST:-$(pwd)/../../../runtime/build/agentlang-host}
+if [ -x "$host" ] && ! "$host" --store=/nonexistent --print-platform >/dev/null 2>&1; then
+    e2e_skip "$host does not support --store"
+fi
+
+# assert_json JSON PATH EXPECTED_JSON: compares the value at PATH (`.` for the whole value) with
+# EXPECTED_JSON as JSON values (object key order is irrelevant; 41 and "41" differ).
+assert_json() {
+    printf '%s' "$1" | python3 -c '
+import json, sys
+v = json.load(sys.stdin)
+for part in [] if sys.argv[1] == "." else sys.argv[1].split("."):
+    if isinstance(v, list):
+        v = v[int(part)]
+    elif isinstance(v, dict) and part in v:
+        v = v[part]
+    else:
+        sys.exit("no field %s" % sys.argv[1])
+want = json.loads(sys.argv[2])
+if v != want:
+    sys.exit("%s is %s, expected %s" % (sys.argv[1], json.dumps(v), json.dumps(want)))
+' "$2" "$3" || e2e_fail "$2 (reply: $1)"
+}
+
+# journal_last DIR TYPE: the last journal record of TYPE, as JSON.
+journal_last() {
+    python3 -c '
+import json, sys
+recs = [json.loads(l) for l in open(sys.argv[1] + "/journal.ndjson") if l.strip()]
+seqs = [r["seq"] for r in recs]
+if seqs != sorted(set(seqs)):
+    sys.exit("journal seq is not strictly increasing: %s" % seqs)
+recs = [r for r in recs if r["type"] == sys.argv[2]]
+if not recs:
+    sys.exit("no %s record" % sys.argv[2])
+print(json.dumps(recs[-1]))
+' "$1" "$2" || e2e_fail "reading the journal of $1"
+}
+
+# checkpoint_seq PATH: the journal seq a checkpoint file is named after.
+checkpoint_seq() {
+    basename "$1" .alstate
+}
+
+inspect_brief() {
+    al inspect "$1" --brief
+    assert_exit 0
+    INSPECT=$AL_OUT
+}
+state_value() {
+    al state "$1"
+    assert_exit 0
+    json_field "$AL_OUT" result.value
+}
+tick() {
+    al tick "$1" "$2"
+    assert_exit 0
+    assert_field "$AL_OUT" result.ticks_run "$2"
+}
+
+# fingerprint TARGET: generation, ir_hash, state_type_hash, tick and the full state.
+fingerprint() {
+    inspect_brief "$1"
+    for field in generation ir_hash state_type_hash tick status; do
+        printf '%s=%s\n' "$field" "$(json_field "$INSPECT" "result.$field")"
+    done
+    printf 'state=%s\n' "$(state_value "$1")"
+}
+
+# fill TEMPLATE NAME TARGET: fills a patch template from the live process; prints its path.
+fill() {
+    out=$E2E_TMP/$2.al
+    e2e_template "$1" "$out" "$3"
+    echo "$out"
+}
+
+# patch TARGET FILE: a zero-probation patch that must succeed; PATCH holds the reply.
+patch() {
+    al patch "$1" "$2" --probation-ticks 0
+    assert_exit 0
+    assert_field "$AL_OUT" result.probation_ticks 0
+    PATCH=$AL_OUT
+}
+
+# crash ID PID: SIGKILL the host, wait until it is gone, and let `list` reap its sidecar.
+crash() {
+    kill -9 "$2" || e2e_fail "kill -9 $2"
+    n=0
+    while kill -0 "$2" 2>/dev/null; do
+        n=$((n + 1))
+        [ "$n" -le 100 ] || e2e_fail "host $2 survived SIGKILL"
+        # Bounded wait for the host to exit after SIGKILL.
+        python3 -c 'import time; time.sleep(0.05)'
+    done
+    al list
+    assert_exit 0
+    case $AL_OUT in *"\"$1\""*) e2e_fail "$1 is still listed after SIGKILL: $AL_OUT" ;; esac
+}
+
+# restore NAME DIR [run flags...]: restarts the stored cell NAME from DIR with --restore (no
+# source file); STORE holds the ready line's store object.
+restore() {
+    name=$1 dir=$2
+    shift 2
+    e2e_start "$name" --store "$dir" --restore --paused "$@"
+    assert_field "$AL_OUT" result.store_dir "$dir"
+    assert_field "$AL_OUT" result.cell_name "$name"
+    STORE=$(json_field "$AL_OUT" result.store)
+    assert_json "$STORE" dir "\"$dir\""
+    assert_json "$STORE" new false
+    assert_json "$STORE" restored true
+    assert_json "$STORE" reinitialized false
+}
+
+# source_roundtrip TARGET: `agentlang source` compiles back to the active ir_hash.
+source_roundtrip() {
+    inspect_brief "$1"
+    active=$(json_field "$INSPECT" result.ir_hash)
+    src=$E2E_TMP/source-$1.al
+    "$AGENTLANG" source "$1" >"$src" || e2e_fail "agentlang source $1"
+    al check "$src"
+    assert_exit 0
+    assert_field "$AL_OUT" result.ir_hash "$active"
+    echo "PASS store: source of $1 reproduces ir_hash $active"
+}
+
+# ---- stop_restore -------------------------------------------------------------------------------
+s1=$E2E_TMP/s1
+e2e_start "$counter/counter.al" --store "$s1" --paused
+assert_field "$AL_OUT" result.store_dir "$s1"
+assert_json "$AL_OUT" result.store.new true
+assert_json "$AL_OUT" result.store.restored false
+assert_json "$AL_OUT" result.store.gen 1
+assert_json "$AL_OUT" result.store.tick 0
+assert_json "$AL_OUT" result.store.replayed '[]'
+tick "$E2E_ID" 2
+assert_json "$(state_value "$E2E_ID")" . '{"count": 43, "step_size": 1}'
+
+patch "$E2E_ID" "$(fill "$counter/patch_code_only.al" s1-add2 "$E2E_ID")"
+assert_field "$PATCH" result.new_gen 2
+assert_field "$PATCH" result.migrated false
+tick "$E2E_ID" 1
+assert_json "$(state_value "$E2E_ID")" . '{"count": 45, "step_size": 1}'
+
+patch "$E2E_ID" "$(fill "$counter/patch_v2_migrate.al" s1-v2 "$E2E_ID")"
+assert_field "$PATCH" result.new_gen 3
+assert_field "$PATCH" result.migrated true
+hash3=$(json_field "$PATCH" result.ir_hash)
+tick "$E2E_ID" 1
+assert_json "$(state_value "$E2E_ID")" . '{"count": 47, "step_size": 1, "multiplier": 2}'
+before=$(fingerprint "$E2E_ID") || exit 1
+commit=$(journal_last "$s1" commit)
+assert_field "$commit" gen 3
+assert_field "$commit" transition patch
+assert_field "$commit" ir_hash "$hash3"
+commit3=$(json_field "$commit" seq)
+[ -d "$s1/artifacts/$(json_field "$commit" artifact)" ] || e2e_fail "the gen 3 artifact is not stored"
+e2e_stop "$E2E_ID"
+
+shutdown=$(journal_last "$s1" checkpoint)
+assert_field "$shutdown" reason shutdown
+assert_field "$shutdown" commit "$commit3"
+assert_field "$shutdown" gen 3
+assert_field "$shutdown" tick 4
+shutdown_seq=$(json_field "$shutdown" seq)
+[ -s "$s1/checkpoints/$shutdown_seq.alstate" ] || e2e_fail "no shutdown checkpoint file $shutdown_seq.alstate"
+
+restore counter "$s1"
+assert_json "$STORE" gen 3
+assert_json "$STORE" commit_id "$commit3"
+assert_json "$STORE" tick 4
+assert_json "$STORE" replayed '[]'
+assert_json "$STORE" checkpoint.seq "$shutdown_seq"
+assert_json "$STORE" checkpoint.tick 4
+after=$(fingerprint "$E2E_ID") || exit 1
+[ "$after" = "$before" ] || e2e_fail "restore after stop changed the process:
+before: $before
+after:  $after"
+inspect_brief "$E2E_ID"
+assert_field "$INSPECT" result.generation 3
+assert_field "$INSPECT" result.ir_hash "$hash3"
+assert_field "$INSPECT" result.tick 4
+echo "PASS store: stop_restore resumes gen 3 at tick 4"
+
+# ---- source_roundtrip (counter) -----------------------------------------------------------------
+source_roundtrip "$E2E_ID"
+# The migrated step (count + step_size * multiplier) is the code that runs.
+tick "$E2E_ID" 1
+assert_json "$(state_value "$E2E_ID")" . '{"count": 49, "step_size": 1, "multiplier": 2}'
+e2e_stop "$E2E_ID"
+
+# ---- kill_after_patch ---------------------------------------------------------------------------
+s2=$E2E_TMP/s2
+e2e_start "$counter/counter.al" --store "$s2" --paused
+tick "$E2E_ID" 3
+patch "$E2E_ID" "$(fill "$counter/patch_v2_migrate.al" s2-v2 "$E2E_ID")"
+assert_field "$PATCH" result.new_gen 2
+assert_field "$PATCH" result.migrated true
+hash2=$(json_field "$PATCH" result.ir_hash)
+type2=$(json_field "$PATCH" result.state_type_hash)
+assert_json "$(state_value "$E2E_ID")" . '{"count": 44, "step_size": 1, "multiplier": 2}'
+commit=$(journal_last "$s2" commit)
+assert_field "$commit" gen 2
+assert_field "$commit" ir_hash "$hash2"
+commit2=$(json_field "$commit" seq)
+crash "$E2E_ID" "$E2E_PID"
+
+restore counter "$s2"
+assert_json "$STORE" gen 2
+assert_json "$STORE" commit_id "$commit2"
+assert_json "$STORE" tick 3
+inspect_brief "$E2E_ID"
+assert_field "$INSPECT" result.generation 2
+assert_field "$INSPECT" result.ir_hash "$hash2"
+assert_field "$INSPECT" result.state_type_hash "$type2"
+assert_field "$INSPECT" result.tick 3
+assert_json "$(state_value "$E2E_ID")" . '{"count": 44, "step_size": 1, "multiplier": 2}'
+al eval "$E2E_ID" 'state.step_size > 0 && state.multiplier >= 1'
+assert_exit 0
+assert_json "$AL_OUT" result.value true
+tick "$E2E_ID" 1
+assert_json "$(state_value "$E2E_ID")" . '{"count": 46, "step_size": 1, "multiplier": 2}'
+e2e_stop "$E2E_ID"
+echo "PASS store: kill_after_patch restores committed gen 2"
+
+# ---- lineage setup: checkpoint at gen 1, two migrating zero-probation patches, kill -9 -----------
+# Sets CKPT1 (checkpoint seq), P1 and P2 (patch commit seqs), A1 (gen 2 artifact), HASH3 and
+# SIM_BEFORE (fingerprint of gen 3).
+lineage_setup() {
+    dir=$1
+    e2e_start "$sim/sim.al" --store "$dir" --paused --grant log
+    al checkpoint "$E2E_ID"
+    assert_exit 0
+    assert_field "$AL_OUT" result.tick 0
+    CKPT1=$(checkpoint_seq "$(json_field "$AL_OUT" result.path)")
+    record=$(journal_last "$dir" checkpoint)
+    assert_field "$record" seq "$CKPT1"
+    assert_field "$record" gen 1
+    assert_field "$record" reason request
+
+    patch "$E2E_ID" "$(fill "$sim/patch_add_drag.al" "$(basename "$dir")-drag" "$E2E_ID")"
+    assert_field "$PATCH" result.new_gen 2
+    assert_field "$PATCH" result.migrated true
+    commit=$(journal_last "$dir" commit)
+    P1=$(json_field "$commit" seq)
+    A1=$(json_field "$commit" artifact)
+    # No tick, exec or probation since the root: the patch binds no checkpoint of its own.
+    assert_json "$commit" checkpoint null
+
+    patch "$E2E_ID" "$(fill "$mass_patch" "$(basename "$dir")-mass" "$E2E_ID")"
+    assert_field "$PATCH" result.new_gen 3
+    assert_field "$PATCH" result.migrated true
+    HASH3=$(json_field "$PATCH" result.ir_hash)
+    commit=$(journal_last "$dir" commit)
+    P2=$(json_field "$commit" seq)
+    assert_json "$commit" checkpoint null
+    assert_json "$commit" parent "$P1"
+    [ "$(json_field "$commit" artifact)" != "$A1" ] || e2e_fail "both patches share artifact $A1"
+
+    al eval "$E2E_ID" "$leader.mass == 11.0f32 && $leader.position == 10.0f32 && $follower.mass == 1.0f32 && $follower.position == 0.0f32"
+    assert_exit 0
+    assert_json "$AL_OUT" result.value true
+    SIM_BEFORE=$(fingerprint "$E2E_ID") || exit 1
+    crash "$E2E_ID" "$E2E_PID"
+}
+leader='state.particles[state.leader]'
+follower='state.particles[unwrap(state.follower)]'
+
+# ---- lineage_replay -----------------------------------------------------------------------------
+s3=$E2E_TMP/s3
+lineage_setup "$s3"
+restore sim "$s3" --grant log
+assert_json "$STORE" checkpoint.seq "$CKPT1"
+assert_json "$STORE" checkpoint.tick 0
+assert_json "$STORE" replayed "[$P1, $P2]"
+assert_json "$STORE" gen 3
+assert_json "$STORE" commit_id "$P2"
+assert_json "$STORE" tick 0
+after=$(fingerprint "$E2E_ID") || exit 1
+[ "$after" = "$SIM_BEFORE" ] || e2e_fail "lineage replay changed the process:
+before: $SIM_BEFORE
+after:  $after"
+inspect_brief "$E2E_ID"
+assert_field "$INSPECT" result.generation 3
+assert_field "$INSPECT" result.ir_hash "$HASH3"
+# Each handle resolves to its own element: mass was derived from that element's position.
+al eval "$E2E_ID" "$leader.mass == 11.0f32 && $leader.position == 10.0f32 && $leader.drag == 0.5f32 && $leader.energy == 8.0f32"
+assert_exit 0
+assert_json "$AL_OUT" result.value true
+al eval "$E2E_ID" "$follower.mass == 1.0f32 && $follower.position == 0.0f32 && $follower.drag == 0.5f32 && $follower.energy == 2.0f32"
+assert_exit 0
+assert_json "$AL_OUT" result.value true
+tick "$E2E_ID" 1
+al eval "$E2E_ID" "$leader.position == 12.0f32 && $follower.position == 1.0f32 && $leader.mass == 11.0f32"
+assert_exit 0
+assert_json "$AL_OUT" result.value true
+echo "PASS store: lineage_replay replays commits $P1 and $P2 to gen 3 with handles intact"
+source_roundtrip "$E2E_ID"
+e2e_stop "$E2E_ID"
+
+# ---- lineage_broken -----------------------------------------------------------------------------
+s4=$E2E_TMP/s4
+lineage_setup "$s4"
+[ -d "$s4/artifacts/$A1" ] || e2e_fail "no artifact directory $A1"
+rm -rf "${s4:?}/artifacts/$A1"
+al run sim --store "$s4" --restore --paused --grant log --detach
+[ "$AL_RC" -ne 0 ] || e2e_fail "restore without the gen 2 artifact started: $AL_OUT"
+assert_field "$AL_OUT" ok false
+assert_field "$AL_OUT" error.code E_CHECKPOINT_LINEAGE_BROKEN
+assert_field "$AL_OUT" error.details.missing artifact
+al list
+assert_exit 0
+assert_json "$AL_OUT" result.processes '[]'
+echo "PASS store: lineage_broken fails with E_CHECKPOINT_LINEAGE_BROKEN"
+
+# ---- checkpoint_skipped -------------------------------------------------------------------------
+s5=$E2E_TMP/s5
+e2e_start "$counter/counter.al" --store "$s5" --paused
+tick "$E2E_ID" 2
+al checkpoint "$E2E_ID"
+assert_exit 0
+assert_field "$AL_OUT" result.tick 2
+older_path=$(json_field "$AL_OUT" result.path)
+older=$(checkpoint_seq "$older_path")
+tick "$E2E_ID" 3
+al checkpoint "$E2E_ID"
+assert_exit 0
+assert_field "$AL_OUT" result.tick 5
+newer_path=$(json_field "$AL_OUT" result.path)
+newer_bytes=$(json_field "$AL_OUT" result.bytes)
+newer=$(checkpoint_seq "$newer_path")
+[ "$newer" -gt "$older" ] || e2e_fail "checkpoint seqs $older, $newer are not increasing"
+[ "$newer_path" = "$s5/checkpoints/$newer.alstate" ] || e2e_fail "unexpected checkpoint path $newer_path"
+crash "$E2E_ID" "$E2E_PID"
+[ "$(wc -c <"$newer_path")" -eq "$newer_bytes" ] || e2e_fail "$newer_path is not $newer_bytes bytes"
+python3 -c 'import os, sys; os.truncate(sys.argv[1], int(sys.argv[2]) // 2)' "$newer_path" "$newer_bytes" \
+    || e2e_fail "truncating $newer_path"
+
+restore counter "$s5"
+assert_json "$STORE" checkpoint.seq "$older"
+assert_json "$STORE" checkpoint.tick 2
+assert_json "$STORE" tick 2
+assert_json "$STORE" gen 1
+printf '%s' "$STORE" | python3 -c '
+import json, sys
+w = [w for w in json.load(sys.stdin)["warnings"] if w.get("kind") == "checkpoint_skipped"]
+if not any(x.get("code") == "E_CHECKPOINT_INVALID" and x.get("seq") == int(sys.argv[1]) for x in w):
+    sys.exit("no checkpoint_skipped E_CHECKPOINT_INVALID warning for seq %s in %s" % (sys.argv[1], w))
+' "$newer" || e2e_fail "store warnings: $STORE"
+inspect_brief "$E2E_ID"
+assert_field "$INSPECT" result.generation 1
+assert_field "$INSPECT" result.tick 2
+assert_json "$(state_value "$E2E_ID")" . '{"count": 43, "step_size": 1}'
+e2e_stop "$E2E_ID"
+echo "PASS store: checkpoint_skipped skips seq $newer and resumes at tick 2 from seq $older"
+
+e2e_assert_clean
