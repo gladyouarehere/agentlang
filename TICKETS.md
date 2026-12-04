@@ -11,7 +11,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-c10d3a](.tickets/tk-c10d3a.md) | open | high | task | Settle log visibility and loss at a guarded activation boundary |  |
 | [tk-060fa2](.tickets/tk-060fa2.md) | open | high | bug | Preserve indeterminate patch and apply outcomes in the CLI |  |
 | [tk-983171](.tickets/tk-983171.md) | open | high | bug | Publish the live recovery checkpoint before replacing faulted state |  |
-| [tk-c42191](.tickets/tk-c42191.md) | open | high | bug | Do not report a clean shutdown if its final checkpoint failed |  |
 | [tk-15c4d9](.tickets/tk-15c4d9.md) | open | high | bug | Reserve in-memory history resources before publishing a generation |  |
 | [tk-2d5c09](.tickets/tk-2d5c09.md) | open | high | bug | Validate affected state after tier-2 events in units and migration |  |
 | [tk-895f3c](.tickets/tk-895f3c.md) | open | high | bug | Account for frame-relative memory accesses in host stack qualification |  |
@@ -20,7 +19,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-f32a0c](.tickets/tk-f32a0c.md) | open | high | task | Requalify the v0.1 release candidate at one post-fix commit |  |
 | [tk-d2563c](.tickets/tk-d2563c.md) | open | medium | task | Decide whether apply --migrate admits a same-source state repair |  |
 | [tk-a6dc79](.tickets/tk-a6dc79.md) | open | medium | task | Specify how apply handles valid full-source edits its patch grammar cannot express |  |
-| [tk-d6f45c](.tickets/tk-d6f45c.md) | open | medium | bug | Use the nominal dt for the first scheduled step after manual or probation steps |  |
 | [tk-205a09](.tickets/tk-205a09.md) | open | medium | bug | Record the active invariant instead of inferring it from a substring |  |
 | [tk-2155e6](.tickets/tk-2155e6.md) | open | medium | bug | Use durable history for the store-backed inspect summary |  |
 | [tk-254058](.tickets/tk-254058.md) | open | medium | bug | Apply the configured per-domain quota to replacement state |  |
@@ -31,7 +29,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-d546b4](.tickets/tk-d546b4.md) | open | medium | bug | Validate complete durable event records on store open |  |
 | [tk-04e1c9](.tickets/tk-04e1c9.md) | open | medium | task | Specify contextual f32 presentation as part of program identity |  |
 | [tk-13cdfa](.tickets/tk-13cdfa.md) | open | medium | task | Settle derived composite conversions for Handle retargeting |  |
-| [tk-1c9c1b](.tickets/tk-1c9c1b.md) | open | medium | bug | Report overflow of an inferred array layout during ordinary checking |  |
 | [tk-c32d7d](.tickets/tk-c32d7d.md) | open | medium | bug | Fold known integer conversions for mandatory division/index diagnostics |  |
 | [tk-ee9e6e](.tickets/tk-ee9e6e.md) | open | medium | bug | Accept combined legal block and expression depth throughout canonical IR |  |
 | [tk-2c6613](.tickets/tk-2c6613.md) | open | medium | task | Inject independent host-side snapshot restore allocation failure |  |
@@ -116,6 +113,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-96a0fe](.tickets/tk-96a0fe.md) | done | high | bug | Sync the surviving journal prefix before advertising a recovered head |  |
 | [tk-a061b5](.tickets/tk-a061b5.md) | done | high | bug | Do not treat explicitly requested generation zero as an omitted rollback target |  |
 | [tk-a881a9](.tickets/tk-a881a9.md) | done | high | bug | Reject a cell name that does not match the explicit store |  |
+| [tk-c42191](.tickets/tk-c42191.md) | done | high | bug | Do not report a clean shutdown if its final checkpoint failed |  |
 | [tk-c68dca](.tickets/tk-c68dca.md) | done | high | bug | Make surviving new store directory entries durable on retry |  |
 | [tk-32b0e7](.tickets/tk-32b0e7.md) | done | high | bug | Recheck place lifetime after evaluating an index |  |
 | [tk-4ad2a8](.tickets/tk-4ad2a8.md) | done | high | bug | Resolve historical type annotations on migration locals before C lowering |  |
@@ -153,7 +151,9 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-dab552](.tickets/tk-dab552.md) | done | medium | task | Tests: ABI header descriptor layouts, include allow-list and &#95;Noreturn placement (v0.1 audit, round 2) |  |
 | [tk-0ced9d](.tickets/tk-0ced9d.md) | done | medium | bug | Make the full benchmark validator reject missing measurements |  |
 | [tk-18a66f](.tickets/tk-18a66f.md) | done | medium | bug | Stop manual tick batches at --max-ticks |  |
+| [tk-d6f45c](.tickets/tk-d6f45c.md) | done | medium | bug | Use the nominal dt for the first scheduled step after manual or probation steps |  |
 | [tk-e6a783](.tickets/tk-e6a783.md) | done | medium | bug | Report the probationary instance tick on candidate failure |  |
+| [tk-1c9c1b](.tickets/tk-1c9c1b.md) | done | medium | bug | Report overflow of an inferred array layout during ordinary checking |  |
 | [tk-4af212](.tickets/tk-4af212.md) | done | medium | task | Do not round integer expectations in the native conformance oracle |  |
 | [tk-a991b4](.tickets/tk-a991b4.md) | done | medium | bug | Charge the counted-string descriptor in the source frame budget |  |
 | [tk-cae30d](.tickets/tk-cae30d.md) | done | medium | bug | Enforce integer-literal suffix ranges on array counts |  |

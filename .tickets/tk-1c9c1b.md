@@ -1,11 +1,11 @@
 ---
 id: tk-1c9c1b
 type: bug
-status: open
+status: done
 priority: medium
 title: Report overflow of an inferred array layout during ordinary checking
 created_at: 2026-12-04T07:05:12Z
-updated_at: 2026-12-04T07:11:56Z
+updated_at: 2026-12-04T17:16:05Z
 created_by: codex
 tags: v0.1-audit, implementation, pre-v0.2
 depends_on:
@@ -35,3 +35,5 @@ Closed tk-032412, tk-ef54da.
 ## Log
 - 2026-12-04T07:05:12Z [codex] created
 - 2026-12-04T07:11:56Z [codex] updated
+- 2026-12-04T17:13:32Z [codex-layout] claimed (ttl=45m, pid=1843919)
+- 2026-12-04T17:16:05Z [codex-layout] done: Implemented in f0d038f605, integrated into main. All 26 static_checks and unit_checks tests passed, including annotated, inferred, eval and adjacent representable layouts.
