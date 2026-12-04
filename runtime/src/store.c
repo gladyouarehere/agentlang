@@ -1864,7 +1864,7 @@ static void journal_entry(al_store_t *s, al_host_t *host, const char *type, cons
 {
     al_json_t j = {0};
     bool ok = rec_begin(&j, s->next_seq, type, e->timestamp_ms ? e->timestamp_ms : wall_ms()) &&
-              kv_opt_u64(&j, "gen", e->has_gen, e->gen) && kv_str(&j, "ir_hash", e->ir_hash[0] ? e->ir_hash : NULL) &&
+              kv_opt_u64(&j, "gen", e->has_gen, e->gen) && kv_str(&j, "ir_hash", e->ir_hash) &&
               kv_str(&j, "state_type_hash", e->state_type_hash[0] ? e->state_type_hash : NULL) &&
               kv_str(&j, "kind", e->kind) && kv_opt_u64(&j, "parent_gen", e->has_parent, e->parent_gen) &&
               kv_str(&j, "status", e->status) && kv_str(&j, "note", e->note ? e->note : "");
