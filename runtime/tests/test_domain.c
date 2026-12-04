@@ -2,6 +2,7 @@
 #include "agentlang_mem.h"
 #include <assert.h>
 #include <string.h>
+#include <unistd.h>
 
 static void usage(const al_domain_t *domain, size_t bytes, size_t count) {
     assert(al_domain_bytes(domain) == bytes);
@@ -132,10 +133,171 @@ static void retain_only(void) {
     al_domain_destroy(domain);
 }
 
+static void every_alignment(void) {
+    al_domain_t *domain = al_domain_create(0);
+    assert(domain);
+    for (size_t align = 1; align <= 64; ++align) {
+        unsigned char *block = al_domain_alloc(domain, 1, align);
+        assert(block && (uintptr_t)block % align == 0);
+        filled(block, 1, 0);
+        block = al_domain_realloc(domain, block, 1, 65 - align);
+        assert(block && (uintptr_t)block % (65 - align) == 0);
+    }
+    usage(domain, 64, 64);
+    al_domain_destroy(domain);
+}
+
+static void multi_page(void) {
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    al_domain_t *domain = al_domain_create(0);
+    assert(domain);
+    const size_t size = 5 * page + 123;
+    unsigned char *block = al_domain_alloc(domain, size, 64);
+    assert(block && (uintptr_t)block % 64 == 0);
+    filled(block, size, 0);
+    memset(block, 0x77, size);
+    usage(domain, size, 1);
+
+    /* Exact page multiples and sizes straddling a page boundary. */
+    for (size_t k = 1; k <= 4; ++k) {
+        for (size_t delta = 0; delta < 3; ++delta) {
+            const size_t len = k * page - 1 + delta;
+            unsigned char *other = al_domain_alloc(domain, len, 3);
+            assert(other && (uintptr_t)other % 3 == 0);
+            filled(other, len, 0);
+            memset(other, 0x11, len);
+            al_domain_free(domain, other);
+        }
+    }
+    filled(block, size, 0x77);
+    al_domain_free(domain, block);
+    usage(domain, 0, 0);
+    al_domain_destroy(domain);
+}
+
+static void in_place_and_moving(void) {
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    al_domain_t *domain = al_domain_create(0);
+    assert(domain);
+    unsigned char *block = al_domain_alloc(domain, 100, 8);
+    assert(block);
+    memset(block, 0x42, 100);
+
+    /* Growth within the first page stays in place and zeroes the new bytes. */
+    unsigned char *grown = al_domain_realloc(domain, block, 1000, 8);
+    assert(grown == block);
+    filled(grown, 100, 0x42);
+    filled(grown + 100, 900, 0);
+    memset(grown, 0x43, 1000);
+
+    /* Shrink, then grow again: stale bytes beyond the shrunk size are zeroed. */
+    unsigned char *shrunk = al_domain_realloc(domain, grown, 10, 8);
+    assert(shrunk == grown);
+    usage(domain, 10, 1);
+    unsigned char *regrown = al_domain_realloc(domain, shrunk, 1000, 8);
+    assert(regrown == shrunk);
+    filled(regrown, 10, 0x43);
+    filled(regrown + 10, 990, 0);
+    usage(domain, 1000, 1);
+
+    /* A change of alignment within capacity moves the payload in place. */
+    memset(regrown, 0x44, 1000);
+    unsigned char *realigned = al_domain_realloc(domain, regrown, 1000, 64);
+    assert(realigned && (uintptr_t)realigned % 64 == 0);
+    assert((uintptr_t)realigned / page == (uintptr_t)regrown / page);
+    filled(realigned, 1000, 0x44);
+
+    /* Growth beyond the mapping moves to a new one and keeps the prefix. */
+    unsigned char *moved = al_domain_realloc(domain, realigned, 3 * page, 64);
+    assert(moved && (uintptr_t)moved % 64 == 0);
+    filled(moved, 1000, 0x44);
+    filled(moved + 1000, 3 * page - 1000, 0);
+    usage(domain, 3 * page, 1);
+
+    /* Zero-size blocks are distinct and freeable. */
+    unsigned char *empty = al_domain_realloc(domain, NULL, 0, 1);
+    unsigned char *empty2 = al_domain_alloc(domain, 0, 64);
+    assert(empty && empty2 && empty != empty2);
+    usage(domain, 3 * page, 3);
+    empty = al_domain_realloc(domain, empty, 0, 1);
+    assert(empty);
+    al_domain_free(domain, empty);
+    al_domain_free(domain, empty2);
+    al_domain_free(domain, moved);
+    usage(domain, 0, 0);
+    al_domain_destroy(domain);
+}
+
+static void quota_across_pages(void) {
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    al_domain_t *domain = al_domain_create(2 * page);
+    assert(domain);
+    unsigned char *a = al_domain_alloc(domain, page, 16);
+    assert(a);
+    memset(a, 0x99, page);
+    assert(!al_domain_alloc(domain, page + 1, 1));
+    unsigned char *b = al_domain_alloc(domain, page, 1);
+    assert(b);
+    usage(domain, 2 * page, 2);
+    assert(!al_domain_alloc(domain, 1, 1));
+    assert(!al_domain_realloc(domain, a, page + 1, 16));
+    filled(a, page, 0x99);
+    usage(domain, 2 * page, 2);
+
+    /* Shrinking frees quota for growth elsewhere, in place or moved. */
+    a = al_domain_realloc(domain, a, page / 2, 16);
+    assert(a);
+    filled(a, page / 2, 0x99);
+    b = al_domain_realloc(domain, b, page + page / 2, 1);
+    assert(b);
+    filled(b + page, page / 2, 0);
+    usage(domain, 2 * page, 2);
+    assert(!al_domain_realloc(domain, a, page / 2 + 1, 16));
+    al_domain_destroy(domain);
+}
+
+static void many_blocks(void) {
+    enum { MANY = 1000 };
+    al_domain_t *domain = al_domain_create(0);
+    assert(domain);
+    unsigned char **blocks = al_domain_alloc(domain, MANY * sizeof(*blocks), _Alignof(void *));
+    assert(blocks);
+    size_t bytes = MANY * sizeof(*blocks);
+    for (size_t i = 0; i < MANY; ++i) {
+        const size_t size = i % 97 + (i % 7 == 0 ? 9000 : 0);
+        blocks[i] = al_domain_alloc(domain, size, i % 64 + 1);
+        assert(blocks[i] && (uintptr_t)blocks[i] % (i % 64 + 1) == 0);
+        memset(blocks[i], (int)(i & 0xff), size);
+        bytes += size;
+    }
+    usage(domain, bytes, MANY + 1);
+    for (size_t i = 0; i < MANY; ++i) {
+        const size_t size = i % 97 + (i % 7 == 0 ? 9000 : 0);
+        filled(blocks[i], size, (unsigned char)(i & 0xff));
+    }
+    /* Keep every other block plus the pointer array that lists them. */
+    size_t kept = 0;
+    for (size_t i = 0; i < MANY; i += 2) blocks[kept++] = blocks[i];
+    blocks[kept++] = (unsigned char *)blocks;
+    assert(al_domain_retain_only(domain, (void *const *)blocks, kept) == MANY / 2);
+    usage(domain, al_domain_bytes(domain), MANY / 2 + 1);
+    for (size_t j = 0; j + 1 < kept; ++j) {
+        const size_t i = 2 * j;
+        const size_t size = i % 97 + (i % 7 == 0 ? 9000 : 0);
+        filled(blocks[j], size, (unsigned char)(i & 0xff));
+    }
+    al_domain_destroy(domain);
+}
+
 int main(void) {
     alignments_and_destroy();
     quota_and_realloc();
     overflow();
     retain_only();
+    every_alignment();
+    multi_page();
+    in_place_and_moving();
+    quota_across_pages();
+    many_blocks();
     return 0;
 }

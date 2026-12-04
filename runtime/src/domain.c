@@ -1,22 +1,42 @@
 #define _XOPEN_SOURCE 700
+#define _DEFAULT_SOURCE
 #include "agentlang_mem.h"
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
+/* Every block is its own anonymous private mapping, so the paths reachable
+ * from cell code (alloc, realloc, free) call only mmap, munmap, memmove and
+ * memset: no recursion, no indirect calls, and a stack bound that can be read
+ * off the machine code. The header sits at the page-aligned start of the
+ * mapping and the payload follows it at offset < AL_MAX_OFFSET < page size,
+ * so rounding a payload pointer down to the page finds its header. */
 typedef struct al_block {
     struct al_block *next, **link;
-    size_t size;
-    unsigned char data[];
+    size_t size;   /* live payload bytes */
+    size_t cap;    /* mapping length, a multiple of the page size */
+    size_t offset; /* payload offset from the mapping start */
 } al_block_t;
+
+enum { AL_MAX_ALIGN = 64 };
+#define AL_MAX_OFFSET (sizeof(al_block_t) + AL_MAX_ALIGN - 1)
 
 struct al_domain {
     al_block_t *head;
-    size_t quota, bytes, count;
+    size_t quota, bytes, count, page;
 };
 
-/* The padding stores the payload offset at both ends, keeping the header aligned. */
-static al_block_t *block_of(unsigned char *ptr) {
-    return (al_block_t *)(ptr - ptr[-1] - offsetof(al_block_t, data));
+static al_block_t *block_of(const al_domain_t *domain, void *ptr) {
+    const uintptr_t addr = (uintptr_t)ptr;
+    return (al_block_t *)(addr - addr % domain->page);
+}
+
+/* Smallest payload offset past the header that is a multiple of align from a
+ * page-aligned base; align may be any value in 1..64. */
+static size_t payload_offset(const al_block_t *block, size_t align) {
+    const size_t rem = ((uintptr_t)block + sizeof(al_block_t)) % align;
+    return sizeof(al_block_t) + (rem ? align - rem : 0);
 }
 
 static void unlink_block(al_domain_t *domain, al_block_t *block) {
@@ -26,22 +46,27 @@ static void unlink_block(al_domain_t *domain, al_block_t *block) {
     --domain->count;
 }
 
-static void free_blocks(al_block_t *block) {
+static void unmap_blocks(al_block_t *block) {
     while (block) {
         al_block_t *next = block->next;
-        free(block);
+        munmap(block, block->cap);
         block = next;
     }
 }
 
 al_domain_t *al_domain_create(size_t quota_bytes) {
+    const long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0 || (size_t)page < 2 * AL_MAX_OFFSET || ((size_t)page & ((size_t)page - 1)))
+        return NULL;
     al_domain_t *domain = malloc(sizeof(*domain));
-    if (domain) *domain = (al_domain_t){ .quota = quota_bytes ? quota_bytes : SIZE_MAX };
+    if (domain)
+        *domain = (al_domain_t){ .quota = quota_bytes ? quota_bytes : SIZE_MAX,
+                                 .page = (size_t)page };
     return domain;
 }
 
 void al_domain_destroy(al_domain_t *domain) {
-    free_blocks(domain->head);
+    unmap_blocks(domain->head);
     free(domain);
 }
 
@@ -50,47 +75,65 @@ void *al_domain_alloc(al_domain_t *domain, size_t size, size_t align) {
 }
 
 void *al_domain_realloc(al_domain_t *domain, void *ptr, size_t size, size_t align) {
-    if (align == 0 || align > 64) return NULL;
+    if (align == 0 || align > AL_MAX_ALIGN) return NULL;
 
-    al_block_t *block = ptr ? block_of(ptr) : NULL;
+    al_block_t *block = ptr ? block_of(domain, ptr) : NULL;
     const size_t old_size = block ? block->size : 0;
     const size_t base_bytes = domain->bytes - old_size;
     if (size > domain->quota - base_bytes) return NULL;
-    if (block && size == old_size && (uintptr_t)ptr % align == 0) return ptr;
-
-    const size_t old_offset = block ? block->data[0] : 0;
-    /* Even a shrinking realloc must keep the old prefix until it can be moved. */
-    const size_t padding = old_offset > align ? old_offset : align;
-    const size_t overhead = sizeof(*block) + padding + (size == 0);
-    if (size > SIZE_MAX - overhead) return NULL;
-    block = old_offset ? realloc(block, overhead + size) : malloc(overhead + size);
-    if (!block) return NULL;
-
-    const size_t rem = (uintptr_t)(block->data + 1) % align;
-    const size_t offset = rem ? 1 + align - rem : 1;
-    unsigned char *payload = block->data + offset;
     const size_t preserved = old_size < size ? old_size : size;
-    if (preserved && offset != old_offset) memmove(payload, block->data + old_offset, preserved);
-    if (size > preserved) memset(payload + preserved, 0, size - preserved);
-    block->data[0] = payload[-1] = (unsigned char)offset;
 
-    if (!old_offset) {
-        block->next = domain->head;
-        block->link = &domain->head;
+    if (block) {
+        const size_t offset = payload_offset(block, align);
+        if (offset <= block->cap && size <= block->cap - offset) {
+            unsigned char *base = (unsigned char *)block;
+            if (preserved && offset != block->offset)
+                memmove(base + offset, base + block->offset, preserved);
+            /* Bytes past the old size may be stale after an earlier shrink. */
+            if (size > preserved) memset(base + offset + preserved, 0, size - preserved);
+            block->offset = offset;
+            block->size = size;
+            domain->bytes = base_bytes + size;
+            return base + offset;
+        }
+    }
+
+    /* Room for the header, the worst-case alignment padding and the payload. */
+    const size_t page = domain->page;
+    if (size > SIZE_MAX - AL_MAX_OFFSET - page) return NULL;
+    const size_t need = AL_MAX_OFFSET + size;
+    const size_t len = need + (page - need % page) % page;
+    void *map = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (map == MAP_FAILED) return NULL;
+
+    al_block_t *fresh = map;
+    fresh->cap = len;
+    fresh->offset = payload_offset(fresh, align);
+    fresh->size = size;
+    unsigned char *payload = (unsigned char *)map + fresh->offset;
+    /* A fresh mapping is already zero beyond the preserved prefix. */
+    if (preserved) memcpy(payload, (unsigned char *)block + block->offset, preserved);
+
+    if (block) {
+        fresh->next = block->next;
+        fresh->link = block->link;
+        munmap(block, block->cap);
+    } else {
+        fresh->next = domain->head;
+        fresh->link = &domain->head;
         ++domain->count;
     }
-    *block->link = block;
-    if (block->next) block->next->link = &block->next;
-    block->size = size;
+    *fresh->link = fresh;
+    if (fresh->next) fresh->next->link = &fresh->next;
     domain->bytes = base_bytes + size;
     return payload;
 }
 
 void al_domain_free(al_domain_t *domain, void *ptr) {
     if (!ptr) return;
-    al_block_t *block = block_of(ptr);
+    al_block_t *block = block_of(domain, ptr);
     unlink_block(domain, block);
-    free(block);
+    munmap(block, block->cap);
 }
 
 size_t al_domain_bytes(const al_domain_t *domain) {
@@ -106,7 +149,7 @@ size_t al_domain_retain_only(al_domain_t *domain, void *const *keep, size_t n) {
     al_block_t *removed = NULL;
     for (al_block_t *block = domain->head; block;) {
         al_block_t *next = block->next;
-        const void *payload = block->data + block->data[0];
+        const void *payload = (unsigned char *)block + block->offset;
         size_t i = 0;
         while (i < n && keep[i] != payload) ++i;
         if (i == n) {
@@ -117,6 +160,6 @@ size_t al_domain_retain_only(al_domain_t *domain, void *const *keep, size_t n) {
         block = next;
     }
     /* The keep array itself may live in the domain. */
-    free_blocks(removed);
+    unmap_blocks(removed);
     return old_count - domain->count;
 }
