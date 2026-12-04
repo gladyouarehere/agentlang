@@ -42,18 +42,26 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     submit(&mut client, &live, &verified, params)
 }
 
+/// A refusal names whether new code had been activated; a definite refusal without the field made
+/// no change (`rolled_back: false`). An indeterminate one (DESIGN.md §7.8: the journal append or
+/// sync had an unknown result) is neither a commit nor a rollback, so it gets no `rolled_back`
+/// claim: the recovered history decides. A transport failure (exit 3) is never a refusal.
+fn refusal_outcome(f: Failure) -> Failure {
+    let indeterminate = f.details.get("indeterminate") == Some(&json!(true));
+    if f.exit == crate::output::EXIT_REFUSED && !indeterminate && f.details.get("rolled_back").is_none() {
+        return f.with_detail("rolled_back", json!(false));
+    }
+    f
+}
+
 pub(super) fn submit(client: &mut Client, live: &pipeline::Live, verified: &pipeline::Verified, mut params: Value) -> Outcome {
     let scratch = Scratch::new("patch")?;
     let report = pipeline::build_patch(live, verified, &scratch.0)?;
     params["so_path"] = json!(report.binary);
     params["ir_hash"] = json!(report.manifest.ir_hash);
     params["base_ir_hash"] = json!(live.ir_hash);
-    let reply = client.call("patch", params).map_err(|mut f| {
-        // A refusal names whether new code had been activated; a refusal without the field made no change.
-        if f.exit == crate::output::EXIT_REFUSED && f.details.get("rolled_back").is_none() {
-            f = f.with_detail("rolled_back", json!(false));
-        }
-        f.with_detail("ir_hash", json!(report.manifest.ir_hash)).with_detail("base_ir_hash", json!(live.ir_hash))
+    let reply = client.call("patch", params).map_err(|f| {
+        refusal_outcome(f).with_detail("ir_hash", json!(report.manifest.ir_hash)).with_detail("base_ir_hash", json!(live.ir_hash))
     })?;
     drop(scratch);
     let mut result = pipeline::verified_facts(verified, live);
