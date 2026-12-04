@@ -173,6 +173,20 @@ fn template(text: &str, inspect: &Value) -> String {
     text
 }
 
+#[test]
+fn cli_failure_envelopes_report_io_usage_and_missing_targets() {
+    let t = Tmp::new("failures");
+    for (command, arg, exit, code) in [
+        ("ir", "missing.al", 3, "E_IO"),
+        ("list", "extra", 2, "E_USAGE"),
+        ("pause", "absent", 3, "E_TARGET_NOT_FOUND"),
+        ("interrupt", "absent", 3, "E_TARGET_NOT_FOUND"),
+        ("history", "absent", 3, "E_TARGET_NOT_FOUND"),
+    ] {
+        assert_eq!(error_code(&t.json(&[command, arg], exit)), code, "{command}");
+    }
+}
+
 // ---- Offline commands -----------------------------------------------------------------------
 
 #[test]
@@ -455,6 +469,18 @@ fn explain_covers_every_table() {
     assert_eq!(v["result"]["code"], json!("TRAP_INT_OVERFLOW"));
     let v = t.json(&["explain", "E_NO_SUCH_THING"], 2);
     assert_eq!(error_code(&v), "E_USAGE");
+}
+
+#[test]
+fn explain_unused_variable_returns_warning_guidance() {
+    let t = Tmp::new("warning");
+    let v = t.json(&["explain", "W_UNUSED_VARIABLE"], 0);
+    let entry = &v["result"]["entries"][0];
+    assert_eq!(entry["code"], "W_UNUSED_VARIABLE");
+    assert_eq!(entry["kind"], "warning");
+    for key in ["title", "explanation", "example", "fix"] {
+        assert!(entry[key].as_str().is_some_and(|s| !s.trim().is_empty()), "missing {key}: {v}");
+    }
 }
 
 // ---- Scripted host --------------------------------------------------------------------------
@@ -837,7 +863,9 @@ fn live_counter_lifecycle() {
 
 /// A proxy in front of a real host that applies another patch just before it forwards the CLI's
 /// `patch` request, so the host's own gate sees a stale base.
-fn racing_proxy(t: &Tmp, real_socket: PathBuf, racer: PathBuf) -> PathBuf {
+fn racing_proxy(t: &Tmp, real_socket: PathBuf, inspect: &Value) -> PathBuf {
+    let racer = t.write("racer.al", &template(&std::fs::read_to_string(fixture("patch_step3.al")).unwrap(), inspect));
+    let initial_hash = inspect["ir_hash"].clone();
     let socket = t.path("proxy.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let rt = t.rt();
@@ -850,7 +878,9 @@ fn racing_proxy(t: &Tmp, real_socket: PathBuf, racer: PathBuf) -> PathBuf {
             let mut up_reader = BufReader::new(upstream);
             for line in BufReader::new(conn).lines() {
                 let Ok(line) = line else { break };
-                if line.contains("\"method\":\"patch\"") {
+                let request: Value = serde_json::from_str(&line).unwrap();
+                if request["method"] == "patch" {
+                    assert_eq!(request["params"]["base_ir_hash"], initial_hash);
                     let out = Command::new(BIN).args(["--json", "patch"]).arg(&real_socket).arg(&racer)
                         .env("AGENTLANG_RUNTIME_DIR", &rt).output().unwrap();
                     assert_eq!(out.status.code(), Some(0), "racing patch: {}", String::from_utf8_lossy(&out.stdout));
@@ -870,14 +900,29 @@ fn live_gate_refusal_after_a_concurrent_patch() {
     let t = Tmp::new("gate");
     let Some(started) = start(&t, "counter.al", &["--paused"]) else { return skip_note() };
     let inspect = t.json(&["inspect", "counter"], 0)["result"].clone();
-    let racer = t.write("racer.al", &template(&std::fs::read_to_string(fixture("patch_step3.al")).unwrap(), &inspect));
     let ours = t.write("ours.al", &template(&std::fs::read_to_string(fixture("patch_v2.al")).unwrap(), &inspect));
-    let proxy = racing_proxy(&t, PathBuf::from(started["socket"].as_str().unwrap()), racer);
+    let proxy = racing_proxy(&t, PathBuf::from(started["socket"].as_str().unwrap()), &inspect);
     let v = t.json(&["patch", proxy.to_str().unwrap(), ours.to_str().unwrap()], 4);
     assert_eq!(error_code(&v), "E_PATCH_STALE_BASE", "{v}");
     assert_eq!(v["error"]["details"]["rolled_back"], json!(false));
     // Only the racing patch was applied.
     assert_eq!(t.json(&["inspect", "counter", "--brief"], 0)["result"]["generation"], json!(2));
+    t.json(&["stop", "counter"], 0);
+    t.assert_clean();
+}
+
+#[test]
+fn live_apply_assume_current_refuses_a_concurrent_patch() {
+    let t = Tmp::new("apply-race");
+    let Some(started) = start(&t, "counter.al", &["--paused"]) else { return skip_note() };
+    let inspect = t.json(&["inspect", "counter"], 0);
+    let source = std::fs::read_to_string(fixture("counter.al")).unwrap();
+    t.write("edited.al", &source.replace("s.count + s.step_size", "s.count + 2 * s.step_size"));
+    let proxy = racing_proxy(&t, PathBuf::from(started["socket"].as_str().unwrap()), &inspect["result"]);
+    let v = t.json(&["apply", proxy.to_str().unwrap(), "edited.al", "--assume-current"], 4);
+    assert_eq!(error_code(&v), "E_PATCH_STALE_BASE", "{v}");
+    assert_eq!(v["error"]["details"]["rolled_back"], false);
+    assert_eq!(t.json(&["inspect", "counter", "--brief"], 0)["result"]["generation"], 2);
     t.json(&["stop", "counter"], 0);
     t.assert_clean();
 }

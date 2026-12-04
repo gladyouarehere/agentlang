@@ -193,6 +193,26 @@ fn every_diagnostic_has_its_position_and_its_fix_removes_it() {
 }
 
 #[test]
+fn alias_conflict_details_identify_both_overlapping_places() {
+    let diagnostics = check("fn f(inout whole: S, in part: i64) -> void { whole.n = part; }
+        fn caller(inout data: S) -> void { f(inout data, in data.n); }");
+    let errs = errors(&diagnostics);
+    let [error] = errs.as_slice() else { panic!("{diagnostics:?}") };
+    assert_eq!(error.code, "E_ALIAS_CONFLICT");
+    assert_eq!(error.details["paths"], serde_json::json!(["data", "data.n"]));
+}
+
+#[test]
+fn type_mismatch_details_distinguish_expected_and_found() {
+    let diagnostics = check("fn f(input: i8) -> u8 { return input; }");
+    let errs = errors(&diagnostics);
+    let [error] = errs.as_slice() else { panic!("{diagnostics:?}") };
+    assert_eq!(error.code, "E_TYPE_MISMATCH");
+    assert_eq!(error.details["expected"], "u8");
+    assert_eq!(error.details["found"], "i8");
+}
+
+#[test]
 fn source_frame_limit_includes_live_parameters_locals_and_temporaries() {
     let diagnostics = |temporary_bytes| check(&format!(r#"
 fn take(in temporary: [u8; {temporary_bytes}], a: u8, b: u8) -> u8 {{

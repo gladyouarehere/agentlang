@@ -1,5 +1,6 @@
 use al_ir::{FrameSlot, PrefixError, ProgramIr, emit, finalize, ir_to_ast, lower, lower_migrate, parse, render_source, resolve_prefix};
 use al_syntax::{FileKind, parse_program};
+use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
 fn ir(src: &str) -> ProgramIr {
@@ -40,6 +41,19 @@ fn hash_prefixes_are_unambiguous_or_report_candidates() {
 }
 
 #[test]
+fn whole_program_ir_matches_golden_bytes_and_digest() {
+    let mut program = ir("struct S { n: u8 } cell c { state: S; caps: []; }
+        fn c.init() -> S { return S { n: 0x2Au8 }; }
+        fn c.step(inout s: S, dt: f64) -> void {}");
+    program.expression_types = vec![Some("S".into()), Some("u8".into())];
+    let golden = include_bytes!("golden/cell.ir.json").as_slice();
+    let artifact = finalize(&program, None).unwrap();
+    assert_eq!(emit(&program).unwrap(), golden);
+    assert_eq!(artifact.ir_json, golden);
+    assert_eq!(artifact.ir_hash, format!("{:x}", Sha256::digest(golden)));
+}
+
+#[test]
 fn signature_hash_uses_types_modes_and_sorted_caps_not_parameter_names() {
     let base = "extern \"C\" fn log(in msg: str) caps [b, a] -> void; fn f(x: u8) -> u8 { return x; }";
     let a = ir(base);
@@ -47,8 +61,14 @@ fn signature_hash_uses_types_modes_and_sorted_caps_not_parameter_names() {
     assert_eq!(a.signatures, b.signatures);
     assert_ne!(a.signatures["f"], ir(&base.replace("x: u8", "in x: u8")).signatures["f"]);
     assert_ne!(a.signatures["log"], ir(&base.replace("b, a", "a")).signatures["log"]);
+}
+
+#[test]
+fn signature_hash_matches_domain_tagged_preimage() {
     let vector = ir("fn f(in input: i64) caps [log, clock] -> i64 { return input; }");
-    assert_eq!(vector.signatures["f"], "8d19756b0905dec87647f5ab6c1ba608411ee7b722fed060aa98655944c5172f");
+    let i64_hash = Sha256::digest(br#"{"agentlang":"type/v1","kind":"primitive","name":"i64"}"#);
+    let preimage = format!(r#"{{"agentlang":"fn-sig/v1","caps":["clock","log"],"name":"f","params":[{{"mode":"in","type_hash":"{i64_hash:x}"}}],"return":"{i64_hash:x}"}}"#);
+    assert_eq!(vector.signatures["f"], format!("{:x}", Sha256::digest(preimage.as_bytes())));
 }
 
 #[test]

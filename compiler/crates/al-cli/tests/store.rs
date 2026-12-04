@@ -303,6 +303,29 @@ fn run_passes_the_store_to_the_host() {
     assert_eq!(recorded(&record)[1], format!("--store={}", default.display()));
 }
 
+#[test]
+fn run_forwards_all_host_options_in_both_dt_modes() {
+    let t = Tmp::new("host-flags");
+    let (host, record) = recording_host(&t);
+    let stored = t.path("stored");
+    std::fs::create_dir(&stored).unwrap();
+    std::fs::write(stored.join("journal.ndjson"), "").unwrap();
+    let store_arg = format!("--store={}", stored.display());
+    let sockets = t.path("sockets");
+    for dt in ["measured", "nominal"] {
+        let flags = ["--paused", "--tick-ms", "23", "--dt", dt, "--max-ticks", "7", "--grant", "clock,log",
+            "--step-deadline-ms", "83", "--on-fault", "restore", "--check-invariants", "3", "--snapshots", "4",
+            "--mem-limit", "4194304", "--request-timeout-ms", "137", "--restore", "--checkpoint-every", "11"];
+        let mut args = vec!["run", "counter", "--store", "stored", "--socket-dir", sockets.to_str().unwrap()];
+        args.extend(flags);
+        t.json_env(&args, &[("AGENTLANG_HOST", host.to_str().unwrap())], 0);
+        let mut expected = vec![store_arg.as_str()];
+        expected.extend(flags);
+        expected.extend(["--socket-dir", sockets.to_str().unwrap()]);
+        assert_eq!(recorded(&record), expected, "--dt {dt}");
+    }
+}
+
 // ---- Live (production host with store support) ------------------------------------------------
 
 fn production_host() -> Option<PathBuf> {
