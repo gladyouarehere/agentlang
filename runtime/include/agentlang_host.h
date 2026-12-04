@@ -169,6 +169,8 @@ typedef struct al_host_store {
     bool (*reserve_gen)(void *user, al_host_t *host, uint64_t gen, al_host_error_t *err);
     al_host_store_outcome_t (*commit)(void *user, al_host_t *host, const al_host_commit_t *commit,
                                       al_host_error_t *err);
+    /* Successful non-probation step. Report a manual batch failure in err; NULL for scheduled steps. */
+    void (*after_step)(void *user, al_host_t *host, al_host_error_t *err);
     void (*before_destroy)(void *user, al_host_t *host);  /* final checkpoint at orderly shutdown */
     bool (*fault_restore)(void *user, al_host_t *host);   /* on-fault restore without a snapshot */
     bool (*load_state)(void *user, al_host_t *host, al_host_recovery_t *rec, al_host_error_t *err);
@@ -340,8 +342,6 @@ typedef struct al_host_ext {
     bool (*post_create)(al_host_t *host, al_host_error_t *err);
     /* Optional: extra members of the ready line, written into its open object. */
     bool (*ready)(al_json_t *ready);
-    /* Optional: runs at the update point after each tick of the host loop. */
-    void (*tick)(al_host_t *host);
 } al_host_ext_t;
 
 #endif
