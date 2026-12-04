@@ -1,11 +1,11 @@
 ---
 id: tk-8b1cfe
 type: task
-status: open
+status: done
 priority: high
 title: Spec: settle the round-2 readings of the v0.1 audit (trap text length, checkpoint-fallback tick, §4.6 order, readings kept only in ticket logs)
 created_at: 2026-12-04T05:35:24Z
-updated_at: 2026-12-04T05:35:24Z
+updated_at: 2026-12-04T06:05:57Z
 created_by: claude
 tags: spec, v0.1
 depends_on:
@@ -33,3 +33,6 @@ DESIGN.md; tests/conformance/README.md if a corpus pointer changes; a new test f
 
 ## Log
 - 2026-12-04T05:35:24Z [claude] created
+- 2026-12-04T05:53:55Z [codex-spec] claimed (ttl=45m)
+- 2026-12-04T05:55:39Z [codex-spec] note: Readings for A36: keep the existing UTF-8 prefix (120 bytes after folding canonical lines), so bounded fault text and an exact source position serve different purposes. Commit only after probation. A live checkpoint fallback replaces state on the active generation at its live tick; a snapshot restores code/state/tick; resume on success, otherwise park with the original fault. Adopt the tested offset/depth/window, request delimiter, measured-dt, rollback target/count, forced deadline, startup, extern and checker readings identified in the ticket. No new runtime behavior or diagnostic codes.
+- 2026-12-04T06:05:57Z [codex-spec] done: Implemented in 4657a48523, integrated on main. make test passed; the trap_text regression also passed after merging main.
