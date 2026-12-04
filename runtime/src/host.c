@@ -2425,6 +2425,10 @@ static bool create_steps(al_host_t *h, const al_host_config_t *cfg, al_host_erro
     if (cfg->store.load_state) {
         ok = start_recovered(h, code, err);
     } else {
+        if (cfg->store.first_gen) {
+            uint64_t first = cfg->store.first_gen(cfg->store.user, h);
+            if (first > h->next_gen) h->next_gen = first;
+        }
         ok = resolve_imports(code, h->grants, h->grant_count, err) && start_fresh(h, code, err);
     }
     if (!ok) {
