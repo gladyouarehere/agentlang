@@ -1,11 +1,11 @@
 ---
 id: tk-1c42fc
 type: task
-status: open
+status: done
 priority: high
 title: Tests: model replay rows, sidecar store_dir, root-runner foreign-uid probe and update-point thread (v0.1 audit, round 2)
 created_at: 2026-12-04T05:35:24Z
-updated_at: 2026-12-04T05:35:24Z
+updated_at: 2026-12-04T06:04:34Z
 created_by: claude
 tags: testing, v0.1, rpc
 depends_on:
@@ -36,3 +36,5 @@ runtime/tests/test_rpc.c, new fixtures under runtime/tests/fixtures/ (one file p
 
 ## Log
 - 2026-12-04T05:35:24Z [claude] created
+- 2026-12-04T05:53:50Z [codex-rpc-rows] claimed (ttl=45m, pid=4030531)
+- 2026-12-04T06:04:34Z [codex-rpc-rows] done: Implemented in 1bc83bdf77, integrated into main. Runtime test, asan, and check-compilers (gcc and clang) passed. The foreign_uid case also passed in an isolated root container without skipping.
