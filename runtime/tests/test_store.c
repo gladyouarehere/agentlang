@@ -14,12 +14,15 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 /* ---- Harness --------------------------------------------------------------- */
@@ -1636,12 +1639,7 @@ static void test_extension(void)
 
 /* ---- 16. Coverage gaps of tk-02f360 (DESIGN.md §§7.5, 7.8; A29, A30) ------------------- */
 
-/* Kept here so that this block stays self-contained. */
-#include <spawn.h>
-#include <sys/wait.h>
-#include <time.h>
-
-extern char **environ;
+extern char **environ; /* posix_spawn of the cadence child */
 
 static int64_t now_ms(void)
 {
@@ -2831,10 +2829,10 @@ static void *cell_main(void *arg)
         {"store_identity", test_store_identity}, {"store_preappend", test_store_preappend},
         {"store_torn_corrupt", test_store_torn_corrupt}, {"store_uncertain", test_store_uncertain},
         {"store_after_sync", test_store_after_sync},
-        {"extension", test_extension}, /* last: process-wide extension state */
         {"records_grants", test_records_grants}, {"checkpoint", test_checkpoint},
         {"required_anchor", test_required_anchor}, {"restart_selection", test_restart_selection},
         {"new_anchor_park", test_new_anchor_park}, {"restore_invariant", test_restore_invariant},
+        {"extension", test_extension}, /* last: process-wide extension state */
     };
     const char *only = getenv("AL_TEST_STORE_ONLY");
     for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
