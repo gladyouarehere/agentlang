@@ -275,7 +275,7 @@ pub fn build_bundle(ir: &ProgramIr, platform: &Platform, out_dir: &Path, opts: &
     }
     let so = scratch.0.join("cell.so");
     let stack = if qualify {
-        Some(qualify_stack(&scratch.0, &generated.checked_functions, &format!("{} {} {}", profile.target.triple, profile.identity(), opts.opt))?)
+        Some(qualify_stack(&scratch.0, &so, &generated.checked_functions, &format!("{} {} {}", profile.target.triple, profile.identity(), opts.opt))?)
     } else { None };
     let symbols = check_symbols(&so, "al_cell_describe", qualify)?;
 

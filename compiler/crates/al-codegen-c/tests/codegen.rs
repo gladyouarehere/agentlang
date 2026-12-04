@@ -359,24 +359,113 @@ fn unknown_profiles_are_unsupported() {
     assert_eq!(e.code, "E_TARGET_UNSUPPORTED");
 }
 
+/// Compiles `source` into `dir/obj.so` with stack-usage reports, as the bundle builder does.
+fn compile_object(dir: &std::path::Path, cc: &str, opt: &str, source: &str) -> std::path::PathBuf {
+    std::fs::write(dir.join("obj.c"), source).unwrap();
+    let out = Command::new(cc).args(["-std=c17", opt, "-fPIC", "-shared", "-fvisibility=hidden", "-fstack-usage", "obj.c", "-o", "obj.so"])
+        .current_dir(dir).output().unwrap();
+    assert!(out.status.success(), "{cc}: {}", String::from_utf8_lossy(&out.stderr));
+    dir.join("obj.so")
+}
+
 #[test]
 fn stack_reports_without_a_bound_are_rejected() {
     let dir = TempDir::new("su");
-    let e = al_codegen_c::qualify_stack(dir.path(), &["f".into()], "test").unwrap_err();
+    let object = dir.path().join("missing.so");
+    let e = al_codegen_c::qualify_stack(dir.path(), &object, &["f".into()], "test").unwrap_err();
     assert_eq!(e.code, "E_CC_FAILED");
     std::fs::write(dir.path().join("g.su"), "generated.c:3:5:f\t48\tdynamic\n").unwrap();
-    let e = al_codegen_c::qualify_stack(dir.path(), &["f".into()], "test").unwrap_err();
+    let e = al_codegen_c::qualify_stack(dir.path(), &object, &["f".into()], "test").unwrap_err();
     assert_eq!(e.code, "E_CC_FAILED");
     assert_eq!(e.details["qualifier"], "dynamic");
     std::fs::write(dir.path().join("g.su"), "generated.c:3:5:f\t48\tstatic\ngenerated.c:9:5:h\t100\tdynamic,bounded\n").unwrap();
-    let r = al_codegen_c::qualify_stack(dir.path(), &["f".into()], "test").unwrap();
-    assert_eq!(r.checked[0].bound, 48 + 8 + 8 + 128 + 116);
-    // A frame whose bound exceeds F is unproved.
-    std::fs::write(dir.path().join("g.su"), "generated.c:3:5:f\t262001\tstatic\n").unwrap();
-    let e = al_codegen_c::qualify_stack(dir.path(), &["f".into()], "test").unwrap_err();
+    assert_eq!(al_codegen_c::read_stack_usage(dir.path(), "test").unwrap(), [("f".to_string(), 48), ("h".to_string(), 100)]);
+    // Without machine code to read, the call edges are unproved.
+    let e = al_codegen_c::qualify_stack(dir.path(), &object, &["f".into()], "test").unwrap_err();
     assert_eq!(e.code, "E_CC_FAILED");
-    assert_eq!(e.details["function"], "f");
-    assert_eq!(e.details["bound"], 262001 + 8 + 8 + 128);
+}
+
+#[test]
+fn unchecked_call_edges_come_from_the_final_object() {
+    if !have("objdump") { eprintln!("notice: objdump not found; the call-edge test is skipped"); return; }
+    for cc in compilers() {
+        // f -> a -> b and f -> c: the bound is the deepest unchecked chain, not the sum of all.
+        let dir = TempDir::new("edges-path");
+        let so = compile_object(dir.path(), cc, "-O0", "\
+static int b(volatile char *p) { volatile char buf[200]; buf[0] = p[0]; return buf[0]; }
+static int a(volatile char *p) { volatile char buf[100]; buf[0] = p[0]; return b(buf) + buf[0]; }
+static int c(volatile char *p) { volatile char buf[250]; buf[0] = p[0]; return buf[0]; }
+static int unused_by_f(volatile char *p) { volatile char buf[4000]; buf[0] = p[0]; return buf[0]; }
+int f(int x) { volatile char buf[16]; buf[0] = (char)x; return a(buf) + c(buf); }
+int g(int x) { volatile char buf[16]; buf[0] = (char)x; return unused_by_f(buf); }
+");
+        let r = al_codegen_c::qualify_stack(dir.path(), &so, &["f".into(), "g".into()], "test").unwrap_or_else(|e| panic!("{cc}: {e} {}", e.details));
+        let frames: std::collections::BTreeMap<String, u64> = al_codegen_c::read_stack_usage(dir.path(), "test").unwrap().into_iter().collect();
+        let call = |n: &str| frames[n] + 16;
+        let f = r.checked.iter().find(|c| c.function == "f").unwrap();
+        assert_eq!(f.bound, frames["f"] + 8 + 8 + 128 + (call("a") + call("b")).max(call("c")), "{cc}: {:?}", r);
+        let g = r.checked.iter().find(|c| c.function == "g").unwrap();
+        assert_eq!(g.bound, frames["g"] + 8 + 8 + 128 + call("unused_by_f"), "{cc}");
+        assert_eq!(r.unchecked_path, call("unused_by_f"));
+        assert!(r.to_json()["not_covered"].as_array().unwrap().iter().all(|n| !n.as_str().unwrap().contains("call edges")));
+
+        // Recursion among unchecked functions has no bound.
+        let dir = TempDir::new("edges-cycle");
+        let so = compile_object(dir.path(), cc, "-O0", "\
+static int r(volatile int *p, int n) { volatile int k = n; if (k > 0) return r(p, k - 1) + 1; return *p; }
+int f(int x) { volatile int v = x; return r(&v, x); }
+");
+        let e = al_codegen_c::qualify_stack(dir.path(), &so, &["f".into()], "test").unwrap_err();
+        assert_eq!(e.code, "E_CC_FAILED");
+        assert_eq!(e.details["cycle"], serde_json::json!(["r", "r"]), "{cc}: {e}");
+        // A checked function may recurse: every activation renews the bound.
+        al_codegen_c::qualify_stack(dir.path(), &so, &["f".into(), "r".into()], "test").unwrap();
+
+        // An indirect call can reach a local function only through its stored address.
+        let dir = TempDir::new("edges-address");
+        let so = compile_object(dir.path(), cc, "-O0", "\
+static int helper(int x) { return x + 1; }
+static int (*volatile table)(int) = helper;
+int f(int x) { return table(x); }
+");
+        let e = al_codegen_c::qualify_stack(dir.path(), &so, &["f".into()], "test").unwrap_err();
+        assert_eq!(e.details["function"], "helper", "{cc}: {e}");
+        al_codegen_c::qualify_stack(dir.path(), &so, &["f".into(), "helper".into()], "test").unwrap();
+
+        // Direct native calls must be allow-listed services.
+        let dir = TempDir::new("edges-native");
+        let so = compile_object(dir.path(), cc, "-O0", "\
+#include <stdio.h>
+#include <string.h>
+int f(char *p, unsigned long n) { memset(p, 0, n); return 0; }
+int g(void) { return puts(\"x\"); }
+");
+        let r = al_codegen_c::qualify_stack(dir.path(), &so, &["f".into()], "test").unwrap();
+        assert_eq!(r.native_calls, ["memset"], "{cc}");
+        let e = al_codegen_c::qualify_stack(dir.path(), &so, &["f".into(), "g".into()], "test").unwrap_err();
+        assert_eq!(e.details["external"], serde_json::json!(["puts"]), "{cc}: {e}");
+    }
+}
+
+#[test]
+fn recursive_programs_qualify_at_every_optimization_level() {
+    // GCC clones recursive functions (`.isra`, `.constprop`, `.part`) and splits cold paths; the
+    // call graph of each final object must still bound every checked activation.
+    for name in ["recursion_stack_overflow", "deadline_branching_recursion", "handles_mutation_during_iteration"] {
+        let src = std::fs::read_to_string(repo().join(format!("tests/conformance/run/{name}.al"))).unwrap();
+        let ir = program(&src);
+        for cc in compilers() {
+            for opt in ["-O0", "-O1", "-O2", "-O3", "-Os"] {
+                let dir = TempDir::new("opt-matrix");
+                let r = build(&ir, dir.path(), cc, opt, &[]).unwrap_or_else(|e| panic!("{name} {cc} {opt}: {e} {}", e.details));
+                let s = r.stack.expect("qualified build");
+                assert!(s.max_bound <= s.limit && !s.checked.is_empty(), "{name} {cc} {opt}");
+                let sum: u64 = s.unchecked.iter().map(|u| u.frame + 16).sum();
+                assert!(s.unchecked_path <= sum, "{name} {cc} {opt}: the longest path exceeds the sum");
+                assert!(s.native_calls.iter().all(|n| SYMBOL_ALLOW_LIST.contains(&n.as_str())));
+            }
+        }
+    }
 }
 
 #[test]

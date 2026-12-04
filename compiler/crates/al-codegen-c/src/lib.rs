@@ -19,7 +19,7 @@ pub use bundle::{BuildOptions, BundleReport, CompilerProfile, StackPolicy, Symbo
     check_symbols, detect_profile, write_atomic, SYMBOL_ALLOW_LIST};
 pub use generate::{GenOptions, Generated, PRAGMA_BLOCK, canonical_program, generate};
 pub use lower::{Callee, FnLower, Param, Program, TrapSite, WHAT_LIMIT};
-pub use stack::{FrameBound, StackReport, qualify_stack};
+pub use stack::{CallGraph, FrameBound, Function, StackReport, qualify_graph, qualify_stack, read_stack_usage};
 pub use types::CTypes;
 
 /// `agentlang_rt.h`, embedded so that building a bundle needs no path to the repository.
