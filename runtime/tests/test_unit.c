@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "agentlang_platform.h"
+#include "agentlang_reflect.h"
 #include "agentlang_unit.h"
 #include "fixtures/unit_fixture.h"
 
@@ -487,8 +488,15 @@ static void test_quota(void)
     step(&t, 5);
     patch(&t, "unit_cell_next", UNIT_IR2, UNIT_IR1);
     CHECK(!al_host_dirty_since_parent(t.host));
-    fault(&t, true, "E_EXEC_TRAP", "TRAP_ASSERT", false);
+    const al_cell_descriptor_t *d = al_host_active_descriptor(t.host);
+    al_domain_t *domain = al_domain_create(0);
+    unit_state_t *state = domain ? al_domain_alloc(domain, sizeof(*state), _Alignof(unit_state_t)) : NULL;
+    CHECK(state && al_reflect_clone(d->types, d->state_type, live(&t), state, domain));
+    al_host_error_t err;
+    al_host_error_init(&err);
+    CHECK(al_host_replace_state(t.host, state, domain, &err));
     fault(&t, false, "E_EVAL_TRAP", "TRAP_OOM", false);
+    fault(&t, true, "E_EXEC_TRAP", "TRAP_ASSERT", false);
     reply_t r = unit(&t, "exec", "unit_repair", UNIT_IR2, "");
     EXPECT(&r, flag(&r, "ok"));
     drop(&r);

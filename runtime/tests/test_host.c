@@ -28,6 +28,15 @@
 static const char *build_dir;
 static char tmp_root[512];
 static unsigned dir_counter;
+static unsigned fail_domain_alloc_in;
+
+void *__real_al_domain_alloc(al_domain_t *domain, size_t size, size_t align);
+
+void *__wrap_al_domain_alloc(al_domain_t *domain, size_t size, size_t align)
+{
+    if (fail_domain_alloc_in && --fail_domain_alloc_in == 0) return NULL;
+    return __real_al_domain_alloc(domain, size, align);
+}
 
 static const char *fx(const char *name)
 {
@@ -191,6 +200,17 @@ static bool st_fault_restore(void *user, al_host_t *host)
     (void)user;
     (void)host;
     rec("fault_restore");
+    return false;
+}
+
+static bool st_publish_fault_restore(void *user, al_host_t *host, const void *state, al_host_error_t *err)
+{
+    (void)user;
+    (void)host;
+    (void)state;
+    rec("publish_fault_restore");
+    if (store_outcome == AL_HOST_STORE_COMMITTED) return true;
+    al_host_error_set(err, "E_STORE_WRITE", "fault restore failed (test)");
     return false;
 }
 
@@ -1507,7 +1527,7 @@ static bool load_state(void *user, al_host_t *host, al_host_recovery_t *out, al_
     (void)err;
     rec("load_state");
     const al_type_desc_t *t = &out->desc->types[out->desc->state_type];
-    out->domain = al_domain_create(out->mem_limit);
+    out->domain = al_domain_create(0);
     out->state = al_domain_alloc(out->domain, t->size, t->align);
     int64_t fields[4] = {42, 1, 0, 9};
     memcpy(out->state, fields, sizeof(fields));
@@ -1631,6 +1651,7 @@ static void test_extension(void)
     config(&cfg);
     al_host_config_add_observer(&cfg, &recorder);
     cfg.store = (al_host_store_t){.reserve_gen = st_reserve, .commit = st_commit, .load_state = load_state};
+    cfg.mem_limit = 32;
     l = start(&cfg, "cell_counter_v1");
     h = l.h;
     CHECK(nevents == 1 && rec_find("load_state", 0) == 0);
@@ -1639,12 +1660,19 @@ static void test_extension(void)
     EXPECT(r, is_str(&r, "result.caps.granted[0]", "log") && !flag(&r, "result.dirty"));
     drop(&r);
     CHECK(state_i64(h, "count") == 42);
+    CHECK(!al_domain_alloc(al_host_live_domain(h), 1, 1));
     r = patch(h, "cell_counter_v2", IR_C2, IR_C1, "\"probation_ticks\":0");
     EXPECT(r, ok(&r) && num(&r, "result.new_gen") == 8);
     drop(&r);
     CHECK(rec_find("reserve:8", 0) >= 0 && last_commit.seq >= 20 && last_commit.parent_seq == 9);
     CHECK(last_commit.grant_count == 1 && !last_commit.dirty_since_parent);
     stop(&l);
+
+    cfg.mem_limit--;
+    cfg.gen_dir = NULL;
+    r = create_fails(&cfg, "cell_counter_v1");
+    expect_error(&r, "E_OOM");
+    drop(&r);
 }
 
 /* ---- Replay building blocks ----------------------------------------------------- */
@@ -1747,9 +1775,9 @@ static void test_quotas(void)
 #define IR_FGROWTRAP H64("fe1fe1fe") /* base F1, code-only: step mutates the arena, then traps */
 #define IR_CBADSIG H64("c9c9c9c9")  /* base C1: one byte off in an import signature */
 
-/* Replace the live state by a clone in an unlimited domain, optionally with more
- * arena items (flock: field 0) and an unreferenced junk block. */
-static void replace_live(al_host_t *h, unsigned extra_items, size_t junk)
+/* Clone into an unlimited domain, optionally growing the flock's arena (field 0)
+ * or adding an unreferenced block. */
+static al_domain_t *clone_live(al_host_t *h, unsigned extra_items, size_t junk, void **state_out)
 {
     const al_cell_descriptor_t *d = al_host_active_descriptor(h);
     const al_type_desc_t *t = &d->types[d->state_type];
@@ -1763,6 +1791,14 @@ static void replace_live(al_host_t *h, unsigned extra_items, size_t junk)
                                 sizeof(x), &handle));
     }
     if (junk) CHECK(al_domain_alloc(domain, junk, 8));
+    *state_out = state;
+    return domain;
+}
+
+static void replace_live(al_host_t *h, unsigned extra_items, size_t junk)
+{
+    void *state;
+    al_domain_t *domain = clone_live(h, extra_items, junk, &state);
     al_host_error_t err;
     al_host_error_init(&err);
     CHECK(al_host_replace_state(h, state, domain, &err));
@@ -2053,15 +2089,44 @@ static void test_host_quota(void)
     cfg.mem_limit = 256;
     cfg.grants_set = true;
     al_host_config_add_observer(&cfg, &recorder);
+    cfg.store.publish_fault_restore = st_publish_fault_restore;
     live_host_t l = start(&cfg, "cell_flock_v1");
     al_host_t *h = l.h;
     ticks(h, 1);
-    replace_live(h, 30, 0); /* larger than one domain's quota: the host cannot clone it */
-    size_t live = al_domain_bytes(al_host_live_domain(h));
-    CHECK(live > 256);
     char *before = state_text(h);
     nevents = 0;
+    void *state;
+    al_domain_t *domain = clone_live(h, 30, 0, &state);
+    al_host_error_t err;
+    al_host_error_init(&err);
+    CHECK(al_domain_bytes(domain) > cfg.mem_limit);
+    CHECK(!al_host_replace_state(h, state, domain, &err) && strcmp(err.code, "E_OOM") == 0);
+    CHECK(rec_count("publish_fault_restore") == 0);
+    expect_untouched(h, before, 1, 0);
+    al_domain_destroy(domain);
+
+    domain = clone_live(h, 0, 0, &state);
+    store_outcome = AL_HOST_STORE_VETO;
+    al_host_error_init(&err);
+    CHECK(!al_host_replace_state(h, state, domain, &err) && strcmp(err.code, "E_STORE_WRITE") == 0);
+    CHECK(rec_count("publish_fault_restore") == 1 && al_domain_quota(domain) == SIZE_MAX);
+    expect_untouched(h, before, 1, 0);
+
+    store_outcome = AL_HOST_STORE_COMMITTED;
+    al_host_error_init(&err);
+    CHECK(al_host_replace_state(h, state, domain, &err));
+    CHECK(rec_count("publish_fault_restore") == 2);
+    size_t live = al_domain_bytes(domain);
+    CHECK(live <= cfg.mem_limit);
+    size_t room = cfg.mem_limit - live;
+    CHECK(!al_domain_alloc(domain, room + 1, 1));
+    void *block = al_domain_alloc(domain, room, 1);
+    CHECK(block);
+    al_domain_free(domain, block);
+
+    fail_domain_alloc_in = 3; /* clone root and slots, then deny its generation buffer */
     reply_t r = patch(h, "cell_flock_leak", IR_F7, IR_F1, "\"grant\":[\"log\"],\"probation_ticks\":0");
+    CHECK(fail_domain_alloc_in == 0);
     expect_error(&r, "E_OOM");
     EXPECT(r, !flag(&r, "error.details.rolled_back"));
     drop(&r);

@@ -2298,8 +2298,16 @@ bool al_host_replace_state(al_host_t *h, void *state, al_domain_t *domain, al_ho
         al_host_error_set(err, "E_BAD_REQUEST", "the replacement state is not valid");
         return false;
     }
+    size_t previous_quota = al_domain_quota(domain);
+    if (!al_domain_set_quota(domain, h->cfg.mem_limit)) {
+        al_host_error_set(err, "E_OOM", "replacement state exceeds the memory limit");
+        return false;
+    }
     if (h->cfg.store.publish_fault_restore &&
-        !h->cfg.store.publish_fault_restore(h->cfg.store.user, h, state, err)) return false;
+        !h->cfg.store.publish_fault_restore(h->cfg.store.user, h, state, err)) {
+        al_domain_set_quota(domain, previous_quota);
+        return false;
+    }
     uint64_t tick = h->live.tick;
     inst_free(&h->live);
     h->live = (inst_t){.state = state, .domain = domain, .tick = tick};
@@ -2427,6 +2435,8 @@ static bool start_recovered(al_host_t *host, code_t *code, al_host_error_t *err)
         al_host_error_set(err, "E_INIT_FAILED", "load_state returned no state or identity");
     } else if (!al_reflect_validate(d->types, d->state_type, rec.state, &why)) {
         al_host_error_set(err, "E_INIT_FAILED", "recovered state is invalid: %s", why);
+    } else if (!al_domain_set_quota(rec.domain, host->cfg.mem_limit)) {
+        al_host_error_set(err, "E_OOM", "recovered state exceeds the memory limit");
     } else if (rec.grants_set && !copy_grants(host, rec.grants, rec.grant_count, err)) {
         /* err is set */
     } else if (!resolve_imports(code, host->grants, host->grant_count, err)) {
