@@ -1,13 +1,14 @@
 ---
 id: tk-be4cdb
 type: task
-status: open
+status: done
 priority: high
 title: [P6] al-cli: unified agentlang CLI - JSON envelope, live control plane, source, verify & patch
 created_at: 2026-12-02T23:24:27Z
-updated_at: 2026-12-04T00:00:09Z
+updated_at: 2026-12-04T00:45:37Z
 created_by: architect
 tags: cli, rpc, ux, phase-6
+depends_on:
 ---
 
 ## Goal
@@ -72,3 +73,7 @@ New commands (`source`, `explain`, `resume`, `interrupt`), a fixed JSON envelope
 - 2026-12-03T05:30:23Z [design-review] note: Updated after the ticket-vs-design audit: dependencies, file ownership and cross-ticket interfaces made explicit (see DESIGN.md section 11, A23).
 - 2026-12-03T16:35:49Z [codex] updated
 - 2026-12-04T00:00:09Z [codex-stack] note: Production launch and live CLI acceptance require an admitted native-service H profile (tk-53b022). Until then the production host correctly reports E_TARGET_UNSUPPORTED before loading any cell. Do not select build/tests/fixture-host as the CLI host.
+- 2026-12-04T00:26:08Z [claude] claimed (ttl=2h)
+- 2026-12-04T00:42:23Z [claude] heartbeat (ttl=90m)
+- 2026-12-04T00:42:23Z [claude] note: Decisions while implementing (branch agent/cli): 1. Live acceptance vs. tk-53b022: the production host refuses every cell (E_TARGET_UNSUPPORTED, native_stack_unqualified). The CLI never selects build/tests/fixture-host; discovery is $AGENTLANG_HOST, next to the agentlang executable, then runtime/build/agentlang-host of a source checkout. The live suite in compiler/crates/al-cli/tests/cli.rs (live_*) and tests/e2e/lib/selftest/counter detect that refusal and SKIP with a note; they run in full once a profile is admitted. As a development check only (not acceptance evidence) I ran them with an explicit AGENTLANG_HOST=runtime/build/tests/fixture-host: all pass (counter lifecycle, source round trip before/after a migrating patch, patch exit 0/1/4 incl. a probation rollback and a real host-gate E_PATCH_STALE_BASE provoked through a proxy that applies a racing patch, cell logging with --json). Client mechanics that need a misbehaving peer (transport failure, refusals, target resolution, stale sidecars) are te
+- 2026-12-04T00:45:37Z [claude] done: Implemented in 622c262 (agent/cli, fast-forwarded to main). make test, make asan, make -C runtime check-compilers and cargo test -p al-cli pass. Live CLI/E2E tests skip while the production host profile is not admitted (tk-53b022); as a development check they pass against an explicit AGENTLANG_HOST=fixture-host, which is not acceptance evidence. The positive production run is tracked by tk-53b022 and tk-c7a30d.

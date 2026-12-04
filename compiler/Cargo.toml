@@ -20,3 +20,4 @@ al-codegen-c = { path = "crates/al-codegen-c" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+libc = "0.2"

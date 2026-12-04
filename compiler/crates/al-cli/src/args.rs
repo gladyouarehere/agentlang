@@ -1,0 +1,135 @@
+//! Command-line parsing: global options and a small per-command option parser.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use crate::output::Failure;
+
+/// The global options, which may appear anywhere on the command line.
+pub struct Global {
+    pub json: bool,
+    pub socket_dir: Option<PathBuf>,
+    pub command: Option<String>,
+    pub rest: Vec<String>,
+}
+
+/// Splits off `--json` and `--socket-dir DIR` (also `--socket-dir=DIR`). Arguments that are not
+/// valid UTF-8 are a usage error.
+pub fn global(argv: Vec<OsString>) -> Result<Global, Failure> {
+    let mut args = Vec::new();
+    for a in argv {
+        match a.into_string() {
+            Ok(s) => args.push(s),
+            Err(a) => return Err(Failure::usage(format!("argument is not valid UTF-8: {}", a.to_string_lossy()), "agentlang <command> ...")),
+        }
+    }
+    let mut g = Global { json: false, socket_dir: None, command: None, rest: Vec::new() };
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a == "--json" {
+            g.json = true;
+        } else if a == "--socket-dir" {
+            let dir = it.next().filter(|d| !d.is_empty())
+                .ok_or_else(|| Failure::usage("--socket-dir needs a directory", "--socket-dir DIR"))?;
+            g.socket_dir = Some(dir.into());
+        } else if let Some(dir) = a.strip_prefix("--socket-dir=") {
+            if dir.is_empty() { return Err(Failure::usage("--socket-dir needs a directory", "--socket-dir DIR")); }
+            g.socket_dir = Some(dir.into());
+        } else if g.command.is_none() && !a.starts_with('-') {
+            g.command = Some(a);
+        } else if g.command.is_none() && (a == "-h" || a == "--help") {
+            g.command = Some("help".into());
+        } else {
+            g.rest.push(a);
+        }
+    }
+    Ok(g)
+}
+
+/// One command's options.
+pub struct Spec {
+    pub usage: &'static str,
+    /// Options that take a value.
+    pub valued: &'static [&'static str],
+    /// Options without a value.
+    pub flags: &'static [&'static str],
+    /// Minimum and maximum number of positional arguments.
+    pub positional: (usize, usize),
+}
+
+pub struct Args {
+    pub usage: &'static str,
+    pub pos: Vec<String>,
+    pub opts: BTreeMap<String, String>,
+    /// Every option in command-line order, for pass-through.
+    pub ordered: Vec<(String, Option<String>)>,
+}
+
+impl Spec {
+    pub fn parse(&self, argv: &[String]) -> Result<Args, Failure> {
+        let mut out = Args { usage: self.usage, pos: Vec::new(), opts: BTreeMap::new(), ordered: Vec::new() };
+        let mut it = argv.iter();
+        let mut only_positional = false;
+        while let Some(a) = it.next() {
+            if a == "--" && !only_positional { only_positional = true; continue; }
+            let numeric = a.len() > 1 && a[1..].bytes().all(|b| b.is_ascii_digit());
+            if only_positional || !a.starts_with('-') || a == "-" || numeric {
+                out.pos.push(a.clone());
+                continue;
+            }
+            let (name, inline) = match a.split_once('=') {
+                Some((n, v)) => (n.to_string(), Some(v.to_string())),
+                None => (a.clone(), None),
+            };
+            if self.valued.contains(&name.as_str()) {
+                let value = match inline { Some(v) => v, None => it.next().cloned()
+                    .ok_or_else(|| Failure::usage(format!("{name} needs a value"), self.usage))? };
+                out.opts.insert(name.clone(), value.clone());
+                out.ordered.push((name, Some(value)));
+            } else if self.flags.contains(&name.as_str()) {
+                if inline.is_some() { return Err(Failure::usage(format!("{name} takes no value"), self.usage)); }
+                out.opts.insert(name.clone(), String::new());
+                out.ordered.push((name, None));
+            } else {
+                return Err(Failure::usage(format!("unknown option {name}"), self.usage));
+            }
+        }
+        let (min, max) = self.positional;
+        if out.pos.len() < min { return Err(Failure::usage("missing argument", self.usage)); }
+        if out.pos.len() > max {
+            return Err(Failure::usage(format!("unexpected argument {}", out.pos[max]), self.usage));
+        }
+        Ok(out)
+    }
+}
+
+impl Args {
+    pub fn has(&self, name: &str) -> bool { self.opts.contains_key(name) }
+
+    pub fn get(&self, name: &str) -> Option<&str> { self.opts.get(name).map(String::as_str) }
+
+    /// An optional unsigned integer option.
+    pub fn u64(&self, name: &str) -> Result<Option<u64>, Failure> {
+        match self.get(name) {
+            None => Ok(None),
+            Some(v) => v.parse().map(Some)
+                .map_err(|_| Failure::usage(format!("{name} needs a non-negative integer, not {v:?}"), self.usage)),
+        }
+    }
+
+    /// An optional positional argument parsed as an unsigned integer.
+    pub fn pos_u64(&self, index: usize, what: &str) -> Result<Option<u64>, Failure> {
+        match self.pos.get(index) {
+            None => Ok(None),
+            Some(v) => v.parse().map(Some)
+                .map_err(|_| Failure::usage(format!("{what} must be a non-negative integer, not {v:?}"), self.usage)),
+        }
+    }
+
+    /// A comma-separated list option (`--grant a,b`), empty entries dropped.
+    pub fn list(&self, name: &str) -> Vec<String> {
+        self.get(name).map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
+            .unwrap_or_default()
+    }
+}

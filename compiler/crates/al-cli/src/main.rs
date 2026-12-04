@@ -1,46 +1,63 @@
-use std::io::{self, Write};
+//! `agentlang`: the single tool through which an agent checks, builds, runs, inspects, reads,
+//! patches and recovers living programs (DESIGN.md §8.3).
+
+mod args;
+mod client;
+mod commands;
+mod launcher;
+mod output;
+mod pipeline;
+mod runtime_codes;
+mod target;
+
+use std::panic::{self, AssertUnwindSafe};
 use std::process::ExitCode;
 
-use al_syntax::diag::{DiagCodeInfo, Diagnostic};
-use serde::Serialize;
-use serde_json::{Map, Value};
+use al_syntax::diag::DiagCodeInfo;
+use output::{Ctx, EXIT_USAGE, Failure, emit};
+use serde_json::json;
 
-pub const DIAG_CODES: &[DiagCodeInfo] = &[];
-
-#[derive(Serialize)]
-struct ErrorEnvelope<'a> {
-    ok: bool,
-    command: &'a str,
-    error: CommandError,
-    diagnostics: &'a [Diagnostic],
-}
-
-#[derive(Serialize)]
-struct CommandError {
-    code: &'static str,
-    message: &'static str,
-    details: Map<String, Value>,
-}
-
-fn main() -> io::Result<ExitCode> {
-    let command = std::env::args_os()
-        .skip(1)
-        .find(|arg| arg != "--json")
-        .unwrap_or_default();
-    let envelope = ErrorEnvelope {
-        ok: false,
-        command: &command.to_string_lossy(),
-        error: CommandError {
-            code: "E_USAGE",
-            message: "No commands are available yet",
-            details: Map::new(),
-        },
-        diagnostics: &[],
+macro_rules! codes {
+    ($(($code:ident, $title:literal, $explanation:literal, $example:literal, $fix:literal)),+ $(,)?) => {
+        /// The codes the CLI itself reports (besides the runtime codes of `runtime_codes`).
+        pub const DIAG_CODES: &[DiagCodeInfo] = &[$(DiagCodeInfo { code: stringify!($code), title: $title,
+            explanation: $explanation, example: $example, fix_hint: $fix }),+];
     };
+}
+codes![
+    (E_FMT_DIFF, "Not canonically formatted",
+        "`agentlang fmt --check` found that the file differs from its canonical formatting. Exit code 1; the file is unchanged.",
+        "agentlang fmt --check counter.al", "Run `agentlang fmt --write <file.al>`."),
+    (E_HOST_EXIT, "Host exited with a failure",
+        "The `agentlang-host` started by `agentlang run` became ready and later exited with a non-zero status without a structured error (for example `--on-fault exit` or a signal). details.host_exit has the status; details.stderr the last lines of its log.",
+        "agentlang run counter.al --on-fault exit", "Read the host log, fix the fault, and start the cell again."),
+];
 
-    let mut stdout = io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &envelope)?;
-    writeln!(stdout)?;
-    stdout.flush()?;
-    Ok(ExitCode::from(2))
+fn main() -> ExitCode {
+    // A panic is reported as E_INTERNAL in the envelope; its message goes to stderr only.
+    panic::set_hook(Box::new(|info| eprintln!("agentlang: internal error: {info}")));
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    let json_flag = argv.iter().any(|a| a == "--json");
+    let mut ctx = Ctx::new(json_flag, None);
+    let mut command_name = String::new();
+    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+        let global = args::global(argv)?;
+        ctx.socket_dir = global.socket_dir;
+        let Some(name) = global.command else {
+            return Err(Failure::usage("missing command; `agentlang help` lists them", "agentlang [--json] <command> ..."));
+        };
+        command_name = name.clone();
+        let Some(command) = commands::find(&name) else {
+            return Err(Failure::new(EXIT_USAGE, "E_USAGE", format!("unknown command {name:?}; `agentlang help` lists them"),
+                json!({"commands": commands::COMMANDS.iter().map(|c| c.name).collect::<Vec<_>>()})));
+        };
+        let parsed = command.spec.parse(&global.rest)?;
+        (command.run)(&mut ctx, &parsed)
+    }));
+    let outcome = outcome.unwrap_or_else(|payload| {
+        let message = payload.downcast_ref::<&str>().map(|s| s.to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panic".into());
+        Err(Failure::internal(format!("internal error: {message}")))
+    });
+    ExitCode::from(emit(&ctx, &command_name, &outcome))
 }
