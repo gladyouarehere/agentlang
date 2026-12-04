@@ -1039,6 +1039,31 @@ static bool make_subdir(al_store_t *s, const char *path, al_host_error_t *err)
     return true;
 }
 
+/* Before the root commit (DESIGN.md §7.8: newly created parent entries are
+ * synced before publication). An earlier open interrupted between creating an
+ * entry and syncing its parent leaves the entry present but perhaps not
+ * durable, and EEXIST cannot tell. Until a commit exists, sync the store itself
+ * (artifacts/, checkpoints/, the journal), then the parent of the store and of
+ * each ancestor, nearest first, while the entry is a directory this user owns:
+ * one owned by someone else was not created by any earlier open. Fails closed. */
+static bool sync_surviving_entries(al_store_t *s, al_host_error_t *err)
+{
+    char *p = strdup(s->dir);
+    if (!p) return failf(err, "E_OOM", "cannot allocate a path");
+    int m;
+    bool ok = inject(s, "store.entry.dirsync", &m) && after(m, sync_dir(p));
+    struct stat st;
+    while (ok && p[1] && lstat(p, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid()) {
+        char *slash = strrchr(p, '/');
+        if (slash == p) slash[1] = '\0'; /* a top-level entry's parent is "/" */
+        else *slash = '\0';
+        ok = inject(s, "store.entry.dirsync", &m) && after(m, sync_dir(p));
+    }
+    if (!ok) failf(err, "E_STORE_WRITE", "cannot sync %s: %s", p, strerror(errno));
+    free(p);
+    return ok;
+}
+
 static al_host_store_outcome_t store_commit(void *user, al_host_t *host, const al_host_commit_t *c,
                                             al_host_error_t *err);
 static bool store_reserve(void *user, al_host_t *host, uint64_t gen, al_host_error_t *err);
@@ -1203,6 +1228,7 @@ al_store_t *al_store_open(const al_store_options_t *opts, al_host_config_t *cfg,
         cfg->store.load_state = store_load_state;
     }
     /* Every launch identity check passed: only now repair the journal tail and the HEAD cache. */
+    if (s->is_new && !sync_surviving_entries(s, err)) goto fail;
     if (!repair_journal(s, err)) goto fail;
     head_check(s);
     al_host_observer_t obs = {.on_event = store_on_event, .user = s};

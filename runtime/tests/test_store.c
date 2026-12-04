@@ -2648,7 +2648,7 @@ static void test_store_identity(void)
 
 /* Store-only opens with a hook installed before any directory exists. */
 typedef struct dirsyncs {
-    unsigned mkdir, subdir;
+    unsigned mkdir, subdir, entry;
 } dirsyncs_t;
 
 static int dirsync_hook(void *user, const char *point)
@@ -2656,6 +2656,7 @@ static int dirsync_hook(void *user, const char *point)
     dirsyncs_t *c = user;
     if (strcmp(point, "store.mkdir.dirsync") == 0) c->mkdir++;
     if (strcmp(point, "store.subdir.dirsync") == 0) c->subdir++;
+    if (strcmp(point, "store.entry.dirsync") == 0) c->entry++;
     return hook(NULL, point);
 }
 
@@ -2676,6 +2677,23 @@ static bool open_store_only(const char *store, dirsyncs_t *c, const char **code)
     al_store_close(s);
     CHECK(rmdir(gen.p) == 0);
     return s != NULL;
+}
+
+/* The directories whose entries a store at dir may have left unsynced: the store
+ * itself, then the parent of dir and of each ancestor this user owns. */
+static unsigned owned_chain(const char *dir)
+{
+    path_t p;
+    snprintf(p.p, sizeof(p.p), "%s", dir);
+    unsigned n = 1;
+    struct stat st;
+    while (p.p[1] && lstat(p.p, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid()) {
+        char *slash = strrchr(p.p, '/');
+        if (slash == p.p) slash[1] = '\0';
+        else *slash = '\0';
+        n++;
+    }
+    return n;
 }
 
 /* store.preappend: (a) staged but unreferenced objects are ignored; (b) the sync of a
@@ -2770,6 +2788,53 @@ static void test_store_preappend(void)
             CHECK(al_host_generation(se.h) == 1);
             close_session(&se);
         }
+    }
+    /* (b.3) store.entry.dirsync: the leftovers of an open killed after creating an entry
+     * but before syncing its parent (EEXIST on the retry) are synced before the root
+     * commit: the store (artifacts/, checkpoints/, the journal), then the parent of the
+     * store and of every owned ancestor, here at least b, a, the test root and its
+     * parent. Once a commit exists, an open syncs nothing more. */
+    for (unsigned stage = 0; stage < 4; stage++) {
+        path_t root = new_dir("preappend-entry");
+        path_t dir = keep_path(P("%s/a/b/store", root.p));
+        CHECK(mkdir(P("%s/a", root.p), 0700) == 0);
+        if (stage >= 1) CHECK(mkdir(P("%s/a/b", root.p), 0700) == 0 && mkdir(dir.p, 0700) == 0);
+        if (stage >= 2)
+            CHECK(mkdir(P("%s/artifacts", dir.p), 0700) == 0 && mkdir(P("%s/checkpoints", dir.p), 0700) == 0);
+        if (stage >= 3) {
+            int fd = open(journal_of(dir.p), O_WRONLY | O_CREAT | O_EXCL, 0600);
+            CHECK(fd >= 0 && close(fd) == 0);
+        }
+        unsigned want = 3 + owned_chain(root.p); /* the store, b, a, then from the test root */
+        CHECK(want >= 5 && (stage == 0 || want == owned_chain(dir.p)));
+        const char *code;
+        dirsyncs_t c;
+        /* A failing barrier sync fails the open before anything is journaled; the
+         * retry syncs the whole chain again. */
+        for (int mode = AL_STORE_FAIL; stage == 3 && mode <= AL_STORE_FAIL_AFTER; mode++) {
+            for (unsigned skip = 0; skip < want; skip++) {
+                disarm();
+                arm("store.entry.dirsync", mode, skip);
+                c = (dirsyncs_t){0};
+                if (open_store_only(dir.p, &c, &code) || strcmp(code, "E_STORE_WRITE") != 0)
+                    FAIL("preappend.entry(mode %d, skip %u): open did not fail with E_STORE_WRITE (%s)", mode, skip,
+                         code);
+                CHECK(!armed_left() && c.entry == skip + 1 && c.mkdir == 0 && c.subdir == 0);
+                CHECK(size_of(journal_of(dir.p)) == 0);
+            }
+        }
+        disarm();
+        c = (dirsyncs_t){0};
+        if (!open_store_only(dir.p, &c, &code)) FAIL("preappend.entry(stage %u) failed: %s", stage, code);
+        if (c.entry != want || c.mkdir != (stage == 0 ? 2 : 0) || c.subdir != (stage < 2 ? 2 : 0))
+            FAIL("preappend.entry(stage %u) synced %u/%u/%u, want %u entries", stage, c.mkdir, c.subdir, c.entry,
+                 want);
+        open_ok(&se, dir.p, &(launch_t){.cell = "cell_counter_v1"});
+        CHECK(al_host_generation(se.h) == 1 && records_where(dir.p, "commit", NULL, 0) == 1);
+        close_session(&se);
+        c = (dirsyncs_t){0};
+        if (!open_store_only(dir.p, &c, &code)) FAIL("preappend.entry(stage %u) reopen failed: %s", stage, code);
+        CHECK(c.entry == 0 && c.mkdir == 0 && c.subdir == 0);
     }
 
     /* (c) Live state and grants after known pre-append failures of a widening patch. */

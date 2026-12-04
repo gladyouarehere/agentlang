@@ -129,7 +129,9 @@ typedef struct al_store al_store_t;
  * durable I/O step with a static point name such as "journal.append",
  * "journal.sync", "checkpoint.rename", "head.dirsync", "store.mkdir.dirsync"
  * (the parent of each store directory created) or "store.subdir.dirsync" (the
- * store after creating artifacts/ or checkpoints/). Return 0 to proceed,
+ * store after creating artifacts/ or checkpoints/), "store.entry.dirsync" (the
+ * store and its owned ancestors' parents, at an open before the root commit).
+ * Return 0 to proceed,
  * AL_STORE_FAIL to make the step fail without effect, or AL_STORE_FAIL_AFTER to
  * perform the step and then report failure (an uncertain outcome for journal
  * writes). "journal.torn" receives AL_STORE_FAIL to write only part of the line. */
