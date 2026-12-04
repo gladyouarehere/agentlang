@@ -66,3 +66,39 @@ fn snapshot_rollback_selects_an_older_generation_and_honors_the_trial_deadline()
     assert_eq!(first(), 12);
     t.json(&["stop", "window"], 0);
 }
+
+#[test]
+fn contextual_f32_spelling_changes_program_but_not_body_identity() {
+    let t = Tmp::new("float");
+    let mut identities = Vec::new();
+    for literal in ["1.0", "1.00000001"] {
+        let path = t.write("floats.al", &format!(
+            "struct State {{ value: f32 }}
+             cell floats {{ state: State; }}
+             fn floats.init() -> State {{ return State {{ value: {literal} }}; }}
+             fn floats.step(inout s: State, dt: f64) -> void {{}}",
+        ));
+        let path = path.to_str().unwrap();
+        let checked = t.json(&["check", path], 0);
+        let hash = checked["result"]["ir_hash"].as_str().unwrap();
+        let formatted = t.json(&["fmt", path], 0);
+        let text = formatted["result"]["text"].as_str().unwrap();
+        assert!(text.contains(&format!("value: {literal} ")), "{text}");
+
+        let Some(started) = start(&t, path, &["--paused"]) else { return skip_note(); };
+        let target = started["id"].as_str().unwrap();
+        let live = t.json(&["source", target], 0);
+        assert_eq!(live["result"]["text"], text);
+        assert_eq!(live["result"]["ir_hash"], hash);
+        t.write("live.al", live["result"]["text"].as_str().unwrap());
+        t.json(&["fmt", "live.al", "--check"], 0);
+        assert_eq!(t.json(&["check", "live.al"], 0)["result"]["ir_hash"], hash);
+
+        let inspect = t.json(&["inspect", target], 0);
+        let body = inspect["result"]["manifest"]["functions"]["floats.init"]["body_hash"].as_str().unwrap();
+        identities.push((hash.to_owned(), body.to_owned()));
+        t.json(&["stop", target], 0);
+    }
+    assert_ne!(identities[0].0, identities[1].0);
+    assert_eq!(identities[0].1, identities[1].1);
+}

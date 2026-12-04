@@ -13,7 +13,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-f32a0c](.tickets/tk-f32a0c.md) | open | high | task | Requalify the v0.1 release candidate at one post-fix commit |  |
 | [tk-73aac6](.tickets/tk-73aac6.md) | open | medium | task | Decide whether --snapshots N counts commits or available snapshots |  |
 | [tk-d546b4](.tickets/tk-d546b4.md) | open | medium | bug | Validate complete durable event records on store open |  |
-| [tk-04e1c9](.tickets/tk-04e1c9.md) | open | medium | task | Specify contextual f32 presentation as part of program identity |  |
 | [tk-13cdfa](.tickets/tk-13cdfa.md) | open | medium | task | Settle derived composite conversions for Handle retargeting |  |
 | [tk-2c6613](.tickets/tk-2c6613.md) | open | medium | task | Inject independent host-side snapshot restore allocation failure |  |
 | [tk-4b79c2](.tickets/tk-4b79c2.md) | in_progress | medium | bug | Do not discard a valid embedded manifest at the request size boundary | claude until 2026-12-04T18:30:15Z |
@@ -33,7 +32,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-581455](.tickets/tk-581455.md) | open | low | improvement | Separate remaining Clang particle-handle and representation cost before optimizing |  |
 | [tk-766da5](.tickets/tk-766da5.md) | open | low | improvement | Resolve the recursive calls benchmark budget without weakening entry or overflow checks |  |
 | [tk-b309d4](.tickets/tk-b309d4.md) | open | low | improvement | Track stack addresses copied into general registers in host stack qualification |  |
-| [tk-665e4d](.tickets/tk-665e4d.md) | open | low | bug | Handle legal deep IR on standard Rust debug worker stacks |  |
 
 ## Closed tickets
 
@@ -151,6 +149,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-783682](.tickets/tk-783682.md) | done | medium | bug | Reclaim abandoned local arenas even under cleanup allocation pressure |  |
 | [tk-a2494c](.tickets/tk-a2494c.md) | done | medium | bug | Retain full accepted exec source in durable history and skipped&#95;exec |  |
 | [tk-e6a783](.tickets/tk-e6a783.md) | done | medium | bug | Report the probationary instance tick on candidate failure |  |
+| [tk-04e1c9](.tickets/tk-04e1c9.md) | done | medium | task | Specify contextual f32 presentation as part of program identity |  |
 | [tk-1c9c1b](.tickets/tk-1c9c1b.md) | done | medium | bug | Report overflow of an inferred array layout during ordinary checking |  |
 | [tk-4af212](.tickets/tk-4af212.md) | done | medium | task | Do not round integer expectations in the native conformance oracle |  |
 | [tk-a991b4](.tickets/tk-a991b4.md) | done | medium | bug | Charge the counted-string descriptor in the source frame budget |  |
@@ -172,3 +171,4 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-35cb33](.tickets/tk-35cb33.md) | done | low | bug | Remove the unneeded mut in compiler/crates/al-cli/tests/cli.rs |  |
 | [tk-dcffa5](.tickets/tk-dcffa5.md) | done | low | bug | test&#95;guard: test&#95;fast&#95;path CPU-time bound fails under ASan on a loaded machine |  |
 | [tk-69f0da](.tickets/tk-69f0da.md) | done | low | task | Spec: state the unit of the history entry timestamp (DESIGN.md §7.6, §8.2) |  |
+| [tk-665e4d](.tickets/tk-665e4d.md) | done | low | bug | Handle legal deep IR on standard Rust debug worker stacks |  |
