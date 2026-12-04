@@ -469,15 +469,11 @@ static void visitor_order(const state *s)
     assert(al_reflect_walk_arenas(table, GRID, s->grid, record_arena, &log) && log.n == 0);
 }
 
-typedef struct { void *keep[16]; size_t n; } keep_list;
-
-static bool collect_buffers(const al_arena_t *arena, uint32_t elem, void *user)
+static bool keep_buffers(const al_arena_t *arena, uint32_t elem, void *user)
 {
     (void)elem;
-    keep_list *k = user;
-    assert(k->n + 2 <= 16);
-    k->keep[k->n++] = arena->slots;
-    k->keep[k->n++] = arena->gens;
+    al_domain_keep_block(user, arena->slots, false);
+    al_domain_keep_block(user, arena->gens, false);
     return true;
 }
 
@@ -500,14 +496,13 @@ static void clone_domain_release(const state *s, const al_domain_t *source_domai
     /* An abandoned allocation is reclaimed; the clone's referenced buffers stay. */
     void *stray = al_domain_alloc(d, 100, 8);
     assert(stray && al_domain_count(d) == 5);
-    keep_list k = {.n = 0};
-    assert(al_reflect_walk_arenas(types, STATE, &copy, collect_buffers, &k) && k.n == 4);
-    assert(al_domain_retain_only(d, k.keep, k.n) == 1);
+    assert(al_reflect_walk_arenas(types, STATE, &copy, keep_buffers, d));
+    assert(al_domain_release_unkept(d) == 1);
     assert(al_domain_count(d) == 4 && al_domain_bytes(d) == clone_bytes);
     validate_state(&copy, true);
 
     /* Releasing everything brings the tally to zero without touching the source. */
-    assert(al_domain_retain_only(d, NULL, 0) == 4);
+    assert(al_domain_release_unkept(d) == 4);
     assert(al_domain_count(d) == 0 && al_domain_bytes(d) == 0);
     al_domain_destroy(d);
     assert(al_domain_bytes(source_domain) == source_bytes);
