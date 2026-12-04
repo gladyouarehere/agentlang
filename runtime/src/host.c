@@ -2,6 +2,7 @@
 #define _DEFAULT_SOURCE /* MAP_ANONYMOUS and MAP_STACK for the cell-thread stack */
 #include "agentlang_host.h"
 #include "agentlang_host_base.h"
+#include "agentlang_native.h"
 #include "agentlang_platform.h"
 #include "agentlang_reflect.h"
 
@@ -596,38 +597,38 @@ static bool grants_union(char *const *base, uint32_t nb, const char *const *extr
 
 /* ==== Guarded invocation ==================================================== */
 
-static al_domain_t *ctx_domain(al_ctx_t *ctx)
+AL_SERVICE static al_domain_t *ctx_domain(al_ctx_t *ctx)
 {
     return ((al_ctx_host_t *)ctx->host)->domain;
 }
 
-static void api_arena_init(al_ctx_t *ctx, al_arena_t *a, uint32_t size, uint32_t align)
+AL_SERVICE static void api_arena_init(al_ctx_t *ctx, al_arena_t *a, uint32_t size, uint32_t align)
 {
     (void)ctx;
     al_arena_init_in(a, size, align);
 }
 
-static void api_arena_destroy(al_ctx_t *ctx, al_arena_t *a)
+AL_SERVICE static void api_arena_destroy(al_ctx_t *ctx, al_arena_t *a)
 {
     al_arena_destroy_in(ctx_domain(ctx), a);
 }
 
-static al_handle_t api_arena_alloc(al_ctx_t *ctx, al_arena_t *a, const void *elem, uint32_t size,
-                                   uint32_t site)
+AL_SERVICE static al_handle_t api_arena_alloc(al_ctx_t *ctx, al_arena_t *a, const void *elem,
+                                              uint32_t size, uint32_t site)
 {
     al_handle_t h;
     if (!al_arena_alloc_in(ctx_domain(ctx), a, elem, size, &h)) al_guard_trap(ctx, AL_TRAP_OOM, site);
     return h;
 }
 
-static bool api_arena_free(al_ctx_t *ctx, al_arena_t *a, al_handle_t h)
+AL_SERVICE static bool api_arena_free(al_ctx_t *ctx, al_arena_t *a, al_handle_t h)
 {
     (void)ctx;
     return al_arena_free_in(a, h);
 }
 
-static void api_arena_clone_shape(al_ctx_t *ctx, const al_arena_t *src, al_arena_t *dst,
-                                  uint32_t size, uint32_t align, uint32_t site)
+AL_SERVICE static void api_arena_clone_shape(al_ctx_t *ctx, const al_arena_t *src, al_arena_t *dst,
+                                             uint32_t size, uint32_t align, uint32_t site)
 {
     if (!al_arena_clone_shape_in(ctx_domain(ctx), src, dst, size, align))
         al_guard_trap(ctx, AL_TRAP_OOM, site);
@@ -658,31 +659,31 @@ typedef struct call {
 /* One dispatch entry per descriptor function, with no switch: the qualified
  * native closure (runtime/qualification/check.py) bounds each entry's frame up
  * to its indirect call into the cell, and a jump table would hide that edge. */
-static void call_init(al_ctx_t *ctx, void *arg)
+AL_SERVICE static void call_init(al_ctx_t *ctx, void *arg)
 {
     call_t *c = arg;
     c->d->init(ctx, c->state);
 }
 
-static void call_step(al_ctx_t *ctx, void *arg)
+AL_SERVICE static void call_step(al_ctx_t *ctx, void *arg)
 {
     call_t *c = arg;
     c->d->step(ctx, c->state, c->dt);
 }
 
-static void call_inv(al_ctx_t *ctx, void *arg)
+AL_SERVICE static void call_inv(al_ctx_t *ctx, void *arg)
 {
     call_t *c = arg;
     c->violated = c->d->check_invariants(ctx, c->input);
 }
 
-static void call_migrate(al_ctx_t *ctx, void *arg)
+AL_SERVICE static void call_migrate(al_ctx_t *ctx, void *arg)
 {
     call_t *c = arg;
     c->d->migrate(ctx, c->input, c->state);
 }
 
-static void call_destroy(al_ctx_t *ctx, void *arg)
+AL_SERVICE static void call_destroy(al_ctx_t *ctx, void *arg)
 {
     call_t *c = arg;
     c->d->destroy(ctx, c->state);

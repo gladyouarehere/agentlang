@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 #define _DEFAULT_SOURCE
 #include "agentlang_mem.h"
+#include "agentlang_native.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -49,7 +50,7 @@ static void unlink_block(al_domain_t *domain, al_block_t *block) {
 static void unmap_blocks(al_block_t *block) {
     while (block) {
         al_block_t *next = block->next;
-        munmap(block, block->cap);
+        AL_SYS_MUNMAP(block, block->cap);
         block = next;
     }
 }
@@ -103,7 +104,7 @@ void *al_domain_realloc(al_domain_t *domain, void *ptr, size_t size, size_t alig
     if (size > SIZE_MAX - AL_MAX_OFFSET - page) return NULL;
     const size_t need = AL_MAX_OFFSET + size;
     const size_t len = need + (page - need % page) % page;
-    void *map = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void *map = AL_SYS_MMAP(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (map == MAP_FAILED) return NULL;
 
     al_block_t *fresh = map;
@@ -117,7 +118,7 @@ void *al_domain_realloc(al_domain_t *domain, void *ptr, size_t size, size_t alig
     if (block) {
         fresh->next = block->next;
         fresh->link = block->link;
-        munmap(block, block->cap);
+        AL_SYS_MUNMAP(block, block->cap);
     } else {
         fresh->next = domain->head;
         fresh->link = &domain->head;
@@ -133,7 +134,7 @@ void al_domain_free(al_domain_t *domain, void *ptr) {
     if (!ptr) return;
     al_block_t *block = block_of(domain, ptr);
     unlink_block(domain, block);
-    munmap(block, block->cap);
+    AL_SYS_MUNMAP(block, block->cap);
 }
 
 size_t al_domain_bytes(const al_domain_t *domain) {

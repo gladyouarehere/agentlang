@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "agentlang_guard.h"
 #include "agentlang_host_base.h"
+#include "agentlang_native.h"
 #include "agentlang_platform.h"
 
 #include <pthread.h>
@@ -29,7 +30,7 @@ struct al_guard {
     _Atomic uint32_t grace_ms;
     uint64_t escalate_at;
     stack_t alt, previous_alt;
-    sigjmp_buf landing;
+    al_landing_t landing;
     sigset_t interrupted_mask;
     volatile sig_atomic_t signo, forced, smashed;
     uint32_t code, site;
@@ -62,7 +63,7 @@ static void backstop(int signo, siginfo_t *info, void *context)
         g->signo = signo;
         g->forced = forced;
         atomic_store(&tainted, true);
-        siglongjmp(g->landing, 1);
+        AL_LANDING_JUMP(g->landing);
     }
     if (forced) return; /* Delivery raced with a completed call. */
     struct sigaction def = { .sa_handler = SIG_DFL };
@@ -246,16 +247,16 @@ bool al_guard_request(al_guard_t *g, uint32_t flags)
     return running;
 }
 
-_Noreturn void al_guard_trap(al_ctx_t *ctx, uint32_t code, uint32_t site)
+AL_LANDING_JUMPER _Noreturn void al_guard_trap(al_ctx_t *ctx, uint32_t code, uint32_t site)
 {
     al_guard_t *g = ((al_ctx_host_t *)ctx->host)->guard;
     atomic_store(&g->jump_ready, false);
     g->code = code;
     g->site = site;
-    siglongjmp(g->landing, 1);
+    AL_LANDING_JUMP(g->landing);
 }
 
-void al_guard_stack_smash(void)
+AL_LANDING_JUMPER void al_guard_stack_smash(void)
 {
     al_guard_t *g = atomic_load(&owner);
     if (!g || !atomic_exchange(&g->jump_ready, false)) return;
@@ -263,18 +264,18 @@ void al_guard_stack_smash(void)
     g->signo = SIGABRT;
     g->smashed = 1;
     atomic_store(&tainted, true);
-    siglongjmp(g->landing, 1);
+    AL_LANDING_JUMP(g->landing);
 }
 
-void al_guard_safepoint(al_ctx_t *ctx, uint32_t site)
+AL_SERVICE void al_guard_safepoint(al_ctx_t *ctx, uint32_t site)
 {
     uint32_t flags = atomic_exchange(&ctx->poll, 0);
     if (flags & AL_POLL_DEADLINE) al_guard_trap(ctx, AL_TRAP_DEADLINE, site);
     if (flags & AL_POLL_INTERRUPT) al_guard_trap(ctx, AL_TRAP_INTERRUPT, site);
 }
 
-void al_guard_run(al_guard_t *g, al_guard_fn fn, void *arg, uint32_t deadline_ms,
-                  al_guard_result_t *out)
+AL_SERVICE void al_guard_run(al_guard_t *g, al_guard_fn fn, void *arg, uint32_t deadline_ms,
+                             al_guard_result_t *out)
 {
     uint64_t start = now_ns();
     uint64_t epoch = atomic_load(&g->epoch) + 1;
@@ -287,7 +288,7 @@ void al_guard_run(al_guard_t *g, al_guard_fn fn, void *arg, uint32_t deadline_ms
         period = period < WATCH_MIN_NS ? WATCH_MIN_NS : period > WATCH_MAX_NS ? WATCH_MAX_NS : period;
         atomic_store_explicit(&g->period, period, memory_order_relaxed);
     }
-    if (sigsetjmp(g->landing, 0) == 0) {
+    if (AL_LANDING_SET(g->landing) == 0) {
         atomic_store(&g->jump_ready, true);
         atomic_store(&g->deadline, deadline_ms ? start + NS_PER_MS * deadline_ms : 0);
         atomic_store(&g->ctx->poll, 0);

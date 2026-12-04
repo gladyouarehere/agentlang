@@ -36,6 +36,14 @@ DISPATCH = ('call_init', 'call_step', 'call_inv', 'call_migrate', 'call_destroy'
 # Entry points through which a frame registers a cancellation cleanup handler.
 CLEANUP = {'__pthread_register_cancel', '__pthread_register_cancel_defer', '_pthread_cleanup_push',
            '_pthread_cleanup_push_defer', '__pthread_cleanup_push', '__libc_cleanup_push_defer'}
+# The guard's functions that take the landing armed by al_guard_run. In a
+# sanitizer host they do so with __builtin_longjmp (include/agentlang_native.h):
+# a load of %rsp from memory, which ends the path like glibc's __longjmp.
+LANDING_JUMPS = ('al_guard_trap', 'al_guard_stack_smash')
+# Entry points of sanitizer runtimes. The dispatcher's frame must not call
+# them: such a call (for example __asan_handle_no_return before its trap) runs
+# on the cell stack outside every bound.
+SANITIZER = ('__asan_', '__ubsan_', '__sanitizer_', '__lsan_', '__msan_', '__tsan_', '__hwasan_')
 # Used only where callees are not followed, to stop after a call.
 NORETURN = {'al_guard_trap', 'siglongjmp', 'longjmp', '_longjmp', 'abort', '_exit', '_Exit', 'exit',
             '__stack_chk_fail', '__assert_fail', 'pthread_exit'}
@@ -146,10 +154,17 @@ class Image:
                 prev = addr
         self.sorted_starts = sorted(self.starts)
         self.symbols = {name: addr for addr, name in self.starts.items()}
-        self.defined, self.wanted = {}, {}
+        # defined: (name, version) -> (address, type), where version None
+        # stands for the default (or only) definition. unversioned: the
+        # definitions without a version, which also satisfy a versioned
+        # reference (this is how interposers such as sanitizer runtimes bind).
+        self.defined, self.unversioned, self.wanted = {}, {}, {}
         if self.build_id == 'test':
             return
-        for line in run('readelf', '-W', '--dyn-syms', str(path)).splitlines():
+        self.symbols_from(run('readelf', '-W', '--dyn-syms', str(path)))
+
+    def symbols_from(self, text):
+        for line in text.splitlines():
             f = line.split()
             if len(f) < 8 or not f[0].endswith(':') or f[3] not in ('FUNC', 'IFUNC', 'OBJECT', 'NOTYPE'):
                 continue
@@ -159,9 +174,17 @@ class Image:
             if f[6] == 'UND':
                 self.wanted[name] = version
             elif f[4] in ('GLOBAL', 'WEAK'):
-                self.defined[(name, version)] = (int(f[1], 16), f[3])
+                hit = (int(f[1], 16), f[3])
+                self.defined[(name, version)] = hit
+                if version is None:
+                    self.unversioned[name] = hit
                 if default or version is None:
-                    self.defined.setdefault((name, None), (int(f[1], 16), f[3]))
+                    self.defined.setdefault((name, None), hit)
+
+    def definition(self, name, version):
+        """What this object binds a reference to name@version to, as ld.so
+        does: the exact version, or a definition without a version."""
+        return self.defined.get((name, version)) or self.unversioned.get(name)
 
     def where(self, addr):
         i = bisect.bisect_right(self.sorted_starts, addr) - 1
@@ -184,7 +207,7 @@ class Checker:
     def __init__(self, images):
         self.images = images  # global lookup scope: the executable first
         self.memo, self.active = {}, set()
-        self.plt_names, self.reviewed = set(), set()
+        self.plt_names, self.reviewed, self.landings = set(), set(), set()
 
     def resolve(self, image, label):
         name = label.split('@plt')[0]
@@ -192,7 +215,7 @@ class Checker:
             raise Unbounded(f'IRELATIVE (IFUNC) call {label} in {image.name}')
         version = image.wanted.get(name)
         for candidate in self.images:
-            hit = candidate.defined.get((name, version))
+            hit = candidate.definition(name, version)
             if hit:
                 addr, kind = hit
                 if kind == 'IFUNC':
@@ -297,7 +320,8 @@ class Checker:
                 tgt, name = self.target(image, args[0] if args else '')
                 if tgt is None:
                     raise Unbounded(f'unresolved call at {here}: {text}')
-                out['calls'].append({'at': here, 'depth': d, 'rbp': rbp, 'image': tgt[0], 'addr': tgt[1]})
+                out['calls'].append({'at': here, 'depth': d, 'rbp': rbp, 'image': tgt[0], 'addr': tgt[1],
+                                     'name': name})
                 if follow_calls:
                     child, returns = self.bound(*tgt)
                     out['bound'] = max(out['bound'], d + 8 + child)
@@ -351,6 +375,13 @@ class Checker:
                 continue
             if READ_ONLY.match(op):
                 succ(d)
+                continue
+            if (dest == '%rsp' and op in ('mov', 'movq') and '(' in args[0] and image is self.images[0]
+                    and image.starts.get(image.function(addr)) in LANDING_JUMPS):
+                # __builtin_longjmp to the landing of al_guard_run, whose frame
+                # is shallower than every running service: nothing below the
+                # current %rsp is used after this load.
+                self.landings.add(here)
                 continue
             if dest in RSP:
                 imm = re.fullmatch(r'\$(0x[0-9a-f]+)', args[0]) if len(args) == 2 else None
@@ -418,6 +449,9 @@ def dispatch(checker, exe):
     if unknown:
         raise Unbounded(f'unqualified guard entries: {sorted(unknown)}')
     guard = checker.interpret(exe, exe.addr('al_guard_run'), follow_calls=False, cell_edges=True)
+    instrumented = sorted({c['name'] for c in guard['calls'] if c['name'].startswith(SANITIZER)})
+    if instrumented:
+        raise Unbounded(f'al_guard_run calls the sanitizer runtime: {instrumented}')
     calls = [c for c in guard['cell'] if c['kind'] == 'call']
     if not calls or any(c['rbp'] is None for c in calls) or len(calls) != len(guard['cell']):
         raise Unbounded('al_guard_run must call its entry indirectly below an established frame pointer')
@@ -484,6 +518,7 @@ def qualify(host):
         'services_bytes': services, 'unbounded': reasons, 'over_budget': over,
         'reviewed_edges': [{'object': o, 'build_id': b, 'address': hex(a), 'kind': k,
                             'reason': REVIEWED[(b, a)][1]} for o, b, a, k in sorted(checker.reviewed)],
+        'landing_jumps': sorted(checker.landings),
         'imports_bound': sorted(checker.plt_names),
         'code': None if admitted else 'E_TARGET_UNSUPPORTED',
     }

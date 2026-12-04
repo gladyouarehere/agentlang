@@ -91,6 +91,65 @@ class InterpretationTest(unittest.TestCase):
         finally:
             del check.REVIEWED[(build, 0x1000)]
 
+    def test_landing_jump_only_in_the_guards_jumpers(self):
+        # __builtin_longjmp in a sanitizer host: the load of %rsp ends the path.
+        jump = ['push   %rbp', 'mov    %rsp,%rbp', 'mov    0xa8(%rax),%rcx', 'mov    0x10(%rdx),%rsp',
+                'mov    %rax,%rbp', 'jmp    *%rcx']
+        for name in check.LANDING_JUMPS:
+            with self.subTest(name):
+                self.assertEqual(bound({name: jump}, root=name), 8 + RED_ZONE)
+        with self.assertRaises(Unbounded):
+            bound({'entry': jump})
+        # Only in the executable itself, not in a shared object it loads.
+        exe, lib = image({'entry': ['ret']}), image({'al_guard_trap': jump})
+        with self.assertRaises(Unbounded):
+            Checker([exe, lib]).bound(lib, lib.addr('al_guard_trap'))
+
+    def test_unversioned_definition_interposes(self):
+        # A sanitizer runtime defines mmap without a version; ld.so binds the
+        # executable's mmap@GLIBC_2.2.5 to it, ahead of libc.
+        def dynsym(*rows):
+            return '\n'.join(f'{i}: {addr:016x} 0 FUNC {bind} DEFAULT {ndx} {name}'
+                             for i, (addr, bind, ndx, name) in enumerate(rows, 1))
+        exe = image({'entry': ['call   2000 <mmap@plt>', 'ret']})
+        exe.symbols_from(dynsym((0, 'GLOBAL', 'UND', 'mmap@GLIBC_2.2.5')))
+        asan = image({'mmap': ['jmp    *0x10(%rip)']})
+        asan.name = 'libasan.so.8'
+        asan.symbols_from(dynsym((asan.addr('mmap'), 'WEAK', '13', 'mmap')))
+        libc = image({'mmap': ['ret']})
+        libc.name = 'libc.so.6'
+        libc.symbols_from(dynsym((libc.addr('mmap'), 'GLOBAL', '13', 'mmap@@GLIBC_2.2.5')))
+        self.assertEqual(Checker([exe, libc]).bound(exe, exe.addr('entry'))[0], 8 + RED_ZONE)
+        with self.assertRaises(Unbounded):
+            Checker([exe, asan, libc]).bound(exe, exe.addr('entry'))
+        # A definition of another version does not bind.
+        other = image({'mmap': ['jmp    *0x10(%rip)']})
+        other.name = 'libother.so'
+        other.symbols_from(dynsym((other.addr('mmap'), 'GLOBAL', '13', 'mmap@@OTHER_1.0')))
+        self.assertEqual(Checker([exe, other, libc]).bound(exe, exe.addr('entry'))[0], 8 + RED_ZONE)
+
+    def test_dispatcher_may_not_enter_a_sanitizer_runtime(self):
+        fns = {'al_guard_run': ['push   %rbp', 'mov    %rsp,%rbp', 'call   *%rax',
+                                'call   <__asan_handle_no_return>', 'call   <al_guard_trap>'],
+               '__asan_handle_no_return': ['ret'], 'al_guard_trap': ['ud2']}
+        for entry in check.DISPATCH:
+            fns[entry] = ['jmp    *0x8(%rsi)']
+        img = image(fns)
+        sites = check.dispatch_sites
+        check.dispatch_sites = lambda: set(check.DISPATCH)
+        try:
+            with self.assertRaisesRegex(Unbounded, 'sanitizer runtime'):
+                check.dispatch(Checker([img]), img)
+            fns['al_guard_run'].remove('call   <__asan_handle_no_return>')
+            img = image(fns)
+            self.assertEqual(check.dispatch(Checker([img]), img), (8 + RED_ZONE, 8 + RED_ZONE))
+            # An entry the sources pass that DISPATCH does not know is an unknown edge.
+            check.dispatch_sites = lambda: set(check.DISPATCH) | {'call_unknown'}
+            with self.assertRaisesRegex(Unbounded, 'unqualified guard entries'):
+                check.dispatch(Checker([img]), img)
+        finally:
+            check.dispatch_sites = sites
+
     def test_record_lists_identity_and_every_service(self):
         text = record({'host_build_id': 'aa', 'loaded_build_ids': {'libc.so.6': 'bb'},
                        'limit_bytes': LIMIT, 'services_bytes': {'trap': 240, 'dispatch': 560}})
