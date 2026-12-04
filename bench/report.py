@@ -82,14 +82,17 @@ def validate(doc, mode):
     for g in guard:
         where = "guard[%s]" % g["compiler"]
         for k in ("ns_per_call", "wall_ns_per_call"):
-            need(g, k, where, "num")
-        check_budget(g, "budget_ns", where)
-        basis = need(g, "budget_basis", where)
-        if basis == "max_clock":
-            for k in ("cpu_mhz", "cpu_max_mhz", "cycles_per_call", "ns_at_max_clock"):
-                need(g, k, where, "num")
-        elif basis != "measured":
-            raise Invalid("%s: unknown budget_basis %r" % (where, basis))
+            stats = need(g, k, where, "stat")
+            for bound in ("min", "max"):
+                need(stats, bound, where + "." + k, "num")
+        for key in ("abi_version", "calls_per_sample", "samples"):
+            need(g, key, where, "num")
+        if need(g, "budget_basis", where) != "thread_cpu":
+            raise Invalid("%s: expected thread_cpu budget_basis" % where)
+        reference = need(g, "reference", where)
+        if not isinstance(reference, bool) or (reference and mode == "quick"):
+            raise Invalid("%s: invalid reference condition" % where)
+        check_budget(g, "budget_ns", where, scored=reference)
     states = states_for(mode)
     clone = need(doc, "snapshot_clone", "document")
     for s in states:
@@ -186,14 +189,12 @@ def table(doc):
             ok(r["within_budget"])))
     out.append("")
     for g in doc["guard"]:
-        if g.get("budget_basis") == "max_clock":
-            out.append("Guard cost (%s): %.0f cycles per guarded call = %.1f ns at the %.0f MHz maximum clock "
-                       "(budget %d ns: %s); measured %.1f ns at %.0f MHz" % (
-                           g["compiler"], g["cycles_per_call"], g["ns_at_max_clock"], g["cpu_max_mhz"],
-                           g["budget_ns"], ok(g["within_budget"]), g["ns_per_call"], g["cpu_mhz"]))
-        else:
-            out.append("Guard cost (%s): %.1f ns per guarded call (budget %d ns: %s)" % (
-                g["compiler"], g["ns_per_call"], g["budget_ns"], ok(g["within_budget"])))
+        times = ["%s %.3f / %.3f [%.3f–%.3f]" % (label, s["median"], s["p95"], s["min"], s["max"])
+                 for label, s in (("CPU", g["ns_per_call"]), ("wall", g["wall_ns_per_call"]))]
+        verdict = ("≤ %d ns: %s" % (g["budget_ns"], ok(g["within_budget"]))
+                   if g["reference"] else "not a reference measurement")
+        out.append("Guard (%s), ns/call median / p95 [min–max]: %s; %s; %s" %
+                   (g["compiler"], *times, verdict))
     out.append("")
     out.append("Patch latency in ms (median / p95)")
     out.append("%-10s %-7s %15s %15s %15s %17s %15s  %s" % (
