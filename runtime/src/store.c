@@ -1306,6 +1306,7 @@ static bool checkpoint_file(al_store_t *s, uint64_t seq, const al_cell_descripto
     if (!ok) {
         int e = errno;
         unlink(tmp);
+        unlink(final); /* renamed before a later step failed: no record names this seq yet */
         if (fd >= 0 && !encoded && ae.code && strcmp(ae.code, "E_IO") != 0)
             failf(err, ae.code, "cannot encode the checkpoint: %s", ae.reason);
         else

@@ -40,6 +40,9 @@
 #define IR_CI2 H64("c0020002")  /* init violates the invariant */
 #define IR_CL H64("ce1ce1ce")   /* logging counter (destroy logs) */
 #define IR_CL2 H64("ce2ce2ce")  /* base CL: step logs, then traps */
+#define IR_S1 H64("5e015e01")   /* store: init sets count 2 */
+#define IR_S2 H64("5e025e02")   /* base S1: migration count + 1 (same state type) */
+#define IR_S3 H64("5e035e03")   /* base S2: migration count * 2 (same state type) */
 
 /* Program hashes of the flock family. */
 #define IR_F1 H64("f1f1f1f1")   /* base: arena of points */
@@ -96,10 +99,10 @@
 #define COUNTER_STEP STEP_PLAIN
 #endif
 #ifndef COUNTER_INIT
-#define COUNTER_INIT 0 /* 1: traps, 2: step_size 0 */
+#define COUNTER_INIT 0 /* 1: traps, 2: step_size 0, 3: count 2 */
 #endif
 #ifndef COUNTER_MIGRATE
-#define COUNTER_MIGRATE 0 /* 1: repair (+100), 2: traps */
+#define COUNTER_MIGRATE 0 /* 1: repair (+100), 2: traps, 3: count + 1, 4: count * 2 */
 #endif
 #ifndef COUNTER_MIGRATE_FROM
 #if COUNTER_MIGRATE
@@ -234,6 +237,8 @@ static void al_ce_7_counter_init(al_ctx_t *ctx, void *out)
     al_trap(ctx, AL_TRAP_ASSERT, S_INIT_ASSERT);
 #elif COUNTER_INIT == 2
     v_s.f_step_size = 0;
+#elif COUNTER_INIT == 3
+    v_s.f_count = 2;
 #endif
     *(al_t_CounterState *)out = v_s;
 }
@@ -284,7 +289,13 @@ static void al_mg_counter(al_ctx_t *ctx, const void *old_state, void *new_state)
     al_trap(ctx, AL_TRAP_ASSERT, S_MIG_ASSERT);
 #endif
     *v_new = *v_old;
+#if COUNTER_MIGRATE == 3
+    v_new->f_count = al_add_i64(ctx, v_old->f_count, 1, S_MIG_ADD);
+#elif COUNTER_MIGRATE == 4
+    v_new->f_count = al_mul_i64(ctx, v_old->f_count, 2, S_MIG_ADD);
+#else
     v_new->f_count = al_add_i64(ctx, v_old->f_count, 100, S_MIG_ADD);
+#endif
 }
 #endif
 
