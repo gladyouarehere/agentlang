@@ -1,0 +1,870 @@
+{
+  "model": "tests/model/managed_control.py",
+  "traces": [
+    {
+      "name": "verify-approve-commit",
+      "config": "all",
+      "description": "Verify-only read, pending grant, exact approval; the grant becomes a cell grant only with the host commit.",
+      "steps": [
+        "agent:verify:G",
+        "daemon:reply:agent:verify:G",
+        "agent:submit:G",
+        "daemon:submit:G",
+        "daemon:ledger-sync",
+        "daemon:reply:agent:submit:G",
+        "operator:approve:G",
+        "daemon:approve:G",
+        "daemon:ledger-sync",
+        "daemon:dispatch:G",
+        "host:recv:G",
+        "host:tick:G",
+        "host:write:G",
+        "host:sync:G",
+        "daemon:host-reply:G",
+        "daemon:ledger-sync",
+        "daemon:reply:operator:approve:G",
+        "agent:proposal:G",
+        "daemon:reply:agent:proposal:G"
+      ],
+      "expect": {
+        "replies": [
+          [
+            "agent",
+            "verify",
+            "G",
+            "verified:Q:log"
+          ],
+          [
+            "agent",
+            "submit",
+            "G",
+            "pending"
+          ],
+          [
+            "operator",
+            "approve",
+            "G",
+            "committed:2"
+          ],
+          [
+            "agent",
+            "proposal",
+            "G",
+            "committed:2"
+          ]
+        ],
+        "journal": [
+          [
+            1,
+            null,
+            "P",
+            [],
+            null,
+            41
+          ],
+          [
+            2,
+            1,
+            "Q",
+            [
+              "log"
+            ],
+            "G",
+            51
+          ]
+        ],
+        "ledger": [
+          [
+            "pending",
+            "G",
+            null
+          ],
+          [
+            "dispatching",
+            "G",
+            null
+          ],
+          [
+            "committed",
+            "G",
+            2
+          ]
+        ],
+        "dispatched": {
+          "R": 0,
+          "G": 1,
+          "S": 0
+        }
+      }
+    },
+    {
+      "name": "deny-then-approve",
+      "config": "all",
+      "description": "Denial is recorded before it is reported; a later approval reports the recorded decision and grants nothing.",
+      "steps": [
+        "agent:submit:G",
+        "daemon:submit:G",
+        "daemon:ledger-sync",
+        "daemon:reply:agent:submit:G",
+        "operator:deny:G",
+        "daemon:deny:G",
+        "daemon:ledger-sync",
+        "daemon:reply:operator:deny:G",
+        "operator:approve:G",
+        "daemon:reply:operator:approve:G",
+        "agent:proposal:G",
+        "daemon:reply:agent:proposal:G"
+      ],
+      "expect": {
+        "replies": [
+          [
+            "agent",
+            "submit",
+            "G",
+            "pending"
+          ],
+          [
+            "operator",
+            "deny",
+            "G",
+            "denied"
+          ],
+          [
+            "operator",
+            "approve",
+            "G",
+            "denied"
+          ],
+          [
+            "agent",
+            "proposal",
+            "G",
+            "denied"
+          ]
+        ],
+        "journal": [
+          [
+            1,
+            null,
+            "P",
+            [],
+            null,
+            41
+          ]
+        ],
+        "ledger": [
+          [
+            "pending",
+            "G",
+            null
+          ],
+          [
+            "denied",
+            "G",
+            null
+          ]
+        ],
+        "dispatched": {
+          "R": 0,
+          "G": 0,
+          "S": 0
+        }
+      }
+    },
+    {
+      "name": "pending-to-stale",
+      "config": "all",
+      "description": "A grant-free repair advances the base while G is pending; approval rechecks the base and fails G as stale.",
+      "steps": [
+        "agent:submit:G",
+        "daemon:submit:G",
+        "daemon:ledger-sync",
+        "daemon:reply:agent:submit:G",
+        "agent:submit:R",
+        "daemon:submit:R",
+        "daemon:ledger-sync",
+        "daemon:dispatch:R",
+        "host:recv:R",
+        "host:tick:R",
+        "host:write:R",
+        "host:sync:R",
+        "daemon:host-reply:R",
+        "daemon:ledger-sync",
+        "daemon:reply:agent:submit:R",
+        "operator:approve:G",
+        "daemon:approve-stale:G",
+        "daemon:ledger-sync",
+        "daemon:reply:operator:approve:G",
+        "agent:proposal:G",
+        "daemon:reply:agent:proposal:G"
+      ],
+      "expect": {
+        "replies": [
+          [
+            "agent",
+            "submit",
+            "G",
+            "pending"
+          ],
+          [
+            "agent",
+            "submit",
+            "R",
+            "committed:2"
+          ],
+          [
+            "operator",
+            "approve",
+            "G",
+            "failed:E_PATCH_STALE_BASE"
+          ],
+          [
+            "agent",
+            "proposal",
+            "G",
+            "failed:E_PATCH_STALE_BASE"
+          ]
+        ],
+        "journal": [
+          [
+            1,
+            null,
+            "P",
+            [],
+            null,
+            41
+          ],
+          [
+            2,
+            1,
+            "P",
+            [],
+            "R",
+            42
+          ]
+        ],
+        "ledger": [
+          [
+            "pending",
+            "G",
+            null
+          ],
+          [
+            "dispatching",
+            "R",
+            null
+          ],
+          [
+            "committed",
+            "R",
+            2
+          ],
+          [
+            "failed",
+            "G",
+            "E_PATCH_STALE_BASE"
+          ]
+        ],
+        "dispatched": {
+          "R": 1,
+          "G": 0,
+          "S": 0
+        }
+      }
+    },
+    {
+      "name": "committed-reply-lost",
+      "config": "all",
+      "description": "Synced commit, synced receipt, lost reply. A fresh nonce with the same source and base is stale; the same ID returns the committed receipt. The counter moves once.",
+      "steps": [
+        "agent:submit:R",
+        "daemon:submit:R",
+        "daemon:ledger-sync",
+        "daemon:dispatch:R",
+        "host:recv:R",
+        "host:tick:R",
+        "host:write:R",
+        "host:sync:R",
+        "daemon:host-reply:R",
+        "daemon:ledger-sync",
+        "fault:reply-lost:agent:submit:R",
+        "agent:submit:S",
+        "daemon:reply:agent:submit:S",
+        "agent:submit:R",
+        "daemon:reply:agent:submit:R"
+      ],
+      "expect": {
+        "replies": [
+          [
+            "agent",
+            "submit",
+            "R",
+            "lost"
+          ],
+          [
+            "agent",
+            "submit",
+            "S",
+            "E_PATCH_STALE_BASE"
+          ],
+          [
+            "agent",
+            "submit",
+            "R",
+            "committed:2"
+          ]
+        ],
+        "journal": [
+          [
+            1,
+            null,
+            "P",
+            [],
+            null,
+            41
+          ],
+          [
+            2,
+            1,
+            "P",
+            [],
+            "R",
+            42
+          ]
+        ],
+        "ledger": [
+          [
+            "dispatching",
+            "R",
+            null
+          ],
+          [
+            "committed",
+            "R",
+            2
+          ]
+        ],
+        "dispatched": {
+          "R": 1,
+          "G": 0,
+          "S": 0
+        }
+      }
+    },
+    {
+      "name": "probation-trap",
+      "config": "all",
+      "description": "A failed probation is a terminal failure with no commit and no grant change.",
+      "steps": [
+        "agent:submit:R",
+        "daemon:submit:R",
+        "daemon:ledger-sync",
+        "daemon:dispatch:R",
+        "host:recv:R",
+        "host:trap:R",
+        "daemon:host-reply:R",
+        "daemon:ledger-sync",
+        "daemon:reply:agent:submit:R"
+      ],
+      "expect": {
+        "replies": [
+          [
+            "agent",
+            "submit",
+            "R",
+            "failed:E_PROBATION_TRAP"
+          ]
+        ],
+        "journal": [
+          [
+            1,
+            null,
+            "P",
+            [],
+            null,
+            41
+          ]
+        ],
+        "ledger": [
+          [
+            "dispatching",
+            "R",
+            null
+          ],
+          [
+            "failed",
+            "R",
+            "E_PROBATION_TRAP"
+          ]
+        ],
+        "dispatched": {
+          "R": 1,
+          "G": 0,
+          "S": 0
+        }
+      }
+    },
+    {
+      "name": "host-commit-tail-dropped",
+      "config": "all",
+      "description": "Uncertain host append, first prefix: the commit line did not survive, so recovery proves absence and reports not_committed without re-dispatch.",
+      "steps": [
+        "agent:submit:R",
+        "daemon:submit:R",
+        "daemon:ledger-sync",
+        "daemon:dispatch:R",
+        "host:recv:R",
+        "host:tick:R",
+        "host:write:R",
+        "fault:host-crash[tail-dropped]",
+        "daemon:host-lost:R",
+        "daemon:host-start",
+        "daemon:reconcile-absent:R",
+        "daemon:ledger-sync",
+        "daemon:ready",
+        "daemon:reply:agent:submit:R"
+      ],
+      "expect": {
+        "replies": [
+          [
+            "agent",
+            "submit",
+            "R",
+            "not_committed"
+          ]
+        ],
+        "journal": [
+          [
+            1,
+            null,
+            "P",
+            [],
+            null,
+            41
+          ]
+        ],
+        "ledger": [
+          [
+            "dispatching",
+            "R",
+            null
+          ],
+          [
+            "not_committed",
+            "R",
+            null
+          ]
+        ],
+        "dispatched": {
+          "R": 1,
+          "G": 0,
+          "S": 0
+        }
+      }
+    },
+    {
+      "name": "host-commit-tail-kept",
+      "config": "all",
+      "description": "Uncertain host append, second prefix: the commit line survived, so recovery matches note, parent, candidate and grants and reports committed.",
+      "steps": [
+        "agent:submit:R",
+        "daemon:submit:R",
+        "daemon:ledger-sync",
+        "daemon:dispatch:R",
+        "host:recv:R",
+        "host:tick:R",
+        "host:write:R",
+        "fault:host-crash[tail-kept]",
+        "daemon:host-lost:R",
+        "daemon:host-start",
+        "daemon:reconcile-committed:R",
+        "daemon:ledger-sync",
+        "daemon:ready",
+        "daemon:reply:agent:submit:R"
+      ],
+      "expect": {
+        "replies": [
+          [
+            "agent",
+            "submit",
+            "R",
+            "committed:2"
+          ]
+        ],
+        "journal": [
+          [
+            1,
+            null,
+            "P",
+            [],
+            null,
+            41
+          ],
+          [
+            2,
+            1,
+            "P",
+            [],
+            "R",
+            42
+          ]
+        ],
+        "ledger": [
+          [
+            "dispatching",
+            "R",
+            null
+          ],
+          [
+            "committed",
+            "R",
+            2
+          ]
+        ],
+        "dispatched": {
+          "R": 1,
+          "G": 0,
+          "S": 0
+        }
+      }
+    },
+    {
+      "name": "approval-tail-dropped",
+      "config": "all",
+      "description": "Uncertain ledger append of approve+dispatching, first prefix: the proposal is still pending after reopen and a new approval dispatches it once.",
+      "steps": [
+        "agent:submit:G",
+        "daemon:submit:G",
+        "daemon:ledger-sync",
+        "daemon:reply:agent:submit:G",
+        "operator:approve:G",
+        "daemon:approve:G",
+        "fault:daemon-crash[tail-dropped]",
+        "daemon:reopen",
+        "host:exit",
+        "daemon:host-start",
+        "daemon:ready",
+        "agent:proposal:G",
+        "daemon:reply:agent:proposal:G",
+        "operator:approve:G",
+        "daemon:approve:G",
+        "daemon:ledger-sync",
+        "daemon:dispatch:G",
+        "host:recv:G",
+        "host:tick:G",
+        "host:write:G",
+        "host:sync:G",
+        "daemon:host-reply:G",
+        "daemon:ledger-sync",
+        "daemon:reply:operator:approve:G"
+      ],
+      "expect": {
+        "replies": [
+          [
+            "agent",
+            "submit",
+            "G",
+            "pending"
+          ],
+          [
+            "operator",
+            "approve",
+            "G",
+            "lost"
+          ],
+          [
+            "agent",
+            "proposal",
+            "G",
+            "pending"
+          ],
+          [
+            "operator",
+            "approve",
+            "G",
+            "committed:2"
+          ]
+        ],
+        "journal": [
+          [
+            1,
+            null,
+            "P",
+            [],
+            null,
+            41
+          ],
+          [
+            2,
+            1,
+            "Q",
+            [
+              "log"
+            ],
+            "G",
+            51
+          ]
+        ],
+        "ledger": [
+          [
+            "pending",
+            "G",
+            null
+          ],
+          [
+            "dispatching",
+            "G",
+            null
+          ],
+          [
+            "committed",
+            "G",
+            2
+          ]
+        ],
+        "dispatched": {
+          "R": 0,
+          "G": 1,
+          "S": 0
+        }
+      }
+    },
+    {
+      "name": "approval-tail-kept",
+      "config": "all",
+      "description": "Uncertain ledger append of approve+dispatching, second prefix: the intent survived but never reached the host; it is reconciled as not_committed and never sent again.",
+      "steps": [
+        "agent:submit:G",
+        "daemon:submit:G",
+        "daemon:ledger-sync",
+        "daemon:reply:agent:submit:G",
+        "operator:approve:G",
+        "daemon:approve:G",
+        "fault:daemon-crash[tail-kept]",
+        "daemon:reopen",
+        "host:exit",
+        "daemon:host-start",
+        "daemon:reconcile-absent:G",
+        "daemon:ledger-sync",
+        "daemon:ready",
+        "operator:approve:G",
+        "daemon:reply:operator:approve:G",
+        "agent:proposal:G",
+        "daemon:reply:agent:proposal:G"
+      ],
+      "expect": {
+        "replies": [
+          [
+            "agent",
+            "submit",
+            "G",
+            "pending"
+          ],
+          [
+            "operator",
+            "approve",
+            "G",
+            "lost"
+          ],
+          [
+            "operator",
+            "approve",
+            "G",
+            "not_committed"
+          ],
+          [
+            "agent",
+            "proposal",
+            "G",
+            "not_committed"
+          ]
+        ],
+        "journal": [
+          [
+            1,
+            null,
+            "P",
+            [],
+            null,
+            41
+          ]
+        ],
+        "ledger": [
+          [
+            "pending",
+            "G",
+            null
+          ],
+          [
+            "dispatching",
+            "G",
+            null
+          ],
+          [
+            "not_committed",
+            "G",
+            null
+          ]
+        ],
+        "dispatched": {
+          "R": 0,
+          "G": 0,
+          "S": 0
+        }
+      }
+    },
+    {
+      "name": "old-host-commits-after-daemon-crash",
+      "config": "all",
+      "description": "The daemon dies after dispatch; the old host still commits and exits. Recovery waits for it, then finds the commit: the lost acknowledgement was not a failure.",
+      "steps": [
+        "agent:submit:R",
+        "daemon:submit:R",
+        "daemon:ledger-sync",
+        "daemon:dispatch:R",
+        "fault:daemon-crash",
+        "daemon:reopen",
+        "host:recv:R",
+        "host:tick:R",
+        "host:write:R",
+        "host:sync:R",
+        "host:exit",
+        "daemon:host-start",
+        "daemon:reconcile-committed:R",
+        "daemon:ledger-sync",
+        "daemon:ready",
+        "agent:proposal:R",
+        "daemon:reply:agent:proposal:R"
+      ],
+      "expect": {
+        "replies": [
+          [
+            "agent",
+            "submit",
+            "R",
+            "lost"
+          ],
+          [
+            "agent",
+            "proposal",
+            "R",
+            "committed:2"
+          ]
+        ],
+        "journal": [
+          [
+            1,
+            null,
+            "P",
+            [],
+            null,
+            41
+          ],
+          [
+            2,
+            1,
+            "P",
+            [],
+            "R",
+            42
+          ]
+        ],
+        "ledger": [
+          [
+            "dispatching",
+            "R",
+            null
+          ],
+          [
+            "committed",
+            "R",
+            2
+          ]
+        ],
+        "dispatched": {
+          "R": 1,
+          "G": 0,
+          "S": 0
+        }
+      }
+    },
+    {
+      "name": "crash-during-reconcile",
+      "config": "repair",
+      "description": "Two faults: the host commit survives a host crash, then the daemon dies before its committed receipt syncs. The next recovery reconciles the same commit again.",
+      "steps": [
+        "agent:submit:R",
+        "daemon:submit:R",
+        "daemon:ledger-sync",
+        "daemon:dispatch:R",
+        "host:recv:R",
+        "host:tick:R",
+        "host:write:R",
+        "fault:host-crash[tail-kept]",
+        "daemon:host-lost:R",
+        "daemon:host-start",
+        "daemon:reconcile-committed:R",
+        "fault:daemon-crash[tail-dropped]",
+        "daemon:reopen",
+        "daemon:reap",
+        "daemon:host-start",
+        "daemon:reconcile-committed:R",
+        "daemon:ledger-sync",
+        "daemon:ready",
+        "agent:proposal:R",
+        "daemon:reply:agent:proposal:R"
+      ],
+      "expect": {
+        "replies": [
+          [
+            "agent",
+            "submit",
+            "R",
+            "lost"
+          ],
+          [
+            "agent",
+            "proposal",
+            "R",
+            "committed:2"
+          ]
+        ],
+        "journal": [
+          [
+            1,
+            null,
+            "P",
+            [],
+            null,
+            41
+          ],
+          [
+            2,
+            1,
+            "P",
+            [],
+            "R",
+            42
+          ]
+        ],
+        "ledger": [
+          [
+            "dispatching",
+            "R",
+            null
+          ],
+          [
+            "committed",
+            "R",
+            2
+          ]
+        ],
+        "dispatched": {
+          "R": 1,
+          "G": 0,
+          "S": 0
+        }
+      }
+    }
+  ]
+}
