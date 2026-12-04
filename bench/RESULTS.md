@@ -80,6 +80,29 @@ pause = gap − 16 ms.
 
 Budget (≤ one tick period up to 1 MiB): met in every case.
 
+### 100 MiB full snapshots after `tk-85eba6`
+
+The arena still reserves 4,194,304 slots, but copies only the first 3,276,800 slots and
+generations: 112.5 MiB instead of 144 MiB. This includes freed and retired slots below
+the high-water mark, so handle generations and free-list order survive rollback.
+
+The full `bench/run.sh --json` rerun on the reference machine measured **57.2 ms** median
+submit-to-commit (p95 86.7 ms); worst excess pause was 51.2 ms without probation and
+58.8 ms with one probation tick. This run alone does not beat the historical submit time.
+
+To compare under the current load, the same 100 MiB `patch_latency` and `pause` cases
+ran on CPU 5 in before/after/after/before order against hosts built from `79ec382`
+without and with the copy change. Each column is a separate batch, in milliseconds.
+
+| Metric | Before 1 | After 1 | After 2 | Before 2 |
+|---|---:|---:|---:|---:|
+| Submit-to-commit, median of 10, one probation tick | 361.8 | 175.7 | 130.0 | 236.0 |
+| Excess pause, worst of 5, no probation | 464.6 | 203.3 | 176.6 | 200.9 |
+| Excess pause, worst of 5, one probation tick | 137.6 | 223.7 | 157.5 | 209.7 |
+
+Both post-change submit medians improved. Worst tick pauses were noisy, with no
+consistent improvement during probation. The 5 ms submit budget is still missed.
+
 ## Snapshot, eval, checkpoint (item 6)
 
 | State | Clone (median) | Clone memory | Checkpoint bytes | Checkpoint write | Restore | Fresh start |
