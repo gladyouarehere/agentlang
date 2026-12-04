@@ -2,6 +2,7 @@
 #include "agentlang_mem.h"
 
 #include <assert.h>
+#include <setjmp.h>
 #include <string.h>
 
 static void expect_handle(al_handle_t h, uint32_t index, uint32_t gen)
@@ -381,12 +382,254 @@ static void test_empty_and_overflow(void)
     al_domain_destroy(domain);
 }
 
+static jmp_buf trap_env;
+static uint32_t trap_code, trap_site;
+
+static void record_trap(al_ctx_t *ctx, uint32_t code, uint32_t site)
+{
+    (void)ctx;
+    trap_code = code;
+    trap_site = site;
+    longjmp(trap_env, 1);
+}
+
+/* al_arena_at must trap with TRAP_STALE_HANDLE at the given site for h. */
+static void expect_stale_trap(const al_arena_t *a, al_handle_t h, uint32_t site)
+{
+    static const al_host_api_t api = {.abi_version = AL_RT_ABI_VERSION,
+                                      .api_size = sizeof(al_host_api_t), .trap = record_trap};
+    al_ctx_t ctx = {.api = &api};
+    trap_code = 0;
+    trap_site = 0;
+    if (setjmp(trap_env) == 0) {
+        (void)al_arena_at(&ctx, a, h, site);
+        assert(!"al_arena_at returned for an invalid handle");
+    }
+    assert(trap_code == AL_TRAP_STALE_HANDLE && trap_site == site);
+}
+
+/* A handle that is not live is rejected by every entry point and changes nothing. */
+static void expect_invalid_handle(al_arena_t *a, al_handle_t h, uint32_t site)
+{
+    al_arena_t before = *a;
+    uint32_t gens_before[16];
+    assert(a->cap <= 16);
+    memcpy(gens_before, a->gens, a->cap * sizeof(uint32_t));
+    assert(!al_arena_live(a, h));
+    assert(!al_arena_free_in(a, h));
+    expect_stale_trap(a, h, site);
+    assert(a->slots == before.slots && a->gens == before.gens && a->cap == before.cap);
+    assert(a->high == before.high && a->len == before.len && a->free_head == before.free_head);
+    assert(memcmp(a->gens, gens_before, a->cap * sizeof(uint32_t)) == 0);
+}
+
+/* §5.4: never-used, out-of-range, even and stale handles are invalid; live ones work. */
+static void test_invalid_handle_probes(void)
+{
+    al_domain_t *domain = al_domain_create(0);
+    assert(domain);
+    al_arena_t a;
+    al_arena_init_in(&a, 4, 4);
+    al_handle_t h0 = put_u32(domain, &a, 10), h1 = put_u32(domain, &a, 11);
+    al_handle_t h2 = put_u32(domain, &a, 12);
+    assert(al_arena_free_in(&a, h1));
+    assert(a.cap == 8 && a.high == 3 && a.len == 2);
+    // Slots [high, cap) are allocated but never used: generation 0.
+    for (uint32_t i = a.high; i < a.cap; ++i)
+        assert(a.gens[i] == 0);
+
+    expect_invalid_handle(&a, (al_handle_t){3, 1}, 101);           /* never used, index == high */
+    expect_invalid_handle(&a, (al_handle_t){7, 1}, 102);           /* never used, last of cap */
+    expect_invalid_handle(&a, (al_handle_t){3, 0}, 103);           /* never used, gen 0 */
+    expect_invalid_handle(&a, (al_handle_t){8, 1}, 104);           /* index == cap */
+    expect_invalid_handle(&a, (al_handle_t){1000, 1}, 105);        /* far beyond cap */
+    expect_invalid_handle(&a, (al_handle_t){AL_ARENA_NIL, 1}, 106); /* free-list sentinel */
+    expect_invalid_handle(&a, (al_handle_t){UINT32_MAX - 1, UINT32_MAX}, 107);
+    expect_invalid_handle(&a, (al_handle_t){0, 0}, 108);           /* used slot, gen 0 */
+    expect_invalid_handle(&a, (al_handle_t){0, 2}, 109);           /* even gen on live slot */
+    expect_invalid_handle(&a, (al_handle_t){0, 3}, 110);           /* future gen */
+    expect_invalid_handle(&a, h1, 111);                            /* stale (freed) */
+    expect_invalid_handle(&a, (al_handle_t){1, 2}, 112);           /* even gen == free slot's gen */
+
+    // Live handles are unaffected by the probes and still resolve.
+    expect_u32(&a, h0, 10);
+    expect_u32(&a, h2, 12);
+    static const al_host_api_t api = {.abi_version = AL_RT_ABI_VERSION,
+                                      .api_size = sizeof(al_host_api_t), .trap = record_trap};
+    al_ctx_t ctx = {.api = &api};
+    assert(al_arena_at(&ctx, &a, h2, 113) == al_arena_slot(&a, 2));
+
+    // Empty arena: no buffers, every handle is out of range.
+    al_arena_t empty;
+    al_arena_init_in(&empty, 4, 4);
+    assert(!al_arena_live(&empty, (al_handle_t){0, 1}));
+    assert(!al_arena_free_in(&empty, (al_handle_t){0, 1}));
+    expect_stale_trap(&empty, (al_handle_t){0, 1}, 114);
+    assert(empty.slots == NULL && empty.gens == NULL && empty.len == 0);
+
+    al_arena_destroy_in(domain, &a);
+    expect_domain(domain, 0, 0);
+    al_domain_destroy(domain);
+}
+
+/* §5.4: LIFO free list. Free slot 0 then slot 2; the next allocations reuse 2, then 0. */
+static void test_free_list_order(void)
+{
+    al_domain_t *domain = al_domain_create(0);
+    assert(domain);
+    al_arena_t a;
+    al_arena_init_in(&a, 4, 4);
+    al_handle_t h[3];
+    for (uint32_t i = 0; i < 3; ++i) {
+        h[i] = put_u32(domain, &a, 100 + i);
+        expect_handle(h[i], i, 1);
+    }
+    assert(al_arena_free_in(&a, h[0]));
+    assert(a.free_head == 0 && a.gens[0] == 2);
+    assert(al_arena_free_in(&a, h[2]));
+    assert(a.free_head == 2 && a.gens[2] == 2 && a.len == 1 && a.high == 3);
+    uint32_t link;
+    memcpy(&link, al_arena_slot(&a, 2), sizeof link);
+    assert(link == 0);
+    memcpy(&link, al_arena_slot(&a, 0), sizeof link);
+    assert(link == AL_ARENA_NIL);
+
+    al_handle_t first = put_u32(domain, &a, 200);
+    expect_handle(first, 2, 3);
+    assert(a.free_head == 0);
+    al_handle_t second = put_u32(domain, &a, 201);
+    expect_handle(second, 0, 3);
+    assert(a.free_head == AL_ARENA_NIL && a.high == 3 && a.len == 3);
+    expect_handle(put_u32(domain, &a, 202), 3, 1);
+
+    expect_u32(&a, first, 200);
+    expect_u32(&a, second, 201);
+    expect_u32(&a, h[1], 101);
+    assert(!al_arena_live(&a, h[0]) && !al_arena_live(&a, h[2]));
+
+    // The order is a function of the operations alone: a second arena agrees.
+    al_arena_t b;
+    al_arena_init_in(&b, 4, 4);
+    for (uint32_t i = 0; i < 3; ++i)
+        expect_handle(put_u32(domain, &b, i), i, 1);
+    assert(al_arena_free_in(&b, (al_handle_t){0, 1}));
+    assert(al_arena_free_in(&b, (al_handle_t){2, 1}));
+    expect_handle(put_u32(domain, &b, 0), 2, 3);
+    expect_handle(put_u32(domain, &b, 0), 0, 3);
+
+    al_arena_destroy_in(domain, &a);
+    al_arena_destroy_in(domain, &b);
+    expect_domain(domain, 0, 0);
+    al_domain_destroy(domain);
+}
+
+/* §7.1: a stride that does not fit u32 refuses every allocation without publishing. */
+static void test_stride_overflow(void)
+{
+    static const struct { uint32_t size, align; } cases[] = {
+        {UINT32_MAX, 4}, {UINT32_MAX - 2, 8}, {UINT32_MAX - 6, 16},
+        {UINT32_C(0x80000001), UINT32_C(0x80000000)}, {1, UINT32_C(0x80000000)}, {12, 8},
+    };
+    al_domain_t *domain = al_domain_create(0);
+    assert(domain);
+    for (size_t c = 0; c < sizeof cases / sizeof cases[0]; ++c) {
+        uint64_t align = cases[c].align < 4 ? 4 : cases[c].align;
+        uint64_t size = cases[c].size < 4 ? 4 : cases[c].size;
+        uint64_t stride = (size + align - 1) / align * align;
+        al_arena_t a;
+        al_arena_init_in(&a, cases[c].size, cases[c].align);
+        if (stride <= UINT32_MAX) {
+            assert(a.stride == stride);
+            continue;
+        }
+        al_arena_t before = a;
+        unsigned char input[8] = {0x7b, 0x7b, 0x7b, 0x7b, 0x7b, 0x7b, 0x7b, 0x7b};
+        al_handle_t h = {0x5a5a5a5a, 0x5a5a5a5a};
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            assert(!al_arena_alloc_in(domain, &a, input, 1, &h));
+            expect_same_arena(&a, &before);
+            assert(a.slots == NULL && a.gens == NULL && a.cap == 0 && a.len == 0);
+            assert(h.index == 0x5a5a5a5a && h.gen == 0x5a5a5a5a);
+            expect_domain(domain, 0, 0);
+        }
+        for (size_t i = 0; i < sizeof input; ++i)
+            assert(input[i] == 0x7b);
+        al_arena_destroy_in(domain, &a);
+        expect_domain(domain, 0, 0);
+    }
+    // Largest stride that fits: computed exactly, growth is refused by the byte count.
+    al_domain_t *quota = al_domain_create(1 << 20);
+    assert(quota);
+    al_arena_t big;
+    al_arena_init_in(&big, UINT32_MAX - 3, 4);
+    assert(big.stride == UINT32_MAX - 3);
+    al_arena_t before = big;
+    unsigned char byte = 1;
+    al_handle_t h;
+    assert(!al_arena_alloc_in(quota, &big, &byte, 1, &h));
+    expect_same_arena(&big, &before);
+    expect_domain(quota, 0, 0);
+    al_domain_destroy(quota);
+    al_domain_destroy(domain);
+}
+
+/* Probe growth of a full arena described by boundary metadata only: the refused
+ * growth must never read, free or replace the existing buffers. */
+static void expect_growth_refused(al_domain_t *domain, uint32_t cap, uint32_t stride)
+{
+    uint64_t fake_slots[4] = {0x1111, 0x2222, 0x3333, 0x4444};
+    uint32_t fake_gens[4] = {1, 3, 5, 7};
+    al_arena_t a = {.slots = fake_slots, .gens = fake_gens, .cap = cap, .high = cap, .len = cap,
+                    .free_head = AL_ARENA_NIL, .stride = stride, .align = 4};
+    al_arena_t before = a;
+    size_t bytes = al_domain_bytes(domain), count = al_domain_count(domain);
+    uint32_t value = 0x7b7b7b7b;
+    al_handle_t h = {0x5a5a5a5a, 0x5a5a5a5a};
+    assert(!al_arena_alloc_in(domain, &a, &value, sizeof value, &h));
+    expect_same_arena(&a, &before);
+    assert(h.index == 0x5a5a5a5a && h.gen == 0x5a5a5a5a && value == 0x7b7b7b7b);
+    expect_domain(domain, bytes, count);
+    assert(fake_slots[0] == 0x1111 && fake_slots[3] == 0x4444);
+    assert(fake_gens[0] == 1 && fake_gens[3] == 7);
+}
+
+/* §§7.1, 7.7: slot-count and byte-count overflow refuse growth without a partial publish. */
+static void test_byte_count_overflow(void)
+{
+    al_domain_t *unlimited = al_domain_create(0);
+    al_domain_t *quota = al_domain_create(1 << 20);
+    assert(unlimited && quota);
+    // Slot count: cap already at the largest usable count (UINT32_MAX is the NIL index).
+    expect_growth_refused(unlimited, UINT32_MAX - 1, 4);
+    // cap * stride = 2^62 bytes: representable in size_t, no mapping can hold it.
+    expect_growth_refused(unlimited, UINT32_C(0x40000000), UINT32_C(0x80000000));
+    // Doubling clamps to UINT32_MAX - 1; (2^32 - 2) * (2^32 - 4) wraps to 8 in 32 bits.
+    expect_growth_refused(unlimited, UINT32_C(0x80000000), UINT32_MAX - 3);
+    // The same boundaries against a byte quota: refused before anything is charged.
+    expect_growth_refused(quota, UINT32_C(0x80000000), 4);
+    expect_growth_refused(quota, UINT32_C(0x40000000), UINT32_C(0x80000000));
+    expect_growth_refused(quota, UINT32_C(0x80000000), UINT32_MAX - 3);
+    // Slots fit the quota but generations do not: the staged slot buffer is released.
+    void *fill = al_domain_alloc(quota, (1 << 20) - 16 * 4 - 8, 1);
+    assert(fill);
+    expect_growth_refused(quota, 8, 4);
+    al_domain_free(quota, fill);
+    expect_domain(quota, 0, 0);
+    expect_domain(unlimited, 0, 0);
+    al_domain_destroy(quota);
+    al_domain_destroy(unlimited);
+}
+
 int main(void)
 {
     test_model();
     test_layouts();
     test_retirement();
     test_empty_and_overflow();
+    test_invalid_handle_probes();
+    test_free_list_order();
+    test_stride_overflow();
+    test_byte_count_overflow();
     for (unsigned second = 0; second < 2; ++second) {
         test_growth_failure(0, second != 0);
         test_growth_failure(8, second != 0);
