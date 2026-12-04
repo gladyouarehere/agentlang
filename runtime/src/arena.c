@@ -28,10 +28,11 @@ static bool copy_storage(al_domain_t *d, const al_arena_t *src, al_arena_t *dst,
     dst->slots = slots;
     dst->gens = gens;
     dst->cap = cap;
-    if (src->cap) {
-        memcpy(gens, src->gens, (size_t)src->cap * sizeof(*gens));
+    /* Fresh domain pages are zero: reserve the spare capacity without touching it. */
+    if (src->high) {
+        memcpy(gens, src->gens, (size_t)src->high * sizeof(*gens));
         if (exact) {
-            memcpy(slots, src->slots, (size_t)src->cap * src->stride);
+            memcpy(slots, src->slots, (size_t)src->high * src->stride);
         } else {
             for (uint32_t i = src->free_head; i != AL_ARENA_NIL;) {
                 uint32_t next;
