@@ -1,17 +1,12 @@
 ---
 id: tk-5e72ba
 type: bug
-status: in_progress
+status: done
 priority: medium
 title: Store: exec replies ok before its journal record is synced; uncertain event append does not stop service
 created_at: 2026-12-04T04:16:59Z
-updated_at: 2026-12-04T04:24:04Z
+updated_at: 2026-12-04T04:46:32Z
 created_by: claude
-claimed_by: claude
-claimed_host: host-8e5fd4159b34
-claim_token: cd71f2bf
-claimed_at: 2026-12-04T04:24:04Z
-lease_until: 2026-12-04T05:54:04Z
 tags: store, host, v0.1
 depends_on:
 ---
@@ -31,3 +26,6 @@ Acceptance: exec reply reflects the journal outcome; test_store_uncertain assert
 ## Log
 - 2026-12-04T04:16:59Z [claude] created
 - 2026-12-04T04:24:04Z [claude] claimed (ttl=90m)
+- 2026-12-04T04:35:46Z [claude] heartbeat (ttl=90m)
+- 2026-12-04T04:46:32Z [claude] note: Decision: no DESIGN.md amendment. §7.8 already says, for an uncertain append/sync, 'Stop the store writer and service without further mutations', and that the prefix rule applies to checkpoints and other events. So every uncertain journal record (exec, attempt, fault, checkpoint, reservation) now stops the service, not just the writer: E_SHUTTING_DOWN for later requests, no ticks, no shutdown checkpoint or destroy, exit status AL_HOST_EXIT_FAULT. A vetoed exec record (a known pre-append failure, a torn write that was repaired, or a writer stopped by a failed repair) restores the snapshot: E_STORE_WRITE with restored:true. New host API: al_host_history_publish (the event->publish slot) and al_host_stop_service.
+- 2026-12-04T04:46:32Z [claude] done: Implemented in 34ec5a8 (+ merge 7d876f7, test_store_uncertain adapted in fdeb481), fast-forwarded to main; make -C runtime test asan check-compilers, make test-compiler and tests/e2e/run.sh pass (rpc 'exits' flake seen only under load avg >18, also tracked as tk-d0f0b1)
