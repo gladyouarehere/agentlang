@@ -265,6 +265,7 @@ struct al_rpc {
     bool shutting_down;    /* mu: no new requests enter the queue */
     bool sig_stop;         /* mu: a signal asked for shutdown */
     bool stop_thread;      /* mu: the RPC thread flushes and exits */
+    _Atomic unsigned pending; /* written under mu: PENDING_* mirror of qhead and sig_stop */
     _Atomic int status;
 
     /* RPC thread only */
@@ -276,6 +277,18 @@ struct al_rpc {
     sig_atomic_t seen_signals;
     uint64_t accept_retry_ns; /* nonzero: listen socket not polled until then (out of descriptors) */
 };
+
+/* The update point reads only this word (DESIGN.md §2, §7.2): one acquire load,
+ * predicted not taken; the mutex is taken only when it is non-zero. Every change
+ * of qhead or sig_stop republishes it under mu, and wait_until re-checks both
+ * under mu, so a zero read just before a request arrives cannot lose a wake-up. */
+enum { PENDING_REQUEST = 1u, PENDING_SIGNAL = 2u };
+
+static void publish_pending(al_rpc_t *s) /* mu held */
+{
+    unsigned p = (s->qhead ? PENDING_REQUEST : 0u) | (s->sig_stop ? PENDING_SIGNAL : 0u);
+    atomic_store_explicit(&s->pending, p, memory_order_release);
+}
 
 static void wake_rpc(al_rpc_t *s)
 {
@@ -538,6 +551,7 @@ static void handle_line(al_rpc_t *s, conn_t *c, const char *line, size_t len)
         else s->qhead = r;
         s->qtail = r;
         s->queued++;
+        publish_pending(s);
         pthread_cond_signal(&s->cv);
     }
     pthread_mutex_unlock(&s->mu);
@@ -639,6 +653,7 @@ static void expire_timeouts(al_rpc_t *s)
             *q = r->qnext;
             if (s->qtail == r) s->qtail = prev;
             s->queued--;
+            publish_pending(s);
             r->state = REQ_CANCELLED;
             cancelled = true;
         }
@@ -740,6 +755,7 @@ static void handle_signals(al_rpc_t *s)
     if (s->seen_signals == 0) {
         pthread_mutex_lock(&s->mu);
         s->sig_stop = true;
+        publish_pending(s);
         pthread_cond_signal(&s->cv);
         pthread_mutex_unlock(&s->mu);
     }
@@ -948,6 +964,7 @@ al_rpc_t *al_rpc_start(al_host_t *host, const al_rpc_config_t *cfg, al_host_erro
     s->timeout_ms = cfg->request_timeout_ms;
     s->after_tick = cfg->after_tick;
     atomic_init(&s->status, al_host_status(host));
+    atomic_init(&s->pending, 0u);
     const char *cell = al_host_cell_name(host);
     long pid = (long)getpid();
     int n = snprintf(s->dir, sizeof(s->dir), "%s", cfg->dir);
@@ -1013,6 +1030,7 @@ static req_t *claim(al_rpc_t *s)
         r->qnext = NULL;
         s->queued--;
         r->state = REQ_RUNNING;
+        publish_pending(s);
     }
     pthread_mutex_unlock(&s->mu);
     return r;
@@ -1027,17 +1045,10 @@ static void execute(al_rpc_t *s, req_t *r)
     wake_rpc(s);
 }
 
-static bool signalled(al_rpc_t *s)
-{
-    pthread_mutex_lock(&s->mu);
-    bool stop = s->sig_stop;
-    pthread_mutex_unlock(&s->mu);
-    return stop;
-}
-
 /* Sleeps until the next tick; a queued request or a signal wakes it at once. */
 static void wait_until(al_rpc_t *s, uint64_t deadline)
 {
+    if (now_ns() >= deadline) return; /* a late tick: no sleep, no lock */
     struct timespec ts = {.tv_sec = (time_t)(deadline / NS_PER_SEC), .tv_nsec = (long)(deadline % NS_PER_SEC)};
     pthread_mutex_lock(&s->mu);
     while (!s->qhead && !s->sig_stop && now_ns() < deadline)
@@ -1062,13 +1073,18 @@ int al_rpc_run(al_rpc_t *s)
     al_host_t *host = s->host;
     uint64_t period = (uint64_t)al_host_tick_ms(host) * NS_PER_MS;
     uint64_t next = now_ns();
-    while (!al_host_should_exit(host, NULL) && !signalled(s)) {
-        /* Update point: requests run one at a time in arrival order. */
-        for (req_t *r; !al_host_should_exit(host, NULL) && (r = claim(s));) {
-            execute(s, r);
-            atomic_store(&s->status, al_host_status(host));
+    while (!al_host_should_exit(host, NULL)) {
+        /* Update point: one predicted-not-taken acquire load (DESIGN.md §7.2). */
+        unsigned pending = atomic_load_explicit(&s->pending, memory_order_acquire);
+        if (pending) {
+            if (pending & PENDING_SIGNAL) break; /* sig_stop is never cleared */
+            /* Requests run one at a time in arrival order. */
+            for (req_t *r; !al_host_should_exit(host, NULL) && (r = claim(s));) {
+                execute(s, r);
+                atomic_store(&s->status, al_host_status(host));
+            }
+            if (al_host_should_exit(host, NULL)) break;
         }
-        if (al_host_should_exit(host, NULL)) break;
         uint64_t now = now_ns();
         if (now >= next) {
             al_host_tick(host);
@@ -1100,6 +1116,7 @@ void al_rpc_stop(al_rpc_t *s)
     }
     s->qhead = s->qtail = NULL;
     s->queued = 0;
+    publish_pending(s);
     s->stop_thread = true;
     pthread_mutex_unlock(&s->mu);
     wake_rpc(s);
