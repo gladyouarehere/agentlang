@@ -73,8 +73,11 @@ impl Spec {
         let mut only_positional = false;
         while let Some(a) = it.next() {
             if a == "--" && !only_positional { only_positional = true; continue; }
-            let numeric = a.len() > 1 && a[1..].bytes().all(|b| b.is_ascii_digit());
-            if only_positional || !a.starts_with('-') || a == "-" || numeric {
+            // A REPL expression or JSON number may start with a minus.
+            let operand = a.strip_prefix('-').is_some_and(|s| s.is_empty()
+                || s.starts_with(|c: char| c.is_ascii_digit())
+                || (self.valued.contains(&"-f") && !s.starts_with('-') && s != "f" && !s.starts_with("f=")));
+            if only_positional || !a.starts_with('-') || operand {
                 out.pos.push(a.clone());
                 continue;
             }

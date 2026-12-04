@@ -25,6 +25,12 @@ macro_rules! codes {
     };
 }
 codes![
+    (E_CALL_ARG, "Invalid entry argument",
+        "The entry name, argument count, or JSON value does not match the live signature.",
+        "agentlang call counter add '\"five\"'", "Use an entry of the live cell and pass one typed JSON value per non-state parameter."),
+    (E_CALL_ARG_UNSUPPORTED, "Entry argument cannot be constructed from JSON",
+        "Handles and arena slots cannot be reconstructed from their inspection representation.",
+        "agentlang call particles remove '{\"index\":0,\"gen\":1}'", "Read the handle or arena from live state inside exec."),
     (E_FMT_DIFF, "Not canonically formatted",
         "`agentlang fmt --check` found that the file differs from its canonical formatting. Exit code 1; the file is unchanged.",
         "agentlang fmt --check counter.al", "Run `agentlang fmt --write <file.al>`."),

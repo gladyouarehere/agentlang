@@ -5,6 +5,7 @@
 #include "agentlang_platform.h"
 #include "agentlang_profile.h"
 #include "agentlang_rpc.h"
+#include "agentlang_unit.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -16,6 +17,7 @@
 /* One line per extension (tk-3398c4, tk-9abf8f, ...). Unknown flags are offered to
  * each parse_flag; pre_create runs before al_host_create, post_create after. */
 static const al_host_ext_t *const extensions[] = {
+    &al_ext_unit,
     NULL,
 };
 

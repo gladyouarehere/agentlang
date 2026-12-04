@@ -8,6 +8,7 @@ use crate::output::{Ctx, Outcome, Success};
 use crate::target::{Process, resolve};
 
 mod build;
+mod call;
 mod check;
 mod explain;
 mod fmt;
@@ -26,6 +27,7 @@ mod source;
 mod state;
 mod stop;
 mod tick;
+mod unit;
 mod verify;
 
 /// A subcommand: its name, its options, and its implementation.
@@ -48,6 +50,9 @@ pub const COMMANDS: &[&Command] = &[
     &inspect::COMMAND,
     &source::COMMAND,
     &state::COMMAND,
+    &unit::EVAL,
+    &unit::EXEC,
+    &call::COMMAND,
     &verify::COMMAND,
     &patch::COMMAND,
     &rollback::COMMAND,

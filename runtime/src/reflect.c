@@ -18,7 +18,7 @@ typedef struct {
 
 static void window(writer *w, size_t total, size_t *skip, size_t *take)
 {
-    size_t offset = 0, limit = 64;
+    size_t offset = 0, limit = w->opts.limit == SIZE_MAX ? SIZE_MAX : 64;
     if (!w->page->has_total) {
         w->page->has_total = true;
         w->page->total = total;

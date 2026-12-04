@@ -34,6 +34,15 @@ pub fn parse_stmts(src: impl AsRef<[u8]>, file: &str) -> (Option<Block>, Vec<Dia
     })
 }
 
+/// Parse exactly one type, without a surrounding declaration.
+pub fn parse_type(src: impl AsRef<[u8]>, file: &str) -> (Option<Type>, Vec<Diagnostic>) {
+    parse(src.as_ref(), file, |parser| {
+        let ty = parser.ty(1)?;
+        parser.expect(K::Eof, "end of input")?;
+        Ok(*ty)
+    })
+}
+
 fn parse<T>(src: &[u8], file: &str, run: impl FnOnce(&mut Parser<'_>) -> Parsed<T>) -> (Option<T>, Vec<Diagnostic>) {
     let (tokens, errors) = lex(src, file);
     if tokens.is_empty() {

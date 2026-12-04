@@ -136,6 +136,10 @@ void al_domain_free(al_domain_t *domain, void *ptr) {
     munmap(block, block->cap);
 }
 
+size_t al_domain_quota(const al_domain_t *domain) {
+    return domain->quota;
+}
+
 size_t al_domain_bytes(const al_domain_t *domain) {
     return domain->bytes;
 }
