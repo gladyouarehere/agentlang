@@ -5,6 +5,7 @@
 #include "agentlang_platform.h"
 #include "agentlang_profile.h"
 #include "agentlang_rpc.h"
+#include "agentlang_store.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -16,6 +17,7 @@
 /* One line per extension (tk-3398c4, tk-9abf8f, ...). Unknown flags are offered to
  * each parse_flag; pre_create runs before al_host_create, post_create after. */
 static const al_host_ext_t *const extensions[] = {
+    &al_ext_store,
     NULL,
 };
 
@@ -23,11 +25,13 @@ static const al_host_ext_t *const extensions[] = {
 #define EXIT_START 1
 #define PATH_BYTES 4096
 
-/* agentlang-host <cell.so> [--tick-ms 16] [--dt nominal|measured] [--max-ticks N]
+/* agentlang-host [<cell.so>] [--tick-ms 16] [--dt nominal|measured] [--max-ticks N]
  *                [--socket-dir DIR] [--grant a,b] [--step-deadline-ms N]
  *                [--on-fault park|exit|restore] [--check-invariants never|tick|N]
  *                [--snapshots N] [--mem-limit BYTES] [--request-timeout-ms N] [--paused]
- * agentlang-host --print-platform */
+ *                [--store [DIR]] [--restore] [--checkpoint-every N]
+ * agentlang-host --print-platform
+ * An extension's pre_create may supply the cell (the stored head with --store). */
 
 typedef struct options {
     const char *cell, *socket_dir;
@@ -256,6 +260,13 @@ typedef struct run {
     int status;
 } run_t;
 
+static bool extensions_ready(al_json_t *ready)
+{
+    for (size_t e = 0; extensions[e]; e++)
+        if (extensions[e]->ready && !extensions[e]->ready(ready)) return false;
+    return true;
+}
+
 static void *cell_main(void *arg)
 {
     run_t *run = arg;
@@ -292,7 +303,8 @@ static void *cell_main(void *arg)
     if (al_json_object_begin(&ready) && al_json_key(&ready, "ready") && al_json_bool(&ready, true) &&
         al_json_key(&ready, "pid") && al_json_u64(&ready, (uint64_t)getpid()) && al_json_key(&ready, "cell_name") &&
         al_json_string(&ready, al_host_cell_name(host)) && al_json_key(&ready, "socket") &&
-        al_json_string(&ready, al_rpc_socket(rpc)) && al_json_object_end(&ready) && al_json_data(&ready)) {
+        al_json_string(&ready, al_rpc_socket(rpc)) && extensions_ready(&ready) && al_json_object_end(&ready) &&
+        al_json_data(&ready)) {
         printf("%s\n", al_json_data(&ready));
         fflush(stdout); /* a closed stdout must not stop the host */
     }
@@ -313,7 +325,6 @@ int main(int argc, char **argv)
         status = opts.cell ? usage_error("--print-platform", "--print-platform takes no cell") : print_platform();
         goto out;
     }
-    if (status == 0 && !opts.cell) status = usage_error(NULL, "missing <cell.so>");
     if (status) goto out;
 
     static char cwd[PATH_BYTES], dir[PATH_BYTES], gen_dir[PATH_BYTES];
@@ -352,6 +363,11 @@ int main(int argc, char **argv)
             al_rpc_remove_gen_dir(gen_dir);
             goto out;
         }
+    }
+    if (!run.cfg.so_path) {
+        status = usage_error(NULL, "missing <cell.so>");
+        al_rpc_remove_gen_dir(gen_dir);
+        goto out;
     }
     int rc = al_host_run_cell_thread(0, cell_main, &run, NULL);
     if (rc) {

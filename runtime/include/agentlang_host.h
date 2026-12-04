@@ -319,6 +319,8 @@ typedef struct al_host_ext {
     int (*parse_flag)(const char *flag, const char *value);
     bool (*pre_create)(al_host_config_t *cfg, al_host_error_t *err);
     bool (*post_create)(al_host_t *host, al_host_error_t *err);
+    /* Optional: extra members of the ready line, written into its open object. */
+    bool (*ready)(al_json_t *ready);
 } al_host_ext_t;
 
 #endif
