@@ -1210,11 +1210,18 @@ pub fn is_place(e: &Expr) -> bool {
     match &e.kind { ExprKind::Name(_) => true, ExprKind::Field(b, _) | ExprKind::Index(b, _) => is_place(b), _ => false }
 }
 
-/// Whether evaluating `e` may change state the program can observe: only calls with an `inout`
-/// argument can (there are no globals; imports do not touch cell state).
+/// Whether evaluating `e` may change or release storage that an earlier, not yet copied lvalue
+/// reads (there are no globals; imports do not touch cell state). A call with an `inout`
+/// argument can write it. A `move` transfers ownership: the new owner (a callee, or a temporary
+/// destroyed within the expression) can write, reallocate or destroy the moved value, and with
+/// it the arena storage an earlier aggregate read may still point into (§§4.7, 5.2).
 pub fn mutates(e: &Expr) -> bool {
     let mut found = false;
-    al_ir::visit_exprs(e, |x| if let ExprKind::Call(_, args) = &x.kind && args.iter().any(|a| a.mode == Mode::InOut) { found = true; });
+    al_ir::visit_exprs(e, |x| match &x.kind {
+        ExprKind::Call(_, args) if args.iter().any(|a| a.mode == Mode::InOut) => found = true,
+        ExprKind::Move(_) => found = true,
+        _ => {}
+    });
     found
 }
 
