@@ -309,6 +309,34 @@ fn fmt_check_write_and_print() {
 }
 
 #[test]
+fn fmt_treats_global_flags_after_double_dash_as_filenames() {
+    let t = Tmp::new("fmt-options");
+    let text = std::fs::read_to_string(fixture("counter.al")).unwrap();
+    for file in ["--json", "--socket-dir", "--socket-dir=other"] {
+        t.write(file, &text);
+        let run = t.run(&["fmt", "--", file]);
+        assert_eq!(run.code, Some(0), "{file}: {}", run.stderr);
+        assert_eq!(run.stdout, text);
+
+        let run = t.run(&["fmt", "--json", "--", file]);
+        assert_eq!(run.code, Some(0), "{file}: {}", run.stderr);
+        let reply = run.envelope("fmt");
+        assert_eq!(reply["result"]["file"], file);
+        assert_eq!(reply["result"]["text"], text);
+    }
+
+    let run = t.run(&["--json", "fmt", "--socket-dir", "--", "--json"]);
+    assert_eq!(run.code, Some(2));
+    let reply = run.envelope("");
+    assert_eq!(error_code(&reply), "E_USAGE");
+    assert_eq!(reply["error"]["message"], "--socket-dir needs a directory");
+
+    let reply = t.json(&["build", "-o", "--", "--json"], 2);
+    assert_eq!(error_code(&reply), "E_USAGE");
+    assert_eq!(reply["error"]["message"], "-o needs a value");
+}
+
+#[test]
 fn fmt_write_preserves_symlink_chain() {
     let t = Tmp::new("fmt-link");
     let target = t.write("target.al", "struct S{x:u8,}\n");

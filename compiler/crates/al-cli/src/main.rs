@@ -44,11 +44,12 @@ fn main() -> ExitCode {
     // A panic is reported as E_INTERNAL in the envelope; its message goes to stderr only.
     panic::set_hook(Box::new(|info| eprintln!("agentlang: internal error: {info}")));
     let argv: Vec<_> = std::env::args_os().skip(1).collect();
-    let json_flag = argv.iter().any(|a| a == "--json");
+    let option_end = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
+    let json_flag = argv[..option_end].iter().any(|a| a == "--json");
     let mut ctx = Ctx::new(json_flag, None);
     let mut command_name = String::new();
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-        let global = args::global(argv)?;
+        let global = args::global(argv, option_end)?;
         ctx.socket_dir = global.socket_dir;
         let Some(name) = global.command else {
             return Err(Failure::usage("missing command; `agentlang help` lists them", "agentlang [--json] <command> ..."));

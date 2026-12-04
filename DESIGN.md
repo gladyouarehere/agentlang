@@ -1078,6 +1078,8 @@ Every subcommand supports `--json` and then prints exactly one JSON object on st
 { "ok": false, "command": "patch", "error": { "code": "E_…", "message": "…", "details": { } }, "diagnostics": [ ] }
 ```
 
+Place global options such as `--json` and `--socket-dir` before the `--` separator. After the separator they are passed to the subcommand as positional arguments, so `agentlang fmt -- --json` formats a file named `--json` without selecting JSON output.
+
 Exit codes: `0` success; `1` verification or compile diagnostics (nothing was sent to a process); `2` usage error; `3` target not found or transport failure; `4` the process refused the request or rolled it back — a host gate, a migration or probation failure, a restored `exec`, a trapped `eval` — and continues unchanged (`error.details.rolled_back` tells whether new code had already been activated). The exception is `tick`, which is not transactional: steps that ran before the failure and the failing step's writes are kept, and a step fault parks the cell (§7.5); read `details.ticks_run` and `details.fault.tick` before running more steps. The compiler never panics on user input.
 
 ```bash
