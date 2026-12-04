@@ -78,6 +78,17 @@ PREFIXES = {'lock', 'rep', 'repz', 'repnz', 'repe', 'repne', 'notrack', 'bnd', '
             'ds', 'ss', 'es', 'fs', 'gs', 'addr32', 'xacquire', 'xrelease'}
 RSP = {'%rsp', '%esp', '%sp', '%spl'}
 RBP = {'%rbp', '%ebp', '%bp', '%bpl'}
+# The abstract value of %rbp: a depth below the entry %rsp (an int) while it
+# is a known frame pointer, None while it holds no stack address of this
+# function (the caller's value, or a value loaded from memory), and STACK when
+# it was derived from the stack pointer by an unmodelled computation.
+STACK = 'stack'
+# A memory operand in AT&T syntax: [seg:]disp(base[,index[,scale]]).
+MEMORY = re.compile(r'(?:%\w+:)?(-?0x[0-9a-f]+|-?\d+)?\((%\w+)?(?:,(%\w+)(?:,\d+)?)?\)')
+# Instructions that overwrite their destination with a value of their source.
+OVERWRITE = re.compile(r'(?:mov[bwlq]?|movabs[bwlq]?|movz[bwlq]*|movs[bwlq]+|movsxd)$')
+# Zeroing idioms: the result does not depend on the old value.
+ZEROING = re.compile(r'(?:xor|sub)[bwlq]?$')
 TERMINAL = {'hlt', 'ud2', 'int3'}
 # Instructions that use the stack implicitly in ways this interpretation does
 # not model.
@@ -293,10 +304,11 @@ class Checker:
                     raise Unbounded(f'falls off the end of a section at {here}')
                 work.append((at, depth, base))
 
-            for arg in args:
-                m = re.search(r'(-?0x[0-9a-f]+)?\(%rsp', arg)
-                if m and m[1] and m[1].startswith('-') and int(m[1], 16) < -RED_ZONE:
-                    raise Unbounded(f'access below the red zone at {here}: {text}')
+            if op != 'nop' and not op.startswith('nop'):
+                for arg in args:
+                    below = stack_access(arg, d, rbp)
+                    if below is not None and below > RED_ZONE:
+                        raise Unbounded(f'access {below} bytes below the stack pointer at {here}: {text}')
             dest = args[-1] if args else ''
             if op in TERMINAL:
                 continue
@@ -365,14 +377,16 @@ class Checker:
                 succ(d - 8, None if dest in RBP else rbp)
                 continue
             if op.startswith('leave'):
-                if rbp is None:
+                if not isinstance(rbp, int):
                     raise Unbounded(f'leave without a known frame pointer at {here}')
                 succ(rbp - 8, None)
                 continue
             if op.startswith(('xchg', 'xadd', 'cmpxchg')) and any(a in RSP | RBP for a in args):
                 if any(a in RSP for a in args):
                     raise Unbounded(f'exchange with the stack pointer at {here}: {text}')
-                succ(d, None)
+                # %rbp takes the other operand's value: no stack address of
+                # this function, unless %rbp exchanges with itself.
+                succ(d, rbp if all(a in RBP for a in args if a.startswith('%')) else None)
                 continue
             if READ_ONLY.match(op):
                 succ(d)
@@ -395,23 +409,91 @@ class Checker:
                     disp = int(lea[1], 16) if lea[1] else 0
                     if lea[2] == '%rsp':
                         succ(d - disp)
-                    elif rbp is None:
+                    elif not isinstance(rbp, int):
                         raise Unbounded(f'stack pointer from an unknown frame pointer at {here}')
                     else:
                         succ(rbp - disp)
                 elif op in ('mov', 'movq') and args[0] == '%rbp' and dest == '%rsp':
-                    if rbp is None:
+                    if not isinstance(rbp, int):
                         raise Unbounded(f'stack pointer from an unknown frame pointer at {here}')
                     succ(rbp)
                 else:
                     raise Unbounded(f'unmodelled stack pointer update at {here}: {text}')
                 continue
             if dest in RBP:
-                succ(d, d if op in ('mov', 'movq') and args[0] == '%rsp' else None)
+                succ(d, frame_pointer(op, args, d, rbp))
                 continue
             succ(d)
         out['bound'] = max(out['bound'], top + RED_ZONE)
         return out
+
+
+def displacement(text):
+    if not text:
+        return 0
+    return int(text, 16) if 'x' in text else int(text)
+
+
+def stack_access(arg, d, rbp):
+    """How many bytes below the current %rsp (at depth d) the memory operand
+    arg starts, or None if it is not an address in this function's stack.
+    A %rsp- or %rbp-relative address counts against the same physical bound:
+    the depth of a frame-relative byte is the depth of %rbp minus the
+    displacement. An address relative to the stack whose lowest byte cannot be
+    proven (an index register, a partial-width base, a frame pointer of
+    unknown depth) has no bound."""
+    m = MEMORY.search(arg)
+    if not m:
+        return None
+    base, index = m[2], m[3]
+    disp = displacement(m[1])
+    frame = rbp is not None
+    if index in RSP or (frame and index in RBP):
+        raise Unbounded(f'stack address with a stack index register: {arg}')
+    if base in RSP:
+        if base != '%rsp' or index:
+            raise Unbounded(f'stack address that cannot be proven: {arg}')
+        return -disp
+    if base in RBP and frame:
+        if base != '%rbp' or index or rbp == STACK:
+            raise Unbounded(f'frame address that cannot be proven: {arg}')
+        return rbp - disp - d
+    return None
+
+
+def frame_pointer(op, args, d, rbp):
+    """The abstract %rbp after op writes it (see STACK)."""
+    src = args[0] if len(args) == 2 else None
+    dest = args[-1]
+    if op.startswith('lea') and src is not None:
+        m = MEMORY.fullmatch(src)
+        if m and not m[3] and dest == '%rbp':
+            disp = displacement(m[1])
+            if m[2] == '%rsp':
+                return d - disp
+            if m[2] == '%rbp':
+                return rbp - disp if isinstance(rbp, int) else rbp
+        if m and (m[2] in RSP or m[3] in RSP or (rbp is not None and (m[2] in RBP or m[3] in RBP))):
+            return STACK
+        return None
+    if ZEROING.match(op) and src == dest:
+        return None
+    if OVERWRITE.match(op) and src is not None and dest == '%rbp':
+        if src == '%rsp' and op in ('mov', 'movq'):
+            return d
+        if src == '%rbp':
+            return rbp
+        return STACK if src in RSP else None
+    if op in ('add', 'addq', 'sub', 'subq') and dest == '%rbp' and isinstance(rbp, int):
+        imm = re.fullmatch(r'\$(0x[0-9a-f]+)', src or '')
+        if imm:
+            return rbp - signed(imm[1]) if op.startswith('add') else rbp + signed(imm[1])
+    # Any other write: the result still derives from a stack address if
+    # %rbp held one before (a partial write or an arithmetic update) or if
+    # a source register is the stack pointer.
+    if rbp is not None or any(a in RSP for a in args):
+        return STACK
+    return None
 
 
 def api_table():
@@ -454,7 +536,7 @@ def dispatch(checker, exe):
     if instrumented:
         raise Unbounded(f'al_guard_run calls the sanitizer runtime: {instrumented}')
     calls = [c for c in guard['cell'] if c['kind'] == 'call']
-    if not calls or any(c['rbp'] is None for c in calls) or len(calls) != len(guard['cell']):
+    if not calls or any(not isinstance(c['rbp'], int) for c in calls) or len(calls) != len(guard['cell']):
         raise Unbounded('al_guard_run must call its entry indirectly below an established frame pointer')
     to_entry = max(c['depth'] - c['rbp'] for c in calls) + 8
     reach = 0
@@ -466,7 +548,7 @@ def dispatch(checker, exe):
                     *(c['depth'] + (8 if c['kind'] == 'call' else 0) for c in entry['cell']))
     trap = exe.addr('al_guard_trap')
     traps = [c for c in guard['calls'] if c['image'] is exe and c['addr'] == trap]
-    if not traps or any(c['rbp'] is None for c in traps):
+    if not traps or any(not isinstance(c['rbp'], int) for c in traps):
         raise Unbounded('no direct trap edge of the dispatcher stack check')
     child, _ = checker.bound(exe, trap)
     return to_entry + reach, max(c['depth'] - c['rbp'] for c in traps) + 8 + child

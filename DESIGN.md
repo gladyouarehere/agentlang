@@ -704,7 +704,7 @@ The runtime (`runtime/`) is warning-free **C17** (`-std=c17 -Wall -Wextra -Wpeda
 typedef struct al_ctx {
     const al_host_api_t *api;         /* host services */
     _Atomic uint32_t     poll;        /* nonzero => call api->safepoint at the next safepoint */
-    uint32_t             reserved;
+    volatile uint32_t    reserved;    /* active invariant index + 1; zero when unset */
     uintptr_t            stack_limit; /* minimum passing frame address, including §7.4 reserve */
     const al_fnptr_t    *imports;     /* resolved imports of the running generation */
     void                *host;        /* host-private: allocation domain, jump buffer, ... */
@@ -1050,6 +1050,7 @@ Parameters (defaults in parentheses), results, and method-specific errors:
 
 Every method can also fail with `E_BAD_REQUEST`, `E_UNKNOWN_METHOD`, `E_CELL_BUSY`, `E_SHUTTING_DOWN`, or `E_OOM`. Fault-carrying errors put the fault record (trap name, function, line, column, expression text, or the violated invariant's text) in `details.fault`.
 For an expression site, `function`, `line` and `column` locate the expression in the canonical source; `expr` carries the single-line UTF-8 prefix specified in §4.8.
+A trapping invariant reports the active invariant's zero-based `invariant_index` and `invariant` text alongside the original trap site, including when the trap occurs in a helper.
 
 After failed live-state validation, `state`, `resume`, `tick`, `eval`, `exec` (including `call`), `patch`, code-mode `rollback`, and `checkpoint` return `E_STATE_INVALID` before accessing the state. Snapshot-mode `rollback` remains available.
 
@@ -1317,3 +1318,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A34 | Define decimal float spelling and float-to-int endpoints (§§4.5, 4.8); use the arena high watermark for `handles` and JSON `slots` (§§4.7, 8.7). Clarify paused shutdown, unit state-hash gates and native trap names (§§8.2, 8.4). | Readers and conformance tests need one answer at numeric boundaries, regardless of spare arena capacity, and stable names for failures already reported by the host. |
 | A35 | Strip-mine safepoint polls in counted loops with K = 4096; moved from the v0.3 roadmap to v0.1 (§§2, 4.8, 7.4, 10). | A poll on every back-edge of a tight counted loop blocked unrolling and vectorization (`matrix` at 2.0–2.6x of C). The bound on the work between two polls stays finite (K times one function body), which is all that deadlines and `interrupt` rely on; where in a loop they stop it was never observable. A short constant loop without a back-edge poll keeps the plain loop shape, because a nested chunk loop made gcc lose store-to-load forwarding in `arrays` (1.6x slower). |
 | A36 | Specify bounded canonical trap text (§§4.8, 8.2), checker boundary cases (§§4.2–4.3, 5.1–5.3), probation and live recovery order (§§4.6, 7.2–7.8), and wire and paging bounds (§§8.2, 8.7). | The second v0.1 audit found these contracts only in tests and ticket logs. In particular, checkpoint fallback replaces state at the live tick; snapshot rollback restores the snapshot tick. |
+| A37 | Record the active invariant in the existing ABI 1 context scratch slot (§§7.1, 8.2). | A helper's trap expression does not identify which invariant called it. Preserve both the invariant and the original trap location. |

@@ -659,6 +659,68 @@ fn apply_emits_single_envelope_on_commit_and_refusal() {
     assert_eq!(v["result"]["changed"], json!(["counter.step"]));
 }
 
+/// DESIGN.md §7.8: an uncertain journal append or sync is neither a commit nor a rollback. `patch`
+/// and `apply` keep the host's `indeterminate: true` and claim no `rolled_back` value, while a gate
+/// refusal stays a definite `false` and a rolled-back trial a definite `true`.
+#[test]
+fn patch_and_apply_preserve_definite_and_indeterminate_outcomes() {
+    let t = Tmp::new("outcomes");
+    let source = std::fs::read_to_string(fixture("counter.al")).unwrap();
+    t.write("edited.al", &source.replace("s.count + s.step_size", "s.count + 2 * s.step_size"));
+    let base = scripted_apply_host(&t, |p| match p["note"].as_str().unwrap() {
+        "gate" => err("E_PATCH_STALE_BASE", json!({"expected": "x", "actual": "y"})),
+        "veto" => err("E_STORE_WRITE", json!({})),
+        "trial" => err("E_PROBATION_TRAP", json!({"rolled_back": true, "fault": {"trap": "TRAP_INT_OVERFLOW"}})),
+        "uncertain" => err("E_STORE_WRITE", json!({"indeterminate": true})),
+        "drop" => None,
+        note => panic!("unexpected patch note {note}"),
+    });
+    let socket = t.rt().join(format!("counter-{}.sock", std::process::id()));
+    let inspect = json!({"ir_hash": base});
+    let patch = t.write("step3.al", &template(&std::fs::read_to_string(fixture("patch_step3.al")).unwrap(), &inspect));
+    let patch = patch.to_str().unwrap();
+    let patch_hash = t.json(&["verify", "counter", patch], 0)["result"]["ir_hash"].as_str().unwrap().to_string();
+    let apply_hash = t.json(&["check", "edited.al"], 0)["result"]["ir_hash"].as_str().unwrap().to_string();
+
+    let runs: [(&str, Vec<&str>, &str); 2] = [
+        ("patch", vec!["patch", "counter", patch], &patch_hash),
+        ("apply", vec!["apply", "counter", "edited.al", "--base", &base], &apply_hash),
+    ];
+    for (command, args, ir_hash) in runs {
+        let hashes = json!({"ir_hash": ir_hash, "base_ir_hash": base});
+        let with = |extra: Value| {
+            let mut d = hashes.clone();
+            for (k, v) in extra.as_object().unwrap() { d[k] = v.clone(); }
+            d
+        };
+        let cases = [
+            ("gate", 4, "E_PATCH_STALE_BASE", with(json!({"expected": "x", "actual": "y", "rolled_back": false}))),
+            ("veto", 4, "E_STORE_WRITE", with(json!({"rolled_back": false}))),
+            ("trial", 4, "E_PROBATION_TRAP", with(json!({"rolled_back": true, "fault": {"trap": "TRAP_INT_OVERFLOW"}}))),
+            ("uncertain", 4, "E_STORE_WRITE", with(json!({"indeterminate": true}))),
+        ];
+        for (note, exit, code, details) in cases {
+            let mut argv = args.clone();
+            argv.extend(["--note", note]);
+            let v = t.json(&argv, exit);
+            let diagnostics = v["diagnostics"].clone();
+            assert!(diagnostics.as_array().unwrap().iter().all(|d| d["severity"] == "warning"), "{v}");
+            assert_eq!(v, json!({
+                "ok": false, "command": command, "diagnostics": diagnostics,
+                "error": {"code": code, "message": format!("scripted {code}"), "details": details},
+            }), "{command} {note}");
+        }
+
+        // Transport loss after sending is not a refusal either: exit 3, outcome unknown, no rollback claim.
+        let mut argv = args.clone();
+        argv.extend(["--note", "drop"]);
+        let v = t.json(&argv, 3);
+        assert_eq!(error_code(&v), "E_TRANSPORT", "{v}");
+        assert_eq!(v["error"]["details"], with(json!({"socket": socket, "method": "patch", "sent": true, "outcome": "unknown"})), "{v}");
+        assert!(v["error"]["message"].as_str().unwrap().contains("may or may not have taken effect"), "{v}");
+    }
+}
+
 #[test]
 fn transport_failure_does_not_claim_a_revert() {
     let t = Tmp::new("transport");

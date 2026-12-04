@@ -3273,6 +3273,8 @@ static void test_forced_signals(void)
     EXPECT(r, is_str(&r, "error.details.fault.phase", "migrate") && is_null(&r, "error.details.fault.site"));
     EXPECT(r, flag(&r, "error.details.fault.tainted") && num(&r, "error.details.fault.tick") == 2 &&
               num(&r, "error.details.fault.gen") == 1);
+    EXPECT(r, !flag(&r, "error.details.fault.validation.valid") &&
+              is_str(&r, "error.details.fault.validation.reason", "invalid counts"));
     drop(&r);
     CHECK(rec_count("ev:activate") == 0 && rec_count("oncommit:patch") == 0);
     EXPECT_LAST(h, "patch:rejected:null:E_MIGRATION_TIMEOUT");
@@ -3282,6 +3284,8 @@ static void test_forced_signals(void)
     EXPECT(r, is_str(&r, "result.ir_hash", IR_F1) && num(&r, "result.tick") == 2);
     EXPECT(r, flag(&r, "result.tainted") && recommends_restart(&r));
     drop(&r);
+    ticks(h, 1);
+    CHECK(state_i64(h, "count") == 3);
     stop(&l);
 
     /* A forced step timeout parks the cell. */

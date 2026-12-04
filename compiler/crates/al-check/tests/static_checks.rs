@@ -189,6 +189,12 @@ const NEGATIVE: &[(&str, &str, bool)] = &[
     ("fn f(n: i64) -> i64 {\n    let n = 1;\n    return n;\n}", "E_SHADOW @ 2:9", false),
     ("fn f(_a: [u8; 65537]) -> void {\n}", "E_FRAME_TOO_LARGE @ 1:4", false),
     ("extern \"C\" fn al_log_i64(x: i64) caps [log] -> void;\nfn f() caps [log] -> void {\n    al_log_i64(\"hi\");\n}", "E_STR_NOT_STORABLE @ 3:16", false),
+    ("fn f(x: i64) -> i64 {\n    return x / cast<i64>(0u8);\n}", "E_DIV_ZERO_CONST @ 2:16", false),
+    ("fn f(x: u8) -> u8 {\n    return x % truncate<u8>(256u16);\n}", "E_DIV_ZERO_CONST @ 2:16", false),
+    ("fn f(x: i8) -> i8 {\n    return x / (truncate<i8>(255u16) + 1i8);\n}", "E_DIV_ZERO_CONST @ 2:16", false),
+    ("fn f(a: [i64; 2]) -> i64 {\n    return a[cast<usize>(1u8 << 1)];\n}", "E_INDEX_OOB_CONST @ 2:14", false),
+    ("fn f(a: [i64; 2]) -> i64 {\n    return a[truncate<usize>(-1i8)];\n}", "E_INDEX_OOB_CONST @ 2:14", false),
+    ("fn f(a: [i64; 2]) -> i64 {\n    return a[cast<usize>(truncate<u8>(258))];\n}", "E_INDEX_OOB_CONST @ 2:14", false),
 ];
 
 #[test]
@@ -212,6 +218,18 @@ fn every_diagnostic_has_its_position_and_its_fix_removes_it() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn dynamic_or_trapping_integer_conversions_are_not_constant_values() {
+    let diagnostics = check("
+        fn div(x: u8, y: u16) -> u8 { return x / truncate<u8>(y); }
+        fn index(a: [i64; 2], i: u8) -> i64 { return a[cast<usize>(i)]; }
+        fn cast_trap(x: u8) -> u8 { return x / cast<u8>(256u16); }
+        fn operand_trap(x: u64) -> u64 { return x / cast<u64>((255u8 + 1) & 0); }
+        fn in_bounds(a: [i64; 2]) -> i64 { return a[cast<usize>(truncate<u8>(257))]; }
+    ");
+    assert!(errors(&diagnostics).is_empty(), "{diagnostics:?}");
 }
 
 #[test]

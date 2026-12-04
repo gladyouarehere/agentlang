@@ -35,11 +35,18 @@ pub struct Target {
     pub triple: String,
 }
 
+/// Compiler launchers that run the compiler named after them without changing its arguments
+/// (`$CC` may be `ccache gcc`). They are not part of the compiler's arguments.
+const KNOWN_LAUNCHERS: &[&str] = &["ccache", "sccache", "distcc", "icecc"];
+
 /// What the selected C compiler is and targets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompilerProfile {
-    /// The command, split on whitespace (`$CC` may be `ccache gcc`).
+    /// The launchers and the compiler program of the command, split on whitespace.
     pub cc: Vec<String>,
+    /// The compiler arguments carried by the command itself (`$CC` may be `gcc -m64`). They take
+    /// part in every compilation, so they are admitted and recorded like `extra_cflags`.
+    pub args: Vec<String>,
     /// `gcc` or `clang`.
     pub family: String,
     pub version: String,
@@ -149,7 +156,17 @@ fn cc_command(opts: &BuildOptions) -> Vec<String> {
     cc.split_whitespace().map(String::from).collect()
 }
 
-/// Identifies the C compiler and its target from its predefined macros.
+/// Splits a compiler command into its launchers and compiler program, and the compiler arguments
+/// that follow the program.
+fn split_command(command: &[String]) -> (Vec<String>, Vec<String>) {
+    let is_launcher = |word: &String| KNOWN_LAUNCHERS.contains(&Path::new(word).file_name().and_then(|n| n.to_str()).unwrap_or(""));
+    let program = command.iter().position(|w| !is_launcher(w)).unwrap_or(command.len().saturating_sub(1));
+    let end = (program + 1).min(command.len());
+    (command[..end].to_vec(), command[end..].to_vec())
+}
+
+/// Identifies the C compiler and its target from its predefined macros, as the whole command
+/// (compiler arguments included) configures it.
 pub fn detect_profile(cc: &[String]) -> Result<CompilerProfile, CodegenError> {
     let scratch = Scratch::new()?;
     let probe = scratch.0.join("probe.c");
@@ -183,7 +200,8 @@ pub fn detect_profile(cc: &[String]) -> Result<CompilerProfile, CodegenError> {
         return Err(unsupported("the C compiler's target has no qualified profile; supported: x86_64-unknown-linux-gnu",
             json!({"cc": cc, "family": family})));
     };
-    Ok(CompilerProfile { cc: cc.to_vec(), family: family.into(), version, target: Target { triple: triple.into() } })
+    let (program, args) = split_command(cc);
+    Ok(CompilerProfile { cc: program, args, family: family.into(), version, target: Target { triple: triple.into() } })
 }
 
 /// Writes `bytes` to `path` through a temporary file in the same directory and `rename`, so a
@@ -302,9 +320,11 @@ pub(crate) fn build_with(out_dir: &Path, opts: &BuildOptions, generator: impl Fn
 pub(crate) fn build_profile(opts: &BuildOptions) -> Result<CompilerProfile, CodegenError> {
     let profile = detect_profile(&cc_command(opts))?;
     if opts.stack == StackPolicy::Qualify {
-        if !opts.extra_cflags.is_empty() {
+        // One admission policy for every carrier of compiler arguments: the command itself and
+        // `extra_cflags` both change what is compiled, and neither has a qualified profile.
+        if !profile.args.is_empty() || !opts.extra_cflags.is_empty() {
             return Err(unsupported("extra C flags select a build profile without a stack qualification",
-                json!({"extra_cflags": opts.extra_cflags})));
+                json!({"cc": profile.cc, "cc_args": profile.args, "extra_cflags": opts.extra_cflags})));
         }
         if !matches!(opts.opt.as_str(), "-O0" | "-O1" | "-O2" | "-O3" | "-Os") {
             return Err(unsupported(format!("optimization flag {} has no qualified profile", opts.opt), json!({"opt": opts.opt})));
@@ -339,8 +359,11 @@ pub(crate) fn compile(source: &str, checked: &[String], export: &str, profile: C
     let io = |e: std::io::Error| cc_failed(format!("cannot write the build directory: {e}"), json!({}));
     fs::write(scratch.0.join("generated.c"), source).map_err(io)?;
     fs::write(scratch.0.join("agentlang_rt.h"), RT_HEADER).map_err(io)?;
-    let mut flags: Vec<String> = BASE_FLAGS.iter().map(|s| s.to_string()).collect();
-    flags.insert(1, opts.opt.clone());
+    // Every argument the compiler receives besides its input and output, in invocation order, so
+    // the manifest's `build.flags` describes the actual compilation whatever carried an argument.
+    let mut flags: Vec<String> = profile.args.clone();
+    flags.extend(BASE_FLAGS.iter().map(|s| s.to_string()));
+    flags.insert(profile.args.len() + 1, opts.opt.clone());
     if qualify { flags.push("-fstack-usage".into()); }
     flags.extend(opts.extra_cflags.iter().cloned());
     let (program, args) = profile.cc.split_first().expect("detect_profile checked the command");

@@ -205,6 +205,7 @@ static void m_unit(al_host_t *host, const al_host_req_t *req, al_host_reply_t *r
     }
     if (r.kind != AL_GUARD_OK) {
         al_host_fault_describe(host, d->trap_sites, d->trap_site_count, &r, phase, &err.fault);
+        al_host_after_unit_trap(host, &r, snapshot != NULL, &err.fault);
         if (al_host_fault_is_timeout(&err.fault))
             al_host_error_set(&err, exec ? "E_EXEC_TIMEOUT" : "E_EVAL_TIMEOUT", "%s exceeded its deadline", phase);
         else

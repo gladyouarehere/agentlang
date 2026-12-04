@@ -79,6 +79,7 @@ struct al_store {
     size_t nrecs, cap;
     size_t head; /* index of the active commit; SIZE_MAX: none */
     uint64_t next_seq, max_gen;
+    uint64_t history_entries, history_last_seq;
     bool restore, broken, is_new;
     uint64_t checkpoint_every;
     uint32_t keep, deadline_ms;
@@ -668,6 +669,18 @@ static const record_t *commit_at(const al_store_t *s, uint64_t seq)
     return i != SIZE_MAX && s->recs[i].type == R_COMMIT ? &s->recs[i] : NULL;
 }
 
+static bool is_history_record(rtype_t type)
+{
+    return type == R_COMMIT || type == R_ATTEMPT || type == R_EXEC;
+}
+
+static void store_history_summary(void *user, uint64_t *entries, uint64_t *last_seq)
+{
+    const al_store_t *s = user;
+    *entries = s->history_entries;
+    *last_seq = s->history_last_seq;
+}
+
 static size_t commit_by_gen(const al_store_t *s, uint64_t gen)
 {
     for (size_t i = s->nrecs; i-- > 0;)
@@ -704,6 +717,10 @@ static bool absorb(al_store_t *s, record_t *r)
     s->recs[s->nrecs] = *r;
     if (r->type == R_COMMIT) s->head = s->nrecs;
     s->nrecs++;
+    if (is_history_record(r->type)) {
+        s->history_entries++;
+        s->history_last_seq = r->seq;
+    }
     s->next_seq = r->seq + 1;
     if (r->has_gen && r->gen > s->max_gen) s->max_gen = r->gen;
     memset(r, 0, sizeof(*r));
@@ -1074,6 +1091,7 @@ static bool store_reserve(void *user, al_host_t *host, uint64_t gen, al_host_err
 static void store_after_step(void *user, al_host_t *host, al_host_error_t *error);
 static bool store_before_destroy(void *user, al_host_t *host, al_host_error_t *err);
 static bool store_fault_restore(void *user, al_host_t *host);
+static bool store_publish_fault_restore(void *user, al_host_t *host, const void *state, al_host_error_t *err);
 static bool store_load_state(void *user, al_host_t *host, al_host_recovery_t *rec, al_host_error_t *err);
 static uint64_t store_first_gen(void *user, al_host_t *host);
 static void store_on_event(void *user, al_host_t *host, const al_host_event_t *ev);
@@ -1247,6 +1265,8 @@ al_store_t *al_store_open(const al_store_options_t *opts, al_host_config_t *cfg,
     cfg->store.after_step = s->checkpoint_every ? store_after_step : NULL;
     cfg->store.before_destroy = store_before_destroy;
     cfg->store.fault_restore = store_fault_restore;
+    cfg->store.publish_fault_restore = store_publish_fault_restore;
+    cfg->store.history_summary = store_history_summary;
     cfg->store.user = s;
     free(cell);
     free(stored);
@@ -1440,9 +1460,9 @@ static void retention(al_store_t *s)
     }
 }
 
-/* A standalone checkpoint of the live state, bound to the active commit. */
-static bool checkpoint_now(al_store_t *s, al_host_t *host, const char *reason, uint64_t *seq_out,
-                           uint64_t *bytes_out, al_host_error_t *err)
+/* A standalone checkpoint bound to the active commit and live tick. */
+static bool checkpoint_now(al_store_t *s, al_host_t *host, const void *state, const char *reason,
+                           uint64_t *seq_out, uint64_t *bytes_out, al_host_error_t *err)
 {
     if (s->broken) {
         writer_stopped(err);
@@ -1455,7 +1475,7 @@ static bool checkpoint_now(al_store_t *s, al_host_t *host, const char *reason, u
     uint64_t tick = al_host_tick_count(host), seq = s->next_seq, bytes = 0, commit = h->seq, gen = h->gen;
     al_alstate_anchor_t a = {.target = s->target, .commit_id = commit, .gen = gen, .tick = tick,
                              .ir_hash = h->ir_hash, .state_type_hash = h->state_hash};
-    if (!checkpoint_file(s, seq, d, al_host_live_state(host), &a, &bytes, err)) return false;
+    if (!checkpoint_file(s, seq, d, state, &a, &bytes, err)) return false;
     al_json_t j = {0};
     bool ok = rec_begin(&j, seq, "checkpoint", wall_ms()) && kv_u64(&j, "commit", commit) && kv_u64(&j, "gen", gen) &&
               kv_u64(&j, "tick", tick) && kv_u64(&j, "bytes", bytes) && kv_str(&j, "reason", reason) &&
@@ -1608,7 +1628,7 @@ static bool store_before_destroy(void *user, al_host_t *host, al_host_error_t *e
     /* An anchor of exactly this state exists already. */
     if (!s->broken && s->head != SIZE_MAX && s->anchor_commit == s->recs[s->head].seq &&
         s->anchor_tick == al_host_tick_count(host) && !s->mutated) return true;
-    return checkpoint_now(s, host, "shutdown", NULL, NULL, err);
+    return checkpoint_now(s, host, al_host_live_state(host), "shutdown", NULL, NULL, err);
 }
 
 /* ==== Recovery ============================================================== */
@@ -1737,8 +1757,13 @@ static bool replay(al_store_t *s, al_host_t *host, size_t ci, loaded_t *cur, voi
             al_host_error_init(&merr);
             const char *why;
             if (!al_host_migrate(host, next.d, next.slots, *state, s->deadline_ms, &ns, &nd, &merr)) {
-                ok = lineage_broken(err, n, "migration", "replaying its migration failed: %s", merr.message);
-                if (merr.code) al_host_error_str(err, "migration_error", merr.code);
+                if (merr.code && strcmp(merr.code, "E_OOM") == 0) {
+                    ok = failf(err, merr.code, "%s", merr.message);
+                    al_host_error_u64(err, "commit_id", n->seq);
+                } else {
+                    ok = lineage_broken(err, n, "migration", "replaying its migration failed: %s", merr.message);
+                    if (merr.code) al_host_error_str(err, "migration_error", merr.code);
+                }
             } else if (!al_reflect_validate(next.d->types, next.d->state_type, ns, &why)) {
                 al_domain_destroy(nd);
                 ok = lineage_broken(err, n, "migration", "its replayed migration built an invalid state: %s", why);
@@ -1950,8 +1975,12 @@ static bool store_fault_restore(void *user, al_host_t *host)
         warn_stderr("on-fault restore", &err);
         return false;
     }
-    if (!checkpoint_now(s, host, "fault-restore", NULL, NULL, &err)) warn_stderr("on-fault restore anchor", &err);
     return true;
+}
+
+static bool store_publish_fault_restore(void *user, al_host_t *host, const void *state, al_host_error_t *err)
+{
+    return checkpoint_now(user, host, state, "fault-restore", NULL, NULL, err);
 }
 
 /* ==== Observer: history records ============================================ */
@@ -2046,7 +2075,7 @@ static void m_checkpoint(al_host_t *host, const al_host_req_t *req, al_host_repl
     al_host_error_t err;
     al_host_error_init(&err);
     uint64_t seq = 0, bytes = 0;
-    if (!checkpoint_now(s, host, "request", &seq, &bytes, &err)) {
+    if (!checkpoint_now(s, host, al_host_live_state(host), "request", &seq, &bytes, &err)) {
         al_host_reply_host_error(reply, &err);
         return;
     }
@@ -2114,8 +2143,8 @@ static void m_history(al_host_t *host, const al_host_req_t *req, al_host_reply_t
     bool ok = al_json_key(j, "entries") && al_json_array_begin(j);
     for (size_t i = 0; ok && i < s->nrecs; i++) {
         const record_t *r = &s->recs[i];
-        if (r->type == R_COMMIT) ok = write_commit_entry(j, s, i);
-        else if (r->type == R_ATTEMPT || r->type == R_EXEC) ok = write_event_entry(j, r);
+        if (!is_history_record(r->type)) continue;
+        ok = r->type == R_COMMIT ? write_commit_entry(j, s, i) : write_event_entry(j, r);
     }
     (void)(ok && al_json_array_end(j));
 }
@@ -2134,7 +2163,7 @@ bool al_store_attach(al_store_t *s, al_host_t *host, al_host_error_t *err)
         /* Without --restore: a fresh anchor on the same commit before accepting work. */
         s->restart_anchor = false;
         uint64_t seq = 0;
-        if (!checkpoint_now(s, host, "restart", &seq, NULL, err)) goto failed;
+        if (!checkpoint_now(s, host, al_host_live_state(host), "restart", &seq, NULL, err)) goto failed;
         s->rep.has_anchor = true;
         s->rep.anchor_seq = seq;
         s->rep.anchor_commit = s->anchor_commit;
@@ -2203,7 +2232,7 @@ static void store_after_step(void *user, al_host_t *host, al_host_error_t *error
     al_host_error_t warning;
     al_host_error_t *err = error ? error : &warning;
     al_host_error_init(err);
-    if (!checkpoint_now(s, host, "periodic", NULL, NULL, err) && !error)
+    if (!checkpoint_now(s, host, al_host_live_state(host), "periodic", NULL, NULL, err) && !error)
         warn_stderr("periodic checkpoint", err);
 }
 
