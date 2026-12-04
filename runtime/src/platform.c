@@ -73,18 +73,22 @@ static _Thread_local struct {
     unsigned char bytes[LOG_CAPACITY];
 } log_buf;
 
-AL_SERVICE static void log_append(unsigned char kind, const void *payload, size_t len)
+AL_SERVICE static unsigned char *log_begin(unsigned char kind, size_t len)
 {
     size_t room = LOG_CAPACITY - log_buf.used;
     if (room < LOG_HEADER || len > room - LOG_HEADER) {
         ++log_buf.dropped;
-        return;
+        return NULL;
     }
     unsigned char *p = log_buf.bytes + log_buf.used;
     uint32_t n = (uint32_t)len;
     p[0] = kind;
     memcpy(p + 1, &n, sizeof n);
-    if (len != 0) memcpy(p + LOG_HEADER, payload, len);
+    return p + LOG_HEADER;
+}
+
+AL_SERVICE static void log_commit(size_t len)
+{
     /* A nonlocal exit before this store leaves only uncommitted bytes. */
     atomic_signal_fence(memory_order_release);
     log_buf.used += LOG_HEADER + len;
@@ -93,19 +97,32 @@ AL_SERVICE static void log_append(unsigned char kind, const void *payload, size_
 AL_SERVICE static void al_log_str(al_ctx_t *ctx, al_str_t str)
 {
     (void)ctx;
-    log_append(LOG_REC_STR, str.ptr, str.len);
+    unsigned char *p = log_begin(LOG_REC_STR, str.len);
+    if (p) {
+        if (str.len != 0) memcpy(p, str.ptr, str.len);
+        log_commit(str.len);
+    }
 }
 
 AL_SERVICE static void al_log_i64(al_ctx_t *ctx, int64_t n)
 {
     (void)ctx;
-    log_append(LOG_REC_I64, &n, sizeof n);
+    unsigned char *p = log_begin(LOG_REC_I64, sizeof n);
+    if (p) {
+        /* Keep scalar copies constant-width; no indexed copy from the cell stack. */
+        memcpy(p, &n, sizeof n);
+        log_commit(sizeof n);
+    }
 }
 
 AL_SERVICE static void al_log_f64(al_ctx_t *ctx, double x)
 {
     (void)ctx;
-    log_append(LOG_REC_F64, &x, sizeof x);
+    unsigned char *p = log_begin(LOG_REC_F64, sizeof x);
+    if (p) {
+        memcpy(p, &x, sizeof x);
+        log_commit(sizeof x);
+    }
 }
 
 static void deliver_formatted(const char *buf, int len, size_t cap)
