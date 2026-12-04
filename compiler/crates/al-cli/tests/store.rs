@@ -255,8 +255,8 @@ fn run_passes_the_store_to_the_host() {
     std::fs::create_dir_all(&stored).unwrap();
     std::fs::write(stored.join("journal.ndjson"), "").unwrap();
     let v = t.json_env(&["run", "counter", "--store", "stored", "--restore", "--checkpoint-every", "5", "--paused", "--detach"], &env, 0);
-    assert_eq!(recorded(&record), [format!("--store={}", stored.display()), "--restore".into(), "--checkpoint-every".into(),
-        "5".into(), "--paused".into(), "--socket-dir".into(), rt.clone()]);
+    assert_eq!(recorded(&record), [format!("--store={}", stored.display()), "--expect-cell".into(), "counter".into(),
+        "--restore".into(), "--checkpoint-every".into(), "5".into(), "--paused".into(), "--socket-dir".into(), rt.clone()]);
     assert_eq!(v["result"]["store"], json!({"dir": "/the/store", "gen": 3, "tick": 42}), "{v}");
     assert_eq!(v["result"]["store_dir"], json!(stored), "{v}");
     assert_eq!(v["result"]["detached"], json!(true));
@@ -265,7 +265,8 @@ fn run_passes_the_store_to_the_host() {
     std::fs::create_dir_all(&default).unwrap();
     std::fs::write(default.join("journal.ndjson"), "").unwrap();
     let v = t.json_env(&["run", "counter", "--store"], &env, 0);
-    assert_eq!(recorded(&record), [format!("--store={}", default.display()), "--socket-dir".into(), rt.clone()]);
+    assert_eq!(recorded(&record), [format!("--store={}", default.display()), "--expect-cell".into(), "counter".into(),
+        "--socket-dir".into(), rt.clone()]);
     assert_eq!(v["result"]["detached"], json!(false));
     assert_eq!(v["result"]["store"]["gen"], json!(3), "{v}");
     // Human output of a detached run names the store.
@@ -319,7 +320,7 @@ fn run_forwards_all_host_options_in_both_dt_modes() {
         let mut args = vec!["run", "counter", "--store", "stored", "--socket-dir", sockets.to_str().unwrap()];
         args.extend(flags);
         t.json_env(&args, &[("AGENTLANG_HOST", host.to_str().unwrap())], 0);
-        let mut expected = vec![store_arg.as_str()];
+        let mut expected = vec![store_arg.as_str(), "--expect-cell", "counter"];
         expected.extend(flags);
         expected.extend(["--socket-dir", sockets.to_str().unwrap()]);
         assert_eq!(recorded(&record), expected, "--dt {dt}");
@@ -386,6 +387,63 @@ fn live_checkpoint_and_restore() {
     let after = t.json_env(&["inspect", "counter", "--brief"], &env, 0)["result"].clone();
     assert_eq!((&after["generation"], &after["tick"]), (&before["generation"], &before["tick"]), "{before}\n{after}");
     assert_eq!(t.json_env(&["stop", "counter"], &env, 0)["result"]["stopped"], json!(true));
+}
+
+/// `run <cell-name> --store DIR` from another directory: a wrong name is refused by the host
+/// under the store lock before anything is written; the right name restarts with and without
+/// `--restore` (tk-a881a9).
+#[test]
+fn live_run_by_name_checks_the_stored_cell() {
+    let Some(host) = store_host() else { return };
+    let t = Tmp::new("named");
+    let env = [("AGENTLANG_HOST", host.to_str().unwrap())];
+    let store = t.path("store");
+    let store_s = store.to_str().unwrap();
+    let counter = fixture("counter.al");
+    if live_run(&t, &host, &[counter.to_str().unwrap(), "--store", store_s, "--paused", "--detach"]).is_none() { return; }
+    t.json_env(&["tick", "counter", "3"], &env, 0);
+    assert_eq!(t.json_env(&["stop", "counter"], &env, 0)["result"]["stopped"], json!(true));
+
+    let elsewhere = t.path("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let run_from = |args: &[&str]| {
+        let out = Command::new(BIN).arg("--json").arg("run").args(args).envs(env).env("AGENTLANG_RUNTIME_DIR", t.rt())
+            .current_dir(&elsewhere).stdin(Stdio::null()).output().unwrap();
+        let run = Run { code: out.status.code(), stdout: String::from_utf8_lossy(&out.stdout).into(),
+            stderr: String::from_utf8_lossy(&out.stderr).into() };
+        (run.code, run.envelope("run"), run.stderr)
+    };
+    let snapshot = || {
+        let mut files: Vec<_> = std::fs::read_dir(store.join("checkpoints")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        files.sort();
+        (std::fs::read(store.join("journal.ndjson")).unwrap(), std::fs::read(store.join("HEAD")).unwrap(), files)
+    };
+    let before = snapshot();
+    for restore in [false, true] {
+        let mut args = vec!["countr", "--store", store_s, "--paused", "--detach"];
+        if restore { args.push("--restore"); }
+        let (code, v, stderr) = run_from(&args);
+        assert_eq!(code, Some(4), "{v}\nstderr: {stderr}");
+        assert_eq!(error_code(&v), "E_STORE_MISMATCH", "{v}");
+        let details = &v["error"]["details"];
+        assert_eq!((&details["cell_name"], &details["store_cell_name"]), (&json!("countr"), &json!("counter")), "{v}");
+        assert_eq!(details["store_dir"], json!(store), "{v}");
+        assert!(t.sidecar_pids().is_empty(), "no host may stay running");
+        assert!(snapshot() == before, "a refused start changed the store");
+    }
+
+    // The matching name, from another directory: restored at tick 3, then reinitialized at tick 0.
+    for (restore, tick) in [(true, 3), (false, 0)] {
+        let mut args = vec!["counter", "--store", store_s, "--paused", "--detach"];
+        if restore { args.push("--restore"); }
+        let (code, v, stderr) = run_from(&args);
+        assert_eq!(code, Some(0), "{v}\nstderr: {stderr}");
+        assert_eq!(v["result"]["store_dir"], json!(store), "{v}");
+        let state = t.json_env(&["state", "counter", "--path", "count"], &env, 0)["result"].clone();
+        assert_eq!(state["value"], json!(tick), "{state}");
+        assert_eq!(t.json_env(&["inspect", "counter", "--brief"], &env, 0)["result"]["tick"], json!(tick));
+        assert_eq!(t.json_env(&["stop", "counter"], &env, 0)["result"]["stopped"], json!(true));
+    }
 }
 
 #[test]

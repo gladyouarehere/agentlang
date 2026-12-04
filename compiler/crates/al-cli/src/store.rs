@@ -83,7 +83,8 @@ pub fn is_cell_name_target(target: &str) -> bool {
     !Path::new(target).exists() && ![".al", ".so", ".albundle"].iter().any(|ext| target.ends_with(ext))
 }
 
-/// The store directory of `run <cell-name> --store [DIR]`: it must hold a journal.
+/// The store directory of `run <cell-name> --store [DIR]`: it must hold a journal. Whether that
+/// journal's head is the named cell is for the host to check under the store lock (`--expect-cell`).
 pub fn stored_cell_dir(name: &str, opts: &StoreOpts, usage: &str) -> Result<PathBuf, Failure> {
     if !valid_cell_name(name) {
         return Err(Failure::usage(format!("{name:?} is neither an existing file nor a valid cell name ([A-Za-z_][A-Za-z0-9_]*)"), usage));

@@ -74,6 +74,7 @@ struct al_store {
     char *dir, *journal_path, *artifacts_dir, *checkpoints_dir;
     int lock_fd, journal_fd;
     uint64_t journal_size; /* bytes of complete records */
+    uint64_t torn_bytes;   /* unterminated tail after journal_size, until repaired */
     record_t *recs;
     size_t nrecs, cap;
     size_t head; /* index of the active commit; SIZE_MAX: none */
@@ -836,7 +837,8 @@ static void add_warning(al_store_t *s, const char *kind, const char *code, uint6
     if (w->message) s->rep.nwarnings++;
 }
 
-/* Reads, validates and repairs the journal under the lock. */
+/* Reads and validates the journal under the lock; repair_journal removes an
+ * unterminated tail later. */
 static bool load_journal(al_store_t *s, al_host_error_t *err)
 {
     struct stat st;
@@ -878,12 +880,21 @@ static bool load_journal(al_store_t *s, al_host_error_t *err)
         start = i + 1;
     }
     free(buf);
-    if (start < n) {
-        if (ftruncate(s->journal_fd, (off_t)start) != 0 || fsync(s->journal_fd) != 0)
-            return failf(err, "E_STORE_WRITE", "cannot repair the unterminated journal tail: %s", strerror(errno));
-        add_warning(s, "torn_tail", NULL, 0, "removed %zu bytes of an unterminated last journal line", n - start);
-    }
     s->journal_size = start;
+    s->torn_bytes = n - start;
+    return true;
+}
+
+/* Removes the unterminated tail found by load_journal. Runs only after every
+ * launch identity check, so that a refused start leaves the store as it was. */
+static bool repair_journal(al_store_t *s, al_host_error_t *err)
+{
+    if (!s->torn_bytes) return true;
+    if (ftruncate(s->journal_fd, (off_t)s->journal_size) != 0 || fsync(s->journal_fd) != 0)
+        return failf(err, "E_STORE_WRITE", "cannot repair the unterminated journal tail: %s", strerror(errno));
+    add_warning(s, "torn_tail", NULL, 0, "removed %llu bytes of an unterminated last journal line",
+                (unsigned long long)s->torn_bytes);
+    s->torn_bytes = 0;
     return true;
 }
 
@@ -1073,10 +1084,17 @@ al_store_t *al_store_open(const al_store_options_t *opts, al_host_config_t *cfg,
     s->target = al_alstate_host_target() ? al_alstate_host_target() : "unknown";
     s->fault_fn = opts->fault_fn;
     s->fault_user = opts->fault_user;
-    char *cell = NULL, given_ir[HEX + 1] = "";
+    char *cell = NULL, *stored = NULL, given_ir[HEX + 1] = "";
     bool probed = false;
+    if (opts->cell && (cfg->so_path || !valid_ident(opts->cell))) {
+        failf(err, "E_USAGE", cfg->so_path ? "--expect-cell names a stored cell: give it without a cell .so"
+                                           : "--expect-cell needs a cell name ([A-Za-z_][A-Za-z0-9_]*)");
+        goto fail;
+    }
     if (opts->dir && opts->dir[0]) {
         s->dir = absolute(opts->dir);
+    } else if (opts->cell) {
+        if (!(s->dir = default_dir(opts->cell, err))) goto fail;
     } else {
         if (!cfg->so_path) {
             failf(err, "E_USAGE", "--store without a directory needs the cell to name its default store");
@@ -1095,6 +1113,7 @@ al_store_t *al_store_open(const al_store_options_t *opts, al_host_config_t *cfg,
     struct stat st;
     if (!cfg->so_path && stat(s->journal_path, &st) != 0) {
         failf(err, "E_TARGET_NOT_FOUND", "no stored cell in %s: give the cell .so to create it", s->dir);
+        if (opts->cell) al_host_error_str(err, "cell_name", opts->cell);
         al_host_error_str(err, "store_dir", s->dir);
         goto fail;
     }
@@ -1124,9 +1143,15 @@ al_store_t *al_store_open(const al_store_options_t *opts, al_host_config_t *cfg,
         goto fail;
     }
     if (!load_journal(s, err)) goto fail;
-    head_check(s);
 
     if (s->head == SIZE_MAX) {
+        if (opts->cell) {
+            failf(err, "E_TARGET_NOT_FOUND", "no stored cell %s: the store %s has no committed generation", opts->cell,
+                  s->dir);
+            al_host_error_str(err, "cell_name", opts->cell);
+            al_host_error_str(err, "store_dir", s->dir);
+            goto fail;
+        }
         if (!cfg->so_path) {
             failf(err, "E_TARGET_NOT_FOUND", "the store %s has no committed generation: give the cell .so", s->dir);
             goto fail;
@@ -1158,12 +1183,28 @@ al_store_t *al_store_open(const al_store_options_t *opts, al_host_config_t *cfg,
             goto fail;
         }
         if (!(s->artifact_so = artifact_check(s, h, err))) goto fail;
+        if (opts->cell) {
+            /* run <cell-name> --store: the name must be the stored head's own (its verified descriptor). */
+            char stored_ir[HEX + 1];
+            if (!probe_cell(s->artifact_so, cfg->gen_dir, &stored, stored_ir, err)) goto fail;
+            if (strcmp(stored, opts->cell) != 0) {
+                failf(err, "E_STORE_MISMATCH", "the store %s holds cell %s, not %s", s->dir, stored, opts->cell);
+                al_host_error_str(err, "cell_name", opts->cell);
+                al_host_error_str(err, "store_cell_name", stored);
+                al_host_error_u64(err, "commit_id", h->seq);
+                al_host_error_str(err, "store_dir", s->dir);
+                goto fail;
+            }
+        }
         cfg->so_path = s->artifact_so;
         cfg->grants = (const char *const *)h->grants;
         cfg->grant_count = h->grant_count;
         cfg->grants_set = true;
         cfg->store.load_state = store_load_state;
     }
+    /* Every launch identity check passed: only now repair the journal tail and the HEAD cache. */
+    if (!repair_journal(s, err)) goto fail;
+    head_check(s);
     al_host_observer_t obs = {.on_event = store_on_event, .user = s};
     if (!al_host_config_add_observer(cfg, &obs)) {
         failf(err, "E_INIT_FAILED", "too many host observers");
@@ -1176,9 +1217,11 @@ al_store_t *al_store_open(const al_store_options_t *opts, al_host_config_t *cfg,
     cfg->store.fault_restore = store_fault_restore;
     cfg->store.user = s;
     free(cell);
+    free(stored);
     return s;
 fail:
     free(cell);
+    free(stored);
     al_store_close(s);
     return NULL;
 }
@@ -2131,7 +2174,7 @@ static void store_tick(al_store_t *s, al_host_t *host)
 
 static struct {
     bool on, restore, every_set;
-    const char *dir;
+    const char *dir, *cell;
     uint64_t every;
 } ext_opts;
 static al_store_t *ext_store;
@@ -2169,6 +2212,11 @@ static int ext_parse_flag(const char *flag, const char *value)
         ext_opts.restore = true;
         return 1;
     }
+    if (strcmp(flag, "--expect-cell") == 0) {
+        if (!value || !valid_ident(value)) return -1;
+        ext_opts.cell = value;
+        return 2;
+    }
     if (strcmp(flag, "--checkpoint-every") == 0) {
         uint64_t v = 0;
         if (!value || !*value) return -1;
@@ -2186,12 +2234,14 @@ static int ext_parse_flag(const char *flag, const char *value)
 static bool ext_pre_create(al_host_config_t *cfg, al_host_error_t *err)
 {
     if (!ext_opts.on) {
-        if (ext_opts.restore || ext_opts.every_set)
-            return failf(err, "E_USAGE", "%s needs --store", ext_opts.restore ? "--restore" : "--checkpoint-every");
+        if (ext_opts.restore || ext_opts.every_set || ext_opts.cell)
+            return failf(err, "E_USAGE", "%s needs --store",
+                         ext_opts.restore ? "--restore" : ext_opts.every_set ? "--checkpoint-every" : "--expect-cell");
         return true;
     }
-    al_store_options_t o = {.dir = ext_opts.dir, .restore = ext_opts.restore, .checkpoint_every = ext_opts.every};
-    if (!o.dir && !cfg->so_path) return true; /* agentlang-host reports the missing cell */
+    al_store_options_t o = {.dir = ext_opts.dir, .cell = ext_opts.cell, .restore = ext_opts.restore,
+                            .checkpoint_every = ext_opts.every};
+    if (!o.dir && !o.cell && !cfg->so_path) return true; /* agentlang-host reports the missing cell */
     if (!(ext_store = al_store_open(&o, cfg, err))) return false;
     atexit(ext_close);
     return true;
@@ -2218,8 +2268,9 @@ static void ext_tick(al_host_t *host)
 
 const al_host_ext_t al_ext_store = {
     .name = "store",
-    .usage = "--store[=DIR] or --store DIR (the cell's store directory), --restore, and --checkpoint-every N "
-             "(a non-negative integer); --restore and --checkpoint-every need --store",
+    .usage = "--store[=DIR] or --store DIR (the cell's store directory), --restore, --checkpoint-every N "
+             "(a non-negative integer) and --expect-cell NAME (the stored cell's name, instead of a cell .so); "
+             "--restore, --checkpoint-every and --expect-cell need --store",
     .parse_flag = ext_parse_flag,
     .pre_create = ext_pre_create,
     .post_create = ext_post_create,

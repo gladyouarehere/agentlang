@@ -31,7 +31,7 @@ static const al_host_ext_t *const extensions[] = {
  *                [--socket-dir DIR] [--grant a,b] [--step-deadline-ms N]
  *                [--on-fault park|exit|restore] [--check-invariants never|tick|N]
  *                [--snapshots N] [--mem-limit BYTES] [--request-timeout-ms N] [--paused]
- *                [--store [DIR]] [--restore] [--checkpoint-every N]
+ *                [--store [DIR]] [--restore] [--checkpoint-every N] [--expect-cell NAME]
  * agentlang-host --print-platform
  * An extension's pre_create may supply the cell (the stored head with --store). */
 

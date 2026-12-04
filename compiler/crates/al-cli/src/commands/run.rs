@@ -13,7 +13,8 @@ use crate::store;
 use crate::target::runtime_dir;
 
 /// The host flags of DESIGN.md §8.3 that take a value; passed through unchanged, except `--store`
-/// (optional value), which is passed as one `--store=<absolute dir>` argument.
+/// (optional value), which is passed as one `--store=<absolute dir>` argument. `--expect-cell` is
+/// not a `run` flag: `run <cell-name> --store` passes it to the host itself.
 const HOST_VALUED: &[&str] = &["--tick-ms", "--dt", "--max-ticks", "--grant", "--step-deadline-ms", "--on-fault",
     "--check-invariants", "--snapshots", "--mem-limit", "--request-timeout-ms", "--store?", "--checkpoint-every"];
 
@@ -77,6 +78,8 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
         .or_else(|| facts["cell_name"].as_str().and_then(store::default_dir)));
     let mut host_args = Vec::new();
     if store_opts.is_some() { host_args.push(store::host_arg(store_dir.as_deref())); }
+    // The host checks the name against the stored head under the store lock (DESIGN.md §7.8).
+    if stored.is_some() { host_args.extend(["--expect-cell".to_string(), target.clone()]); }
     for (name, value) in &args.ordered {
         if name == "--detach" || name == "--store" { continue; }
         host_args.push(name.clone());

@@ -432,11 +432,14 @@ pub const RUNTIME_CODES: &[RuntimeCode] = &[
         "E_STORE_MISMATCH",
         "Launch arguments disagree with the store",
         "At restart with a non-empty store, the given file or bundle has a program hash other \
-         than the store's active record, or an explicit `--grant` set differs from the stored \
-         grants. The host refuses rather than silently change program or authority.",
+         than the store's active record, the cell name given to `run <cell-name> --store DIR` \
+         is not the stored head's cell name (`details.cell_name`, `details.store_cell_name`), \
+         or an explicit `--grant` set differs from the stored grants. The host refuses before \
+         it writes anything, rather than silently change program, cell or authority.",
         "agentlang run counter_v1.al --store   # the store's head is a patched program",
         "Start with just the cell name (`agentlang run counter --store`) to run the stored \
-         artifact, and apply new code with `agentlang patch`; drop the differing `--grant`.",
+         artifact, and apply new code with `agentlang patch`; give the store's own cell name \
+         or the right `--store DIR`; drop the differing `--grant`.",
     ),
     error(
         "E_CHECKPOINT_INVALID",

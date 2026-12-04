@@ -548,6 +548,7 @@ static bool armed_left(void)
 
 typedef struct launch {
     const char *cell; /* fixture name; NULL: the stored head */
+    const char *name; /* the stored cell's expected name (run <cell-name> --store); NULL: unchecked */
     bool restore, unit, restore_on_fault, grants_set;
     uint32_t keep, grant_count;
     const char *const *grants;
@@ -582,7 +583,7 @@ static bool try_open(session_t *se, const char *store, const launch_t *l, reply_
         cfg.grants_set = true;
     }
     if (l->restore_on_fault) cfg.on_fault = AL_ON_FAULT_RESTORE;
-    al_store_options_t o = {.dir = store, .restore = l->restore, .keep = l->keep};
+    al_store_options_t o = {.dir = store, .cell = l->name, .restore = l->restore, .keep = l->keep};
     al_host_error_t err;
     al_host_error_init(&err);
     al_json_t j = {0};
@@ -1458,6 +1459,72 @@ static void test_open_errors(void)
     drop(&r);
 }
 
+/* ---- 9b. run <cell-name> --store: the name must be the stored head's (tk-a881a9) --------- */
+
+static void test_cell_name(void)
+{
+    path_t store = new_dir("named");
+    session_t se;
+    open_ok(&se, store.p, &(launch_t){.cell = "cell_counter_v1"});
+    for (int i = 0; i < 3; i++) al_host_tick(se.h);
+    close_session(&se); /* the shutdown checkpoint holds count 3 at tick 3 */
+    size_t records = journal_count(store.p);
+
+    /* A torn tail and a garbage HEAD: a refused start must repair neither. */
+    append_text(journal_of(store.p), "{\"seq\":");
+    spit(P("%s/HEAD", store.p), "garbage", 7);
+    size_t journal_len, head_len;
+    char *journal = slurp(journal_of(store.p), &journal_len);
+    char *head = slurp(P("%s/HEAD", store.p), &head_len);
+    size_t files = entries(P("%s/checkpoints", store.p));
+    for (int restore = 0; restore < 2; restore++) {
+        reply_t r = open_fail(store.p, &(launch_t){.name = "countr", .restore = restore}, "E_STORE_MISMATCH");
+        EXPECT(r, is_str(&r, "error.details.cell_name", "countr") && is_str(&r, "error.details.store_cell_name", "counter"));
+        EXPECT(r, is_str(&r, "error.details.store_dir", store.p) && num(&r, "error.details.commit_id") == 2);
+        drop(&r);
+        size_t n;
+        char *now = slurp(journal_of(store.p), &n);
+        CHECK(n == journal_len && memcmp(now, journal, n) == 0);
+        free(now);
+        now = slurp(P("%s/HEAD", store.p), &n);
+        CHECK(n == head_len && memcmp(now, head, n) == 0);
+        free(now);
+        CHECK(entries(P("%s/checkpoints", store.p)) == files);
+    }
+    free(journal);
+    free(head);
+
+    /* The matching name restores the state, and only then repairs the tail and the cache. */
+    open_ok(&se, store.p, &(launch_t){.name = "counter", .restore = true});
+    reply_t r = report(&se);
+    EXPECT(r, flag(&r, "store.restored") && num(&r, "store.tick") == 3);
+    EXPECT(r, is_str(&r, "store.warnings[0].kind", "torn_tail") && is_str(&r, "store.warnings[1].kind", "head_rebuilt"));
+    drop(&r);
+    r = call(se.h, "state", "{\"path\":\"count\"}");
+    EXPECT(r, ok(&r) && num(&r, "result.value") == 3);
+    drop(&r);
+    close_session(&se);
+    CHECK(journal_count(store.p) == records);
+
+    /* Without --restore the matching name reinitializes the stored cell. */
+    open_ok(&se, store.p, &(launch_t){.name = "counter"});
+    r = report(&se);
+    EXPECT(r, flag(&r, "store.reinitialized") && num(&r, "store.tick") == 0);
+    drop(&r);
+    r = call(se.h, "state", "{\"path\":\"count\"}");
+    EXPECT(r, ok(&r) && num(&r, "result.value") == 0);
+    drop(&r);
+    close_session(&se);
+
+    /* A store without a committed generation holds no named cell. */
+    path_t empty = new_dir("named-empty");
+    spit(journal_of(empty.p), "", 0);
+    r = open_fail(empty.p, &(launch_t){.name = "counter"}, "E_TARGET_NOT_FOUND");
+    EXPECT(r, is_str(&r, "error.details.cell_name", "counter") && is_str(&r, "error.details.store_dir", empty.p));
+    drop(&r);
+    CHECK(size_of(journal_of(empty.p)) == 0);
+}
+
 /* ---- 10. Broken lineage, and restart without --restore ---------------------------------- */
 
 static void test_lineage_broken(void)
@@ -1737,6 +1804,9 @@ static void test_extension(void)
     CHECK(al_ext_store.parse_flag("--checkpoint-every", "x") == -1);
     CHECK(al_ext_store.parse_flag("--checkpoint-every", NULL) == -1);
     CHECK(al_ext_store.parse_flag("--paused", NULL) == 0);
+    CHECK(al_ext_store.parse_flag("--expect-cell", NULL) == -1);
+    CHECK(al_ext_store.parse_flag("--expect-cell", "9x") == -1);
+    CHECK(al_ext_store.parse_flag("--expect-cell", "../x") == -1);
     CHECK(al_ext_store.parse_flag("--checkpoint-every", "3") == 2);
     al_host_error_init(&err);
     CHECK(!al_ext_store.pre_create(&cfg, &err) && strcmp(err.code, "E_USAGE") == 0);
@@ -3018,6 +3088,7 @@ static void *cell_main(void *arg)
         {"publication_faults", test_publication_faults},
         {"root_commit_fault", test_root_commit_fault},
         {"corrupt_journal", test_corrupt_journal}, {"open_errors", test_open_errors},
+        {"cell_name", test_cell_name},
         {"lineage_broken", test_lineage_broken}, {"checkpoint_fallback", test_checkpoint_fallback},
         {"retention", test_retention}, {"restore_twice", test_restore_twice},
         {"fault_restore", test_fault_restore},

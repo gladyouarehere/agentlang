@@ -141,6 +141,12 @@ typedef struct al_store_options {
      * default $XDG_STATE_HOME/agentlang/cells/<cell_name>/ (or
      * ~/.local/state/agentlang/cells/<cell_name>/), which needs the cell name. */
     const char *dir;
+    /* --expect-cell NAME: the cell name the stored head must have (agentlang
+     * run <cell-name> --store). Checked against the head artifact's verified
+     * descriptor under the lock, before any write (E_STORE_MISMATCH); without
+     * dir it also names the default directory. Excludes a given cell .so. NULL:
+     * unchecked. */
+    const char *cell;
     bool restore;              /* --restore */
     uint64_t checkpoint_every; /* --checkpoint-every N ticks; 0: off */
     uint32_t keep;             /* optional checkpoints kept; 0: AL_STORE_DEFAULT_KEEP */
@@ -152,9 +158,10 @@ typedef struct al_store_options {
 
 /* Before al_host_create: resolves the directory (probing cfg->so_path in
  * cfg->gen_dir when the default directory needs the cell name), creates it
- * (0700), takes the lock (E_STORE_LOCKED), reads and repairs the journal
- * (E_STORE_CORRUPT), checks a given cell and launch grants against the active
- * record (E_STORE_MISMATCH), and configures cfg: the stored artifact as
+ * (0700), takes the lock (E_STORE_LOCKED), reads the journal (E_STORE_CORRUPT),
+ * checks a given cell, the expected cell name and launch grants against the
+ * active record (E_STORE_MISMATCH), only then repairs the journal tail and the
+ * HEAD cache, and configures cfg: the stored artifact as
  * so_path, the stored grants, store_dir, the terminal store participant and
  * its observer. cfg->so_path may be NULL when the store is not empty. */
 al_store_t *al_store_open(const al_store_options_t *opts, al_host_config_t *cfg,
