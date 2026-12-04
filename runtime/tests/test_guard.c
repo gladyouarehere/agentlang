@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/mman.h>
@@ -15,10 +16,17 @@
 
 enum {
     SITE_TRAP = 100, SITE_LOOP = 200, SITE_BRANCH, SITE_STACK, SITE_HEALTHY,
+    SITE_RETURN = 300, SITE_AGGREGATE = 400, SITE_HANDOFF = 500,
     MS = 1000000, STACK_BYTES = 2 * 1024 * 1024,
     MASK_SENTINEL = AL_GUARD_FORCE_SIGNAL == SIGTERM ? SIGUSR1 : SIGTERM,
-    STACK_RESERVE = 2 * AL_STACK_FRAME_MAX + AL_STACK_HOST_MAX
+    STACK_RESERVE = 2 * AL_STACK_FRAME_MAX + AL_STACK_HOST_MAX,
+    SMALL_STACK_BYTES = 512 * 1024, OTHER_STACK_BYTES = 4 * 1024 * 1024,
+    LIMIT_SENTINEL = 0x5a5a5a
 };
+
+/* Every signal the guard handles (DESIGN 7.4, tier 2). */
+static const int handled[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, AL_GUARD_FORCE_SIGNAL};
+#define HANDLED_COUNT (sizeof(handled) / sizeof(*handled))
 
 static const al_host_api_t api = {
     .abi_version = AL_RT_ABI_VERSION,
@@ -68,6 +76,94 @@ static void test_traps(al_guard_t *guard) {
         al_guard_result_t out;
         al_guard_run(guard, trap, &codes[i], 0, &out);
         expect_trap(&out, codes[i], SITE_TRAP + codes[i]);
+    }
+}
+
+/* guard.return-trap: the same trap reached through the host's raw api->trap
+ * pointer (declared returning, not _Noreturn) from the entry frame or from a
+ * nested frame, and the return path of the same code when it does not trap. */
+typedef struct trap_return {
+    uint32_t code;
+    unsigned depth;
+    bool raise;
+    uint32_t returned;
+    unsigned sentinel;
+} trap_return_t;
+
+static __attribute__((noinline)) uint32_t trap_or_return(al_ctx_t *ctx, trap_return_t *r,
+                                                         unsigned depth) {
+    al_stack_check(ctx, SITE_RETURN);
+    al_safepoint(ctx, SITE_RETURN);
+    if (depth) {
+        uint32_t code = trap_or_return(ctx, r, depth - 1);
+        ++r->sentinel; /* Runs only if the callee returned. */
+        return code;
+    }
+    if (r->raise) {
+        ctx->api->trap(ctx, r->code, SITE_TRAP + r->code);
+        ++r->sentinel; /* Post-trap sentinel: must be skipped. */
+    }
+    return r->code;
+}
+
+static void trap_return_entry(al_ctx_t *ctx, void *arg) {
+    trap_return_t *r = arg;
+    r->returned = trap_or_return(ctx, r, r->depth);
+}
+
+static void expect_same_result(const al_guard_result_t *a, const al_guard_result_t *b) {
+    assert(a->kind == b->kind && a->code == b->code && a->site == b->site);
+    assert(a->signo == b->signo && a->forced == b->forced && a->tainted == b->tainted);
+}
+
+static void test_return_traps(al_guard_t *guard) {
+    for (uint32_t code = AL_TRAP_INT_OVERFLOW; code <= AL_TRAP_INVALID_STATE; ++code) {
+        al_guard_result_t wrapped;
+        al_guard_run(guard, trap, &code, 0, &wrapped);
+        expect_trap(&wrapped, code, SITE_TRAP + code);
+        for (unsigned depth = 0; depth <= 3; depth += 3) {
+            trap_return_t r = {.code = code, .depth = depth};
+            al_guard_result_t out;
+            al_guard_run(guard, trap_return_entry, &r, 0, &out);
+            assert(out.kind == AL_GUARD_OK && out.code == 0 && !out.tainted && !out.forced);
+            assert(r.returned == code && r.sentinel == depth);
+
+            r = (trap_return_t){.code = code, .depth = depth, .raise = true};
+            al_guard_run(guard, trap_return_entry, &r, 0, &out);
+            expect_trap(&out, code, SITE_TRAP + code);
+            expect_same_result(&out, &wrapped);
+            assert(r.returned == 0 && r.sentinel == 0);
+            expect_healthy(guard, false);
+        }
+    }
+}
+
+static void empty(al_ctx_t *ctx, void *arg) {
+    (void)ctx;
+    (void)arg;
+}
+
+/* Arm from caller frames at different depths, so a landing that outlived the
+ * frame of an earlier al_guard_run would be detected (crash or wrong result). */
+static __attribute__((noinline)) void run_below(al_guard_t *guard, unsigned frames, al_guard_fn fn,
+                                                void *arg, al_guard_result_t *out) {
+    volatile unsigned char pad[4096];
+    pad[0] = (unsigned char)frames;
+    __asm__ volatile ("" : : "r"(&pad) : "memory");
+    if (frames) run_below(guard, frames - 1, fn, arg, out);
+    else al_guard_run(guard, fn, arg, 0, out);
+    (void)pad[0];
+}
+
+static void test_rearm_in_new_frames(al_guard_t *guard) {
+    static const unsigned frames[] = {4, 0, 8, 1, 0};
+    for (size_t i = 0; i < sizeof(frames) / sizeof(*frames); ++i) {
+        uint32_t code = AL_TRAP_ASSERT;
+        al_guard_result_t out;
+        run_below(guard, frames[i], trap, &code, &out);
+        expect_trap(&out, code, SITE_TRAP + code);
+        run_below(guard, frames[(i + 1) % (sizeof(frames) / sizeof(*frames))], empty, NULL, &out);
+        assert(out.kind == AL_GUARD_OK && out.code == 0 && out.site == 0 && !out.tainted);
     }
 }
 
@@ -186,9 +282,80 @@ static void test_requests(al_guard_t *guard) {
     assert(pthread_barrier_destroy(&r.barrier) == 0);
 }
 
+/* guard.handoff with the watchdog: the deadline fires (or escalates) while the
+ * old invocation runs but is never observed by it; nothing may reach the next one. */
+static void await_deadline_flag(al_ctx_t *ctx, void *arg) {
+    const bool *trapping = arg;
+    /* Native code that does not poll: wait for the watchdog's flag itself. */
+    while (!(atomic_load(&ctx->poll) & AL_POLL_DEADLINE)) (void)sched_yield();
+    if (*trapping) al_trap(ctx, AL_TRAP_ASSERT, SITE_HANDOFF);
+}
+
+static void await_force_signal(al_ctx_t *ctx, void *arg) {
+    const bool *trapping = arg;
+    sigset_t force, pending;
+    assert(sigemptyset(&force) == 0 && sigaddset(&force, AL_GUARD_FORCE_SIGNAL) == 0);
+    /* Native code that blocks the escalation until it is queued, then leaves. */
+    assert(pthread_sigmask(SIG_BLOCK, &force, NULL) == 0);
+    do {
+        (void)sched_yield();
+        assert(sigpending(&pending) == 0);
+    } while (sigismember(&pending, AL_GUARD_FORCE_SIGNAL) != 1);
+    if (*trapping) al_trap(ctx, AL_TRAP_ASSERT, SITE_HANDOFF);
+}
+
+static void fresh_poll(al_ctx_t *ctx, void *arg) {
+    unsigned *seen = arg;
+    *seen = atomic_load(&ctx->poll);
+    for (unsigned i = 0; i < 10000; ++i) al_safepoint(ctx, SITE_HANDOFF);
+}
+
+static void expect_poised_outcome(const al_guard_result_t *out, bool trapping) {
+    if (trapping) expect_trap(out, AL_TRAP_ASSERT, SITE_HANDOFF);
+    else assert(out->kind == AL_GUARD_OK && out->code == 0 && !out->tainted && !out->forced);
+    assert(out->signo == 0);
+}
+
+static void expect_clean_next(al_guard_t *guard, unsigned round) {
+    assert(!al_guard_request(guard, AL_POLL_INTERRUPT));
+    unsigned seen = UINT32_MAX;
+    al_guard_result_t out;
+    al_guard_run(guard, fresh_poll, &seen, round % 2 ? 5000 : 0, &out);
+    assert(out.kind == AL_GUARD_OK && !out.tainted && !out.forced && seen == 0);
+    expect_healthy(guard, false);
+}
+
+static void test_handoff_deadline(al_guard_t *guard) {
+    al_guard_result_t out;
+    al_guard_set_grace(guard, 60000); /* No escalation: only the poll flag. */
+    for (unsigned round = 0; round < 8; ++round) {
+        bool trapping = round % 2 != 0;
+        al_guard_run(guard, await_deadline_flag, &trapping, 1, &out);
+        expect_poised_outcome(&out, trapping);
+        expect_clean_next(guard, round);
+    }
+
+    al_guard_set_grace(guard, 0); /* Escalate on the watchdog's next visit. */
+    for (unsigned round = 0; round < 4; ++round) {
+        bool trapping = round % 2 != 0;
+        sigset_t before, after, pending;
+        assert(pthread_sigmask(SIG_SETMASK, NULL, &before) == 0);
+        al_guard_run(guard, await_force_signal, &trapping, 1, &out);
+        expect_poised_outcome(&out, trapping);
+        /* The queued force belonged to the old epoch: consumed, not delivered later. */
+        assert(sigpending(&pending) == 0 && sigismember(&pending, AL_GUARD_FORCE_SIGNAL) == 0);
+        assert(pthread_sigmask(SIG_SETMASK, NULL, &after) == 0);
+        assert(sigismember(&after, AL_GUARD_FORCE_SIGNAL) == 1);
+        assert(pthread_sigmask(SIG_SETMASK, &before, NULL) == 0);
+        expect_clean_next(guard, round);
+    }
+    al_guard_set_grace(guard, 100); /* The default, which test_signals relies on. */
+}
+
 typedef struct stack_probe {
     size_t bytes;
     uintptr_t frame, last_pass;
+    unsigned passes;
 } stack_probe_t;
 
 static __attribute__((noinline)) unsigned char checked_frames(al_ctx_t *ctx,
@@ -230,6 +397,129 @@ static void test_stack(al_guard_t *guard, al_ctx_t *ctx, uintptr_t high) {
     assert(entered == 0);
     ctx->stack_limit = limit;
     expect_healthy(guard, false);
+}
+
+/* guard.stack (A28) with aggregate arguments and returns: the by-value
+ * argument and the returned struct are set up in the caller's frame. */
+typedef struct aggregate {
+    unsigned char bytes[16 * 1024];
+    uint64_t depth;
+} aggregate_t;
+
+typedef struct aggregate_run {
+    stack_probe_t probe;
+    unsigned depth;
+    aggregate_t result;
+} aggregate_run_t;
+
+static __attribute__((noinline)) aggregate_t aggregate_frames(al_ctx_t *ctx, stack_probe_t *probe,
+                                                              aggregate_t in, unsigned depth) {
+    probe->frame = (uintptr_t)__builtin_frame_address(0);
+    al_stack_check(ctx, SITE_AGGREGATE);
+    probe->last_pass = probe->frame;
+    ++probe->passes;
+    al_safepoint(ctx, SITE_AGGREGATE);
+    __asm__ volatile ("" : : "r"(&in) : "memory");
+    in.bytes[depth % sizeof(in.bytes)] ^= 1;
+    ++in.depth;
+    if (depth == 0) return in;
+    aggregate_t out = aggregate_frames(ctx, probe, in, depth - 1);
+    __asm__ volatile ("" : : "r"(&out) : "memory");
+    out.bytes[sizeof(out.bytes) - 1] ^= in.bytes[0];
+    return out;
+}
+
+static void aggregate_entry(al_ctx_t *ctx, void *arg) {
+    aggregate_run_t *run = arg;
+    aggregate_t seed = {.depth = 0};
+    run->result = aggregate_frames(ctx, &run->probe, seed, run->depth);
+}
+
+static void test_stack_aggregates(al_guard_t *guard, al_ctx_t *ctx) {
+    static aggregate_run_t run; /* Too large for the test's own frame. */
+    const uintptr_t limit = ctx->stack_limit;
+    al_guard_result_t out;
+
+    run = (aggregate_run_t){.depth = 1024};
+    al_guard_run(guard, aggregate_entry, &run, 0, &out);
+    expect_trap(&out, AL_TRAP_STACK_OVERFLOW, SITE_AGGREGATE);
+    assert(run.probe.passes > 1 && run.probe.passes < 1024);
+    assert(run.probe.last_pass >= limit && run.probe.frame < limit);
+    assert(run.probe.last_pass - run.probe.frame >= sizeof(aggregate_t));
+    assert(run.probe.last_pass - run.probe.frame <= AL_STACK_FRAME_MAX);
+    expect_healthy(guard, false);
+
+    /* Exactly the frames that passed: the deepest one is within F of the limit. */
+    unsigned passes = run.probe.passes;
+    uintptr_t deepest = run.probe.last_pass;
+    run = (aggregate_run_t){.depth = passes - 1};
+    al_guard_run(guard, aggregate_entry, &run, 0, &out);
+    assert(out.kind == AL_GUARD_OK && !out.tainted && !out.forced);
+    assert(run.probe.passes == passes && run.probe.last_pass == deepest);
+    assert(run.probe.last_pass >= limit && run.probe.last_pass - limit < AL_STACK_FRAME_MAX);
+    assert(run.result.depth == passes);
+    expect_healthy(guard, false);
+}
+
+/* Dispositions and the alternate stack, to prove a refusal changes nothing. */
+typedef struct guard_world {
+    struct sigaction actions[HANDLED_COUNT];
+    stack_t alt;
+} guard_world_t;
+
+static void observe(guard_world_t *w) {
+    for (size_t i = 0; i < HANDLED_COUNT; ++i)
+        assert(sigaction(handled[i], NULL, &w->actions[i]) == 0);
+    assert(sigaltstack(NULL, &w->alt) == 0);
+}
+
+static bool same_action(const struct sigaction *a, const struct sigaction *b) {
+    if (a->sa_flags != b->sa_flags) return false;
+    if (a->sa_flags & SA_SIGINFO ? a->sa_sigaction != b->sa_sigaction : a->sa_handler != b->sa_handler)
+        return false;
+    for (int signo = 1; signo < 65; ++signo)
+        if (sigismember(&a->sa_mask, signo) != sigismember(&b->sa_mask, signo)) return false;
+    return true;
+}
+
+static void expect_unchanged(const guard_world_t *before) {
+    guard_world_t now;
+    observe(&now);
+    for (size_t i = 0; i < HANDLED_COUNT; ++i) assert(same_action(&before->actions[i], &now.actions[i]));
+    assert((now.alt.ss_flags & SS_DISABLE) == (before->alt.ss_flags & SS_DISABLE));
+    if (!(now.alt.ss_flags & SS_DISABLE))
+        assert(now.alt.ss_sp == before->alt.ss_sp && now.alt.ss_size == before->alt.ss_size);
+}
+
+/* Refused before anything starts: no guard, no stack limit, no handler, no
+ * alternate stack, and the thread can still create a guard afterwards. */
+static void expect_refused(size_t budget) {
+    al_ctx_host_t host = {0};
+    al_ctx_t ctx = {.api = &api, .host = &host, .stack_limit = LIMIT_SENTINEL};
+    guard_world_t before;
+    observe(&before);
+    assert(!al_guard_create(&ctx, budget));
+    assert(host.guard == NULL && ctx.stack_limit == LIMIT_SENTINEL);
+    expect_unchanged(&before);
+}
+
+static void *small_stack_thread(void *arg) {
+    (void)arg;
+    expect_refused(0);
+    expect_refused(AL_STACK_FRAME_MAX);
+    expect_refused(SMALL_STACK_BYTES);
+    return NULL;
+}
+
+static void test_bad_bounds_refused(void) {
+    /* Undersized: the whole thread stack cannot hold 2F+H. */
+    pthread_attr_t attr;
+    pthread_t thread;
+    assert(pthread_attr_init(&attr) == 0);
+    assert(pthread_attr_setstacksize(&attr, SMALL_STACK_BYTES) == 0);
+    assert(pthread_create(&thread, &attr, small_stack_thread, NULL) == 0);
+    assert(pthread_join(thread, NULL) == 0);
+    assert(pthread_attr_destroy(&attr) == 0);
 }
 
 static void raise_signal(al_ctx_t *ctx, void *arg) {
@@ -349,6 +639,53 @@ static void test_fast_path(al_guard_t *guard) {
     assert(entered == 1000000);
 }
 
+static void sentinel_plain(int signo) {
+    (void)signo;
+    _exit(90);
+}
+
+static void sentinel_info(int signo, siginfo_t *info, void *context) {
+    (void)signo;
+    (void)info;
+    (void)context;
+    _exit(91);
+}
+
+/* Distinct prior dispositions: handler kind, flags and mask differ per signal. */
+static void install_sentinels(struct sigaction *original, struct sigaction *sentinel) {
+    for (size_t i = 0; i < HANDLED_COUNT; ++i) {
+        struct sigaction *s = &sentinel[i];
+        *s = (struct sigaction){0};
+        assert(sigemptyset(&s->sa_mask) == 0);
+        switch (i % 3) {
+        case 0:
+            s->sa_sigaction = sentinel_info;
+            s->sa_flags = SA_SIGINFO | SA_RESTART;
+            assert(sigaddset(&s->sa_mask, SIGHUP) == 0);
+            break;
+        case 1:
+            s->sa_handler = SIG_IGN;
+            break;
+        default:
+            s->sa_handler = sentinel_plain;
+            s->sa_flags = SA_NODEFER;
+            assert(sigaddset(&s->sa_mask, SIGTERM) == 0 && sigaddset(&s->sa_mask, SIGUSR1) == 0);
+            break;
+        }
+        assert(sigaction(handled[i], s, &original[i]) == 0);
+        assert(sigaction(handled[i], NULL, s) == 0); /* As the kernel reports it. */
+    }
+}
+
+static void expect_backstop(void) {
+    for (size_t i = 0; i < HANDLED_COUNT; ++i) {
+        struct sigaction now;
+        assert(sigaction(handled[i], NULL, &now) == 0);
+        assert((now.sa_flags & (SA_SIGINFO | SA_ONSTACK)) == (SA_SIGINFO | SA_ONSTACK));
+        assert(now.sa_sigaction != sentinel_info);
+    }
+}
+
 static void *cell_thread(void *arg) {
     uintptr_t low = (uintptr_t)arg, high = low + STACK_BYTES;
     al_ctx_host_t host = {0};
@@ -356,17 +693,28 @@ static void *cell_thread(void *arg) {
     stack_t previous, current;
     assert(sigaltstack(NULL, &previous) == 0);
     assert(!al_guard_create(&ctx, STACK_RESERVE));
+    /* Undersized, larger than the stack, and address-overflowing budgets. */
+    expect_refused(STACK_RESERVE);
+    expect_refused(STACK_RESERVE + 1);
+    expect_refused(STACK_BYTES + 1);
+    expect_refused(SIZE_MAX / 2);
+    expect_refused(SIZE_MAX);
     al_guard_t *guard = al_guard_create(&ctx, 0);
     assert(guard && host.guard == guard);
+    expect_backstop();
     assert(ctx.stack_limit >= low + STACK_RESERVE && ctx.stack_limit < high);
     assert(sigaltstack(NULL, &current) == 0);
     assert(!(current.ss_flags & SS_DISABLE) && current.ss_size >= 64 * 1024);
 
     expect_healthy(guard, false);
     test_traps(guard);
+    test_return_traps(guard);
+    test_rearm_in_new_frames(guard);
     test_watchdog(guard);
     test_requests(guard);
+    test_handoff_deadline(guard);
     test_stack(guard, &ctx, high);
+    test_stack_aggregates(guard, &ctx);
     test_fast_path(guard);
     test_unguarded_signal();
     test_signals(guard);
@@ -378,6 +726,18 @@ static void *cell_thread(void *arg) {
     return NULL;
 }
 
+static void *other_cell_thread(void *arg) {
+    (void)arg;
+    al_ctx_host_t host = {0};
+    al_ctx_t ctx = {.api = &api, .host = &host};
+    al_guard_t *guard = al_guard_create(&ctx, 0);
+    assert(guard);
+    expect_backstop();
+    expect_healthy(guard, true);
+    al_guard_destroy(guard);
+    return NULL;
+}
+
 static void *new_cell_thread(void *arg) {
     uintptr_t high = (uintptr_t)arg + STACK_BYTES;
     const size_t budget = STACK_BYTES / 2;
@@ -385,6 +745,16 @@ static void *new_cell_thread(void *arg) {
     al_ctx_t ctx = {.api = &api, .host = &host};
     al_guard_t *guard = al_guard_create(&ctx, budget);
     assert(guard && ctx.stack_limit >= high - budget + STACK_RESERVE);
+    expect_healthy(guard, true);
+    /* Another thread's guard comes and goes: the dispositions stay installed. */
+    pthread_attr_t attr;
+    pthread_t thread;
+    assert(pthread_attr_init(&attr) == 0);
+    assert(pthread_attr_setstacksize(&attr, OTHER_STACK_BYTES) == 0);
+    assert(pthread_create(&thread, &attr, other_cell_thread, NULL) == 0);
+    assert(pthread_join(thread, NULL) == 0);
+    assert(pthread_attr_destroy(&attr) == 0);
+    expect_backstop();
     expect_healthy(guard, true);
     al_guard_destroy(guard);
     return NULL;
@@ -395,9 +765,14 @@ int main(void) {
     assert(setrlimit(RLIMIT_CORE, &no_core) == 0);
     alarm(10); /* A regression that misses a poll or signal must not hang the suite. */
 
-    struct sigaction old_bus, ignored_bus = {.sa_handler = SIG_IGN};
-    assert(sigemptyset(&ignored_bus.sa_mask) == 0);
-    assert(sigaction(SIGBUS, &ignored_bus, &old_bus) == 0);
+    struct sigaction original[HANDLED_COUNT], sentinel[HANDLED_COUNT];
+    install_sentinels(original, sentinel);
+
+    /* Unknown bounds: the initial thread's stack grows on demand, and a bound
+     * is never inferred from the creating frame. */
+    expect_refused(0);
+    expect_refused(STACK_BYTES);
+    test_bad_bounds_refused();
 
     long page = sysconf(_SC_PAGESIZE);
     assert(page > 0);
@@ -419,8 +794,12 @@ int main(void) {
     assert(pthread_join(thread, NULL) == 0);
     assert(munmap(map, mapping_bytes) == 0);
 
-    struct sigaction restored;
-    assert(sigaction(SIGBUS, NULL, &restored) == 0 && restored.sa_handler == SIG_IGN);
-    assert(sigaction(SIGBUS, &old_bus, NULL) == 0);
+    /* The last guard's destruction restored every prior disposition. */
+    for (size_t i = 0; i < HANDLED_COUNT; ++i) {
+        struct sigaction restored;
+        assert(sigaction(handled[i], NULL, &restored) == 0);
+        assert(same_action(&restored, &sentinel[i]));
+        assert(sigaction(handled[i], &original[i], NULL) == 0);
+    }
     return 0;
 }
