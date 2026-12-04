@@ -5,9 +5,10 @@ status: open
 priority: medium
 title: [P8] Benchmark suite: steady-state overhead, patch latency & snapshot cost
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T16:35:49Z
+updated_at: 2026-12-04T01:39:37Z
 created_by: design-review
 tags: phase-8, bench, performance
+depends_on: tk-be4cdb, tk-3398c4, tk-9abf8f
 ---
 
 ## Goal
@@ -58,3 +59,4 @@ Revision 2 added run-time checks that revision 1 did not have (`DESIGN.md` §11 
 - 2026-12-03T05:30:23Z [design-review] note: Updated after the ticket-vs-design audit: dependencies, file ownership and cross-ticket interfaces made explicit (see DESIGN.md section 11, A23).
 - 2026-12-03T16:20:26Z [codex] updated
 - 2026-12-03T16:35:49Z [codex] updated
+- 2026-12-04T01:39:37Z [codex] updated
