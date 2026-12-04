@@ -43,6 +43,15 @@ def states_for(mode):
     return ["1KiB", "1MiB"] if mode == "quick" else ["1KiB", "1MiB", "100MiB"]
 
 
+def check_budget(row, key, where, scored=True):
+    if scored:
+        need(row, key, where, "num")
+        if not isinstance(need(row, "within_budget", where), bool):
+            raise Invalid("%s.within_budget must be a boolean" % where)
+    elif row.get(key) is not None or row.get("within_budget") is not None:
+        raise Invalid("%s: an unscored row cannot set %s or within_budget" % (where, key))
+
+
 def validate(doc, mode):
     rows = need(doc, "steady_state", "document")
     compilers = sorted({r.get("compiler") for r in rows})
@@ -58,7 +67,7 @@ def validate(doc, mode):
             if need(r, "result_matches_reference", where) is not True:
                 raise Invalid("%s: result %r does not match the C reference" % (where, r.get("result")))
             need(r, "result", where)
-            for k in ("steps_per_sample", "samples", "ratio_vs_c", "budget_ratio"):
+            for k in ("steps_per_sample", "samples", "ratio_vs_c"):
                 need(r, k, where, "num")
             ns = need(r, "ns_per_step", where)
             for v in VARIANTS:
@@ -66,15 +75,15 @@ def validate(doc, mode):
             share = need(r, "overhead_share", where)
             for s in SHARES:
                 need(share, s, where + ".overhead_share", "num")
-            need(r, "within_budget", where)
+            check_budget(r, "budget_ratio", where)
     guard = need(doc, "guard", "document")
     if sorted(g.get("compiler") for g in guard) != compilers:
         raise Invalid("guard: expected one row per compiler %s" % compilers)
     for g in guard:
         where = "guard[%s]" % g["compiler"]
-        for k in ("ns_per_call", "wall_ns_per_call", "budget_ns"):
+        for k in ("ns_per_call", "wall_ns_per_call"):
             need(g, k, where, "num")
-        need(g, "within_budget", where)
+        check_budget(g, "budget_ns", where)
         basis = need(g, "budget_basis", where)
         if basis == "max_clock":
             for k in ("cpu_mhz", "cpu_max_mhz", "cycles_per_call", "ns_at_max_clock"):
@@ -97,6 +106,8 @@ def validate(doc, mode):
                 raise Invalid("patch_latency: %d rows for %s/%s" % (len(match), kind, s))
             where = "patch_latency[%s/%s]" % (kind, s)
             need(match[0], "runs", where, "num")
+            need(match[0], "cli_patch_ms_median", where, "num")
+            check_budget(match[0], "budget_submit_to_commit_ms", where, scored=kind == "code_only")
             phases = need(match[0], "phases_ms", where)
             for p in PHASES:
                 need(phases, p, where + ".phases_ms", "stat")
@@ -107,6 +118,7 @@ def validate(doc, mode):
             if len(match) != 1:
                 raise Invalid("pause: %d rows for %s/%s" % (len(match), case, s))
             where = "pause[%s/%s]" % (case, s)
+            check_budget(match[0], "budget_ms", where, scored=s in ("1KiB", "1MiB"))
             for k in ("tick_ms", "repeats", "max_gap_ms", "median_max_gap_ms", "pause_ms"):
                 need(match[0], k, where, "num")
     ev = need(doc, "eval", "document")

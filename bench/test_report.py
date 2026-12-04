@@ -52,6 +52,35 @@ class ReportValidation(unittest.TestCase):
                 validate(self.doc, "full")
             self.guard[key] = value
 
+    def test_scored_rows_require_a_boolean_verdict(self):
+        for section in ("steady_state", "guard", "patch_latency", "pause"):
+            row = next(r for r in self.doc[section] if r["within_budget"] is not None)
+            original = row["within_budget"]
+            for value in ("false", 0, None):
+                with self.subTest(section=section, value=value):
+                    row["within_budget"] = value
+                    with self.assertRaisesRegex(Invalid, "within_budget"):
+                        validate(self.doc, "full")
+            row["within_budget"] = original
+
+    def test_unscored_rows_cannot_claim_a_verdict(self):
+        for section in ("patch_latency", "pause"):
+            row = next(r for r in self.doc[section] if r["within_budget"] is None)
+            with self.subTest(section=section):
+                row["within_budget"] = True
+                with self.assertRaisesRegex(Invalid, "within_budget"):
+                    validate(self.doc, "full")
+            row["within_budget"] = None
+
+    def test_latency_requires_measured_cli_time_and_scored_budget(self):
+        row = next(r for r in self.doc["patch_latency"] if r["kind"] == "code_only")
+        for key in ("cli_patch_ms_median", "budget_submit_to_commit_ms"):
+            with self.subTest(key=key):
+                value = row.pop(key)
+                with self.assertRaisesRegex(Invalid, key):
+                    validate(self.doc, "full")
+                row[key] = value
+
 
 if __name__ == "__main__":
     unittest.main()
