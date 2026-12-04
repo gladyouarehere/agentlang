@@ -183,7 +183,9 @@ static reply_t parse_reply(char *text)
     if (!text) FAIL("no reply (connection closed)");
     CHECK(!strchr(text, '\n'));
     al_json_error_t err;
-    if (!al_json_parse(&r.doc, text, strlen(text), &err)) FAIL("invalid JSON reply (%s): %s", err.message, text);
+    /* A reply is not bounded by the request-line limit (inspect embeds the manifest). */
+    if (!al_json_parse_artifact(&r.doc, text, strlen(text), &err))
+        FAIL("invalid JSON reply (%s): %s", err.message, text);
     return r;
 }
 
@@ -936,7 +938,11 @@ static void test_end_to_end(void)
     r = call(&h, "{\"v\":1,\"id\":7,\"method\":\"inspect\"}");
     EXPECT(r, ok_reply(&r) && is_u64(&r, "id", 7) && is_str(&r, "result.status", "paused") &&
                   is_u64(&r, "result.generation", 1) && is_str(&r, "result.ir_hash", IR_C1) &&
-                  is_u64(&r, "result.tick", 0) && jget(&r, "result.manifest"));
+                  is_u64(&r, "result.tick", 0) && is_u64(&r, "result.manifest.abi_version", 1) &&
+                  is_str(&r, "result.manifest.cell_name", "counter") &&
+                  is_str(&r, "result.manifest.ir_hash", IR_C1) &&
+                  is_str(&r, "result.manifest.state_type", "CounterState") &&
+                  is_u64(&r, "result.manifest.trap_site_count", 14));
     drop(&r);
     r = call(&h, "{\"v\":1,\"method\":\"source\"}");
     EXPECT(r, ok_reply(&r) && is_null(&r, "id") && is_str(&r, "result.format", "al") &&
@@ -2465,6 +2471,70 @@ static void test_inspect_source(void)
     free(dir);
 }
 
+/* The embedded manifest of cell_counter_bigmanifest exceeds one request line;
+ * inspect returns it in full, brief omits it, and the request bound stays. */
+static void test_inspect_manifest(void)
+{
+    enum { PAD = 3 * 512 * 1024 }; /* as in fixtures/cell_counter_bigmanifest.c */
+    char *dir = new_dir("manifest");
+    host_t h;
+    start(&h, &(spawn_opts_t){.cell = "cell_counter_bigmanifest", .dir = dir, .args = {"--paused"}});
+    reply_t r = call(&h, "{\"v\":1,\"id\":\"full\",\"method\":\"inspect\"}");
+    EXPECT(r, strlen(r.text) > (size_t)PAD && PAD > MIB);
+    const al_json_value_t *m = jget(&r, "result.manifest");
+    size_t members = 0;
+    for (const al_json_value_t *c = al_json_first(m); c; c = al_json_next(m, c)) members++;
+    size_t pad_len = 0;
+    const char *pad = al_json_get_string(&r.doc, jget(&r, "result.manifest.padding"), &pad_len);
+    bool all_x = pad && pad_len == PAD;
+    for (size_t i = 0; all_x && i < pad_len; i++) all_x = pad[i] == 'x';
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "full") && al_json_kind(m) == AL_JSON_OBJECT &&
+                  members == 6 && is_u64(&r, "result.manifest.abi_version", 1) &&
+                  is_str(&r, "result.manifest.cell_name", "counter") &&
+                  is_str(&r, "result.manifest.ir_hash", IR_C1) &&
+                  is_str(&r, "result.manifest.state_type", "CounterState") &&
+                  is_u64(&r, "result.manifest.trap_site_count", 14) && all_x);
+    /* Verbatim, although the request parser would reject it for its size alone. */
+    char *want = padded("{\"abi_version\":1,\"cell_name\":\"counter\",\"ir_hash\":\"" IR_C1 "\","
+                        "\"state_type\":\"CounterState\",\"trap_site_count\":14,\"padding\":\"",
+                        "\"}", strlen("{\"abi_version\":1,\"cell_name\":\"counter\",\"ir_hash\":\"" IR_C1
+                                       "\",\"state_type\":\"CounterState\",\"trap_site_count\":14,"
+                                       "\"padding\":\"\"}") + PAD);
+    size_t want_len = strlen(want) - 1;
+    want[want_len] = '\0';
+    for (char *p = strchr(want, ' '); p && *p == ' '; p++) *p = 'x';
+    EXPECT(r, strstr(r.text, want) != NULL);
+    al_json_doc_t doc = {0};
+    al_json_error_t err;
+    CHECK(want_len > MIB && !al_json_parse(&doc, want, want_len, &err) && err.offset == MIB &&
+          strcmp(err.message, "input limit exceeded") == 0);
+    CHECK(al_json_parse_artifact(&doc, want, want_len, &err));
+    al_json_doc_destroy(&doc);
+    free(want);
+    drop(&r);
+
+    r = call(&h, "{\"v\":1,\"id\":\"brief\",\"method\":\"inspect\",\"params\":{\"brief\":true}}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "brief") && is_str(&r, "result.ir_hash", IR_C1) &&
+                  !jget(&r, "result.manifest") && strlen(r.text) < 64 * 1024);
+    drop(&r);
+
+    /* The request-line bound is independent of the manifest size. */
+    client_t c = cl_open(h.socket);
+    char *line = padded("{\"v\":1,\"id\":\"big\",\"method\":\"inspect\"", "}", MIB + 1);
+    (void)cl_send(&c, line, MIB + 2); /* the server may close before reading everything */
+    r = cl_reply(&c);
+    EXPECT(r, err_is(&r, "E_BAD_REQUEST") && is_null(&r, "id") &&
+                  is_u64(&r, "error.details.limit_bytes", MIB));
+    drop(&r);
+    CHECK(cl_line(&c) == NULL);
+    cl_close(&c);
+    free(line);
+
+    shutdown_host(&h);
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
 static void test_state_none(void)
 {
     char *dir = new_dir("none");
@@ -2669,7 +2739,8 @@ int main(void)
         {"busy", test_busy}, {"exits", test_exits}, {"startup", test_startup}, {"flags", test_flags},
         {"directory_owner", test_directory_owner}, {"discovery", test_discovery},
         {"default_timeout", test_default_timeout},
-        {"inspect_source", test_inspect_source}, {"state_none", test_state_none},
+        {"inspect_source", test_inspect_source}, {"inspect_manifest", test_inspect_manifest},
+        {"state_none", test_state_none},
         {"tick_rollback", test_tick_rollback}, {"paused_resume", test_paused_resume},
         {"eval_exec", test_eval_exec}, {"checkpoint", test_checkpoint},
         {"signal_shutdown", test_signal_shutdown}, {"parked_shutdown", test_parked_shutdown},

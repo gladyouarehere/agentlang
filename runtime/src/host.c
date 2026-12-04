@@ -1754,11 +1754,14 @@ static bool write_domain(al_json_t *j, const al_domain_t *d)
            kv_u64(j, "blocks", al_domain_count(d)) && al_json_object_end(j);
 }
 
+/* The embedded manifest is an artifact, not a request: the 1 MiB request-line
+ * limit does not apply to it (DESIGN.md §6, §8.2). */
 static bool write_manifest(al_json_t *j, const char *manifest)
 {
     al_json_doc_t doc = {0};
     size_t len = manifest ? strlen(manifest) : 0;
-    bool valid = len && al_json_parse(&doc, manifest, len, NULL);
+    bool valid = len && al_json_parse_artifact(&doc, manifest, len, NULL) &&
+                 al_json_kind(al_json_root(&doc)) == AL_JSON_OBJECT;
     al_json_doc_destroy(&doc);
     return valid ? al_json_raw(j, manifest, len) : al_json_null(j);
 }
