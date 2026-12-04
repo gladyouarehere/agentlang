@@ -1016,6 +1016,7 @@ static bool store_reserve(void *user, al_host_t *host, uint64_t gen, al_host_err
 static void store_before_destroy(void *user, al_host_t *host);
 static bool store_fault_restore(void *user, al_host_t *host);
 static bool store_load_state(void *user, al_host_t *host, al_host_recovery_t *rec, al_host_error_t *err);
+static uint64_t store_first_gen(void *user, al_host_t *host);
 static void store_on_event(void *user, al_host_t *host, const al_host_event_t *ev);
 
 /* The stored artifact of commit r, verified against its digest. */
@@ -1117,6 +1118,7 @@ al_store_t *al_store_open(const al_store_options_t *opts, al_host_config_t *cfg,
             goto fail;
         }
         s->is_new = true;
+        cfg->store.first_gen = store_first_gen;
     } else {
         record_t *h = &s->recs[s->head];
         if (cfg->so_path) {
@@ -1397,6 +1399,15 @@ static bool store_reserve(void *user, al_host_t *host, uint64_t gen, al_host_err
     if (r == J_OK) remember(s, al_json_data(&j), al_json_size(&j));
     al_json_destroy(&j);
     return r == J_OK;
+}
+
+/* A store without a commit may still hold reservations of failed root commits
+ * (DESIGN.md §7.8): a fresh start never reuses their generations. */
+static uint64_t store_first_gen(void *user, al_host_t *host)
+{
+    (void)host;
+    const al_store_t *s = user;
+    return s->max_gen + 1;
 }
 
 static bool write_grants(al_json_t *j, const char *const *g, uint32_t n)

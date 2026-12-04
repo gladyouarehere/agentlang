@@ -19,7 +19,13 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
         return Err(Failure::usage("--check and --write exclude each other", args.usage));
     }
     let path = &args.pos[0];
-    let src = pipeline::read_source(ctx, path)?;
+    let src = if args.has("--write") {
+        // Read and replace the same resolved file, not the symlink naming it.
+        let target = std::fs::canonicalize(path).map_err(|e| Failure::io(path, "resolve", &e))?;
+        pipeline::read_source_at(ctx, path, target)?
+    } else {
+        pipeline::read_source(ctx, path)?
+    };
     let ast = pipeline::parse(ctx, &src)?;
     let formatted = al_syntax::fmt_program(&ast);
     let canonical = formatted.as_bytes() == src.bytes.as_slice();
@@ -32,7 +38,7 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     }
     if args.has("--write") {
         if !canonical {
-            al_codegen_c::write_atomic(&src.path, formatted.as_bytes()).map_err(|e| Failure::io(&src.path, "write", &e))?;
+            al_codegen_c::write_atomic(&src.path, formatted.as_bytes()).map_err(|e| Failure::io(path, "write", &e))?;
         }
         return Ok(Success::with_human(json!({"file": path, "changed": !canonical}),
             format!("{path}: {}", if canonical { "already canonical" } else { "formatted" })));

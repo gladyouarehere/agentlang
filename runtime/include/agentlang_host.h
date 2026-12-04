@@ -168,6 +168,9 @@ typedef struct al_host_store {
     void (*before_destroy)(void *user, al_host_t *host);  /* final checkpoint at orderly shutdown */
     bool (*fault_restore)(void *user, al_host_t *host);   /* on-fault restore without a snapshot */
     bool (*load_state)(void *user, al_host_t *host, al_host_recovery_t *rec, al_host_error_t *err);
+    /* Fresh start (no load_state): the first generation to hand out, above every generation
+     * the store already reserved (a failed root commit leaves a reservation). 0: 1. */
+    uint64_t (*first_gen)(void *user, al_host_t *host);
     void *user;
 } al_host_store_t;
 

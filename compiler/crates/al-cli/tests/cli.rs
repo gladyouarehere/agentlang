@@ -17,6 +17,7 @@
 mod runtime_codes;
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -243,15 +244,48 @@ fn fmt_check_write_and_print() {
     let v = t.json(&["fmt", ugly.to_str().unwrap()], 0);
     let text = v["result"]["text"].as_str().unwrap().to_string();
     assert_eq!(std::fs::read_to_string(&ugly).unwrap(), "struct S{x:u8,}\n", "printing does not write");
-    let v = t.json(&["fmt", ugly.to_str().unwrap(), "--write"], 0);
-    assert_eq!(v["result"]["changed"], json!(true));
-    assert_eq!(std::fs::read_to_string(&ugly).unwrap(), text);
+    for mode in [0o600, 0o640] {
+        std::fs::write(&ugly, "struct S{x:u8,}\n").unwrap();
+        std::fs::set_permissions(&ugly, std::fs::Permissions::from_mode(mode)).unwrap();
+        let v = t.json(&["fmt", ugly.to_str().unwrap(), "--write"], 0);
+        assert_eq!(v["result"]["changed"], json!(true));
+        assert_eq!(std::fs::read_to_string(&ugly).unwrap(), text);
+        assert_eq!(std::fs::metadata(&ugly).unwrap().permissions().mode() & 0o777, mode);
+    }
     t.json(&["fmt", ugly.to_str().unwrap(), "--check"], 0);
     let v = t.json(&["fmt", fixture("counter.al").to_str().unwrap(), "--check"], 0);
     assert_eq!(v["result"]["canonical"], json!(true));
     // Text mode prints only the formatted program on stdout.
     let run = t.run(&["fmt", ugly.to_str().unwrap()]);
     assert_eq!(run.stdout, text);
+}
+
+#[test]
+fn fmt_write_preserves_symlink_chain() {
+    let t = Tmp::new("fmt-link");
+    let target = t.write("target.al", "struct S{x:u8,}\n");
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let inner = t.path("rt/inner.al");
+    let outer = t.path("outer.al");
+    symlink("../target.al", &inner).unwrap();
+    symlink("rt/inner.al", &outer).unwrap();
+
+    let args = ["fmt", outer.to_str().unwrap(), "--write"];
+    let text = t.json(&["fmt", target.to_str().unwrap()], 0)["result"]["text"].clone();
+    let reply = t.json(&args, 0);
+    assert_eq!(reply["result"]["changed"], true);
+    assert_eq!(reply["result"]["file"], args[1]);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), text.as_str().unwrap());
+    assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read_link(&inner).unwrap(), Path::new("../target.al"));
+    assert_eq!(std::fs::read_link(&outer).unwrap(), Path::new("rt/inner.al"));
+    assert_eq!(t.json(&args, 0)["result"]["changed"], false);
+
+    std::fs::remove_file(&target).unwrap();
+    assert_eq!(error_code(&t.json(&args, 3)), "E_IO");
+    assert_eq!(std::fs::read_link(&outer).unwrap(), Path::new("rt/inner.al"));
+    assert_eq!(std::fs::read_link(&inner).unwrap(), Path::new("../target.al"));
+    assert!(!target.exists());
 }
 
 #[test]
