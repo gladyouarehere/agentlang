@@ -177,7 +177,7 @@ fn numeric_wire_values_keep_source_presentation_separate() {
     assert!(json.contains(r#""bits":"3f800001""#));
     assert!(json.contains(r#""bits":"0000000000000000""#));
     assert!(json.contains(r#""value":18446744073709551615"#));
-    assert!(!json.contains("1.234567890123"));
+    assert!(json.contains(r#""presentation":["1","234567890123",null]"#));
     assert!(!json.contains("literals.al"));
 
     let rounded = checked("fn narrow() -> f32 { return 1.2345679f32; }", "", &["f32"]);
