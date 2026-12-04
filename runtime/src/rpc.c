@@ -197,6 +197,7 @@ void al_rpc_remove_gen_dir(const char *path)
 /* ==== Signals ===================================================================== */
 
 static volatile sig_atomic_t signal_count;
+static bool signals_installed; /* set before the RPC thread starts */
 
 static void on_signal(int signo)
 {
@@ -216,8 +217,9 @@ bool al_rpc_signals_install(void)
     sigemptyset(&block);
     sigaddset(&block, SIGINT);
     sigaddset(&block, SIGTERM);
-    return sigaction(SIGPIPE, &ignore, NULL) == 0 && sigaction(SIGINT, &action, NULL) == 0 &&
-           sigaction(SIGTERM, &action, NULL) == 0 && pthread_sigmask(SIG_BLOCK, &block, NULL) == 0;
+    signals_installed = sigaction(SIGPIPE, &ignore, NULL) == 0 && sigaction(SIGINT, &action, NULL) == 0 &&
+                        sigaction(SIGTERM, &action, NULL) == 0 && pthread_sigmask(SIG_BLOCK, &block, NULL) == 0;
+    return signals_installed;
 }
 
 /* ==== Server state ================================================================= */
@@ -711,8 +713,28 @@ static void accept_clients(al_rpc_t *s)
     }
 }
 
+/* Takes SIGINT and SIGTERM that are still pending. ppoll gives ready descriptors
+ * precedence over a pending signal and returns without delivering it, and a second
+ * signal of the same kind merges with a pending one: a second SIGTERM sent after
+ * the host answered a request would be lost. Collecting pending signals after the
+ * descriptors are read means that a reply to a request sent after a signal implies
+ * that the signal was counted. Only this thread ever unblocks the two signals, so
+ * the handler and this function never write signal_count concurrently. */
+static void collect_signals(void)
+{
+    if (!signals_installed) return; /* an embedder's signals are not ours to take */
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGINT);
+    sigaddset(&set, SIGTERM);
+    const struct timespec zero = {0, 0};
+    while (sigtimedwait(&set, NULL, &zero) > 0)
+        if (signal_count < 1000) signal_count = signal_count + 1;
+}
+
 static void handle_signals(al_rpc_t *s)
 {
+    collect_signals();
     sig_atomic_t seen = signal_count;
     if (seen == s->seen_signals) return;
     if (s->seen_signals == 0) {
@@ -794,6 +816,7 @@ static void *rpc_main(void *arg)
         if (stop) continue;
         if (n > 0 && (pfds[1].revents & POLLIN)) accept_clients(s);
         for (size_t i = 0; i < s->nconns; i++) conn_read(s->conns[i]);
+        handle_signals(s); /* before answering anything just read: see collect_signals */
         deliver_done(s);
         expire_timeouts(s);
         size_t keep = 0;
