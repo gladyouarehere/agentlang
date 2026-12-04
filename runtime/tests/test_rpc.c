@@ -54,7 +54,7 @@ typedef struct host {
     char out[4096];
     size_t out_len;
     char dir[512], socket[256], gen_dir[600], sidecar[600];
-    bool reaped;
+    bool managed, reaped;
     int status;
 } host_t;
 
@@ -294,6 +294,7 @@ typedef struct spawn_opts {
     size_t sock_len;         /* > 0: a fresh directory making the socket path this long */
     const char *runtime_env; /* AGENTLANG_RUNTIME_DIR, or NULL to unset it */
     int step_gate_fd;        /* child socket for rpc_counter_barrier, or 0 */
+    int control_fd;          /* inherited control stream, or 0 for standalone */
     const char *args[24];
 } spawn_opts_t;
 
@@ -343,6 +344,12 @@ static void spawn(host_t *h, const spawn_opts_t *o)
             argv[n++] = "--socket-dir";
             argv[n++] = o->dir;
         }
+        char control_fd[32];
+        if (o->control_fd) {
+            snprintf(control_fd, sizeof(control_fd), "%d", o->control_fd);
+            argv[n++] = "--control-fd";
+            argv[n++] = control_fd;
+        }
         for (int i = 0; o->args[i]; i++) argv[n++] = o->args[i];
         argv[n] = NULL;
         execv(host_bin, (char *const *)argv);
@@ -355,6 +362,7 @@ static void spawn(host_t *h, const spawn_opts_t *o)
     h->pid = pid;
     h->out_fd = out[0];
     h->err_fd = err[0];
+    h->managed = o->control_fd != 0;
     CHECK(nchildren < sizeof(children) / sizeof(children[0]));
     children[nchildren++] = pid;
     if (o->sock_len) CHECK(long_dir(h->dir, sizeof(h->dir), pid, o->sock_len));
@@ -414,6 +422,12 @@ static bool wait_ready(host_t *h)
     EXPECT(r, is_bool(&r, "ready", true) && is_u64(&r, "pid", (uint64_t)h->pid));
     const char *name = al_json_get_string(&r.doc, jget(&r, "cell_name"), NULL);
     EXPECT(r, name && *name);
+    if (h->managed) {
+        EXPECT(r, !jget(&r, "socket"));
+        snprintf(h->gen_dir, sizeof(h->gen_dir), "%s/host-%ld.d", h->dir, (long)h->pid);
+        drop(&r);
+        return true;
+    }
     const char *sock = al_json_get_string(&r.doc, jget(&r, "socket"), NULL);
     EXPECT(r, sock && strlen(sock) < sizeof(h->socket));
     char suffix[256];
@@ -2001,6 +2015,152 @@ static void start_fails(const spawn_opts_t *o, int status, const char *code, con
     host_free(&h);
 }
 
+static client_t start_managed(host_t *h, spawn_opts_t *o)
+{
+    int pair[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    cloexec(pair[1]);
+    o->control_fd = pair[0];
+    start(h, o);
+    close(pair[0]);
+    CHECK(fcntl(pair[1], F_SETFL, O_NONBLOCK) == 0);
+    return (client_t){.fd = pair[1]};
+}
+
+static void test_control_fd_invalid(void)
+{
+    char *dir = new_dir("bad-control");
+    spawn_opts_t o = {.cell = "cell_counter_v1", .dir = dir};
+    int file = open("/dev/null", O_RDWR);
+    /* A regular file and a listening Unix stream cannot serve as the peer. */
+    FILE *regular = tmpfile();
+    int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    CHECK(regular && listener >= 0 && file >= 0);
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    snprintf(addr.sun_path + 1, sizeof(addr.sun_path) - 1, "al-test-%ld", (long)getpid());
+    CHECK(bind(listener, (struct sockaddr *)&addr, sizeof(addr)) == 0 && listen(listener, 1) == 0);
+    CHECK(fcntl(fileno(regular), F_SETFD, 0) == 0);
+    const int fds[] = {fileno(regular), listener};
+    for (size_t i = 0; i < sizeof(fds) / sizeof(fds[0]); i++) {
+        o.control_fd = fds[i];
+        start_fails(&o, 1, "E_INIT_FAILED", "invalid_control_fd");
+        CHECK(dir_entries(dir) == 0);
+    }
+    cloexec(file); /* The number is valid in this process, but closed on exec. */
+    char number[32];
+    snprintf(number, sizeof(number), "%d", file);
+    o = (spawn_opts_t){.cell = o.cell, .dir = dir, .args = {"--control-fd", number}};
+    start_fails(&o, 1, "E_INIT_FAILED", "invalid_control_fd");
+    CHECK(dir_entries(dir) == 0);
+    close(file);
+    close(listener);
+    fclose(regular);
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
+static void test_control_fd(void)
+{
+    char *dir = new_dir("managed"), *store = new_dir("managed-store");
+    spawn_opts_t o = {.cell = "cell_counter_v1", .dir = dir, .args = {"--store", store, "--paused"}};
+    host_t h;
+    client_t c = start_managed(&h, &o);
+    CHECK(dir_entries(dir) == 1 && exists(h.gen_dir));
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    int n = snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/counter-%ld.sock", dir, (long)h.pid);
+    CHECK(n > 0 && (size_t)n < sizeof(addr.sun_path));
+    int stranger = socket(AF_UNIX, SOCK_STREAM, 0);
+    CHECK(stranger >= 0);
+    CHECK(connect(stranger, (struct sockaddr *)&addr, sizeof(addr)) < 0 && errno == ENOENT);
+    close(stranger);
+
+    reply_t r = cl_call(&c, "{\"v\":1,\"id\":\"ping\",\"method\":\"ping\"}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "ping") && is_u64(&r, "result.pid", (uint64_t)h.pid));
+    drop(&r);
+    const char *inspect = "{\"v\":1,\"id\":\"inspect\",\"method\":\"inspect\",\"params\":{\"brief\":true}}";
+    r = cl_call(&c, inspect);
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.ir_hash", IR_C1) && is_u64(&r, "result.generation", 1));
+    drop(&r);
+
+    char req[2048];
+    patch_req(req, sizeof(req), "patch", "cell_counter_v2", IR_C2, IR_C1, 1, 200, NULL);
+    cl_sends(&c, req);
+    r = cl_reply(&c);
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "patch") && is_u64(&r, "result.new_gen", 2));
+    drop(&r);
+    cl_close(&c);
+    CHECK(wait_exit(&h) == 0 && dir_entries(dir) == 0);
+    host_free(&h);
+
+    o = (spawn_opts_t){.cell = "cell_counter_v2", .dir = dir, .args = {"--store", store, "--restore", "--paused"}};
+    c = start_managed(&h, &o);
+    r = cl_call(&c, inspect);
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.ir_hash", IR_C2) && is_u64(&r, "result.generation", 2) &&
+              is_u64(&r, "result.tick", 1));
+    drop(&r);
+    char *oversized = malloc(MIB + 1);
+    CHECK(oversized);
+    memset(oversized, 'x', MIB + 1);
+    CHECK(cl_send(&c, oversized, MIB + 1));
+    free(oversized);
+    r = cl_reply(&c);
+    EXPECT(r, err_is(&r, "E_BAD_REQUEST") && is_u64(&r, "error.details.limit_bytes", MIB));
+    drop(&r);
+    CHECK(cl_line(&c) == NULL);
+    cl_close(&c);
+    CHECK(wait_exit(&h) == 0 && dir_entries(dir) == 0);
+    host_free(&h);
+    rm_tree(store);
+    CHECK(rmdir(dir) == 0);
+    free(store);
+    free(dir);
+}
+
+static void test_control_fd_inflight(void)
+{
+    char *dir = new_dir("managed-inflight");
+    for (unsigned veto = 0; veto < 2; veto++) {
+        char *store = new_dir("inflight-store");
+        int gate[2];
+        CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, gate) == 0);
+        cloexec(gate[1]);
+        spawn_opts_t o = {.cell = "rpc_counter_barrier", .dir = dir, .step_gate_fd = gate[0],
+                          .args = {"--paused", "--store", store, "--checkpoint-every", "0"}};
+        host_t h;
+        client_t c = start_managed(&h, &o);
+        close(gate[0]);
+        cl_sends(&c, "{\"v\":1,\"id\":\"running\",\"method\":\"tick\",\"params\":{\"count\":1}}\n");
+        struct pollfd p = {.fd = gate[1], .events = POLLIN};
+        char byte;
+        CHECK(poll(&p, 1, WAIT_MS) == 1 && read(gate[1], &byte, 1) == 1 && byte == '?');
+        char checkpoints[1024], saved[1024];
+        snprintf(checkpoints, sizeof(checkpoints), "%s/checkpoints", store);
+        snprintf(saved, sizeof(saved), "%s/saved-checkpoints", store);
+        if (veto) CHECK(rename(checkpoints, saved) == 0);
+
+        /* Observe the peer being dropped before permitting the active tick to finish. */
+        cl_sends(&c, "{\"v\":1,\"id\":\"abandoned\",\"method\":\"tick\",\"params\":{\"count\":1}}\n");
+        CHECK(shutdown(c.fd, SHUT_WR) == 0 && cl_line(&c) == NULL);
+        cl_close(&c);
+        CHECK(write(gate[1], "+", 1) == 1);
+        close(gate[1]);
+        CHECK(wait_exit(&h) == (int)veto && dir_entries(dir) == 0);
+        CHECK(markers(&h, "barrier-step") == 1 && markers(&h, "destroy") == 1 - veto);
+        host_free(&h);
+
+        if (veto) CHECK(rename(saved, checkpoints) == 0);
+        o = (spawn_opts_t){.cell = "rpc_counter_barrier", .dir = dir,
+                           .args = {"--store", store, "--restore", "--paused"}};
+        start(&h, &o);
+        CHECK(state_count(&h) == 1 - (int)veto);
+        shutdown_host(&h);
+        rm_tree(store);
+        free(store);
+    }
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
 static bool host_qualified;
 static const char *production_host;
 
@@ -2732,6 +2892,8 @@ int main(void)
         {"qualification", test_qualification},
         {"units", test_units}, {"platform", test_platform}, {"end_to_end", test_end_to_end},
         {"foreign_uid", test_foreign_uid}, {"store_sidecar", test_store_sidecar},
+        {"control_fd", test_control_fd}, {"control_fd_invalid", test_control_fd_invalid},
+        {"control_fd_inflight", test_control_fd_inflight},
         {"model_a_trap", test_model_a_trap}, {"model_b_trap", test_model_b_trap},
         {"model_migration_trap", test_model_migration_trap},
         {"model_a_b_r", test_model_a_b_r}, {"model_a_timeout_b_r", test_model_a_timeout_b_r},

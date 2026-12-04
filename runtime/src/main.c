@@ -1,5 +1,5 @@
 #define _XOPEN_SOURCE 700
-/* agentlang-host: runs one cell behind the control socket (DESIGN.md §7.2, §8.1-8.3). */
+/* agentlang-host: runs one cell behind a control stream (DESIGN.md §§7.2, 8.1–8.2, 8.5.1). */
 #include "agentlang_host.h"
 #include "agentlang_json.h"
 #include "agentlang_platform.h"
@@ -32,12 +32,14 @@ static const al_host_ext_t *const extensions[] = {
  *                [--on-fault park|exit|restore] [--check-invariants never|tick|N]
  *                [--snapshots N] [--mem-limit BYTES] [--request-timeout-ms N] [--paused]
  *                [--store [DIR]] [--restore] [--checkpoint-every N] [--expect-cell NAME]
+ *                [--control-fd FD]
  * agentlang-host --print-platform
  * An extension's pre_create may supply the cell (the stored head with --store). */
 
 typedef struct options {
     const char *cell, *socket_dir;
     bool print_platform;
+    int control_fd;
     uint32_t request_timeout_ms;
     char **grants;
     uint32_t grant_count;
@@ -203,6 +205,11 @@ static int parse_args(int argc, char **argv, options_t *o, al_host_config_t *cfg
             if (!value || !*value) return usage_error(arg, "--socket-dir needs a directory");
             o->socket_dir = value;
             used = 2;
+        } else if (strcmp(arg, "--control-fd") == 0) {
+            if (o->control_fd >= 0 || !parse_u64(value, INT_MAX, &u))
+                return usage_error(arg, "--control-fd needs one non-negative descriptor number");
+            o->control_fd = (int)u;
+            used = 2;
         } else if (strcmp(arg, "--grant") == 0) {
             if (!value) return usage_error(arg, "--grant needs a comma-separated list of capabilities");
             if (!split_grants(value, o)) return usage_error(arg, "out of memory");
@@ -299,7 +306,9 @@ static void *cell_main(void *arg)
             return NULL;
         }
     }
-    al_rpc_config_t rcfg = {.dir = run->dir, .request_timeout_ms = run->opts->request_timeout_ms,
+    al_rpc_config_t rcfg = {.dir = run->opts->control_fd < 0 ? run->dir : NULL,
+                            .control_fd = run->opts->control_fd,
+                            .request_timeout_ms = run->opts->request_timeout_ms,
                             .project_dir = run->project_dir, .store_dir = run->cfg.store_dir,
                             .after_tick = extensions_tick};
     al_rpc_t *rpc = al_rpc_start(host, &rcfg, &err);
@@ -309,11 +318,12 @@ static void *cell_main(void *arg)
         return NULL;
     }
     al_json_t ready = {0};
+    const char *socket = al_rpc_socket(rpc);
     if (al_json_object_begin(&ready) && al_json_key(&ready, "ready") && al_json_bool(&ready, true) &&
         al_json_key(&ready, "pid") && al_json_u64(&ready, (uint64_t)getpid()) && al_json_key(&ready, "cell_name") &&
-        al_json_string(&ready, al_host_cell_name(host)) && al_json_key(&ready, "socket") &&
-        al_json_string(&ready, al_rpc_socket(rpc)) && extensions_ready(&ready) && al_json_object_end(&ready) &&
-        al_json_data(&ready)) {
+        al_json_string(&ready, al_host_cell_name(host)) &&
+        (!socket || (al_json_key(&ready, "socket") && al_json_string(&ready, socket))) &&
+        extensions_ready(&ready) && al_json_object_end(&ready) && al_json_data(&ready)) {
         printf("%s\n", al_json_data(&ready));
         fflush(stdout); /* a closed stdout must not stop the host */
     }
@@ -326,12 +336,14 @@ static void *cell_main(void *arg)
 
 int main(int argc, char **argv)
 {
-    options_t opts = {.request_timeout_ms = AL_RPC_DEFAULT_TIMEOUT_MS};
+    options_t opts = {.control_fd = -1, .request_timeout_ms = AL_RPC_DEFAULT_TIMEOUT_MS};
     run_t run = {.opts = &opts};
     al_host_config_init(&run.cfg);
     int status = parse_args(argc, argv, &opts, &run.cfg);
     if (status == 0 && opts.print_platform) {
-        status = opts.cell ? usage_error("--print-platform", "--print-platform takes no cell") : print_platform();
+        status = opts.cell || opts.control_fd >= 0
+                     ? usage_error("--print-platform", "--print-platform takes no cell or control stream")
+                     : print_platform();
         goto out;
     }
     if (status) goto out;
@@ -339,6 +351,10 @@ int main(int argc, char **argv)
     static char cwd[PATH_BYTES], dir[PATH_BYTES], gen_dir[PATH_BYTES];
     al_host_error_t err;
     al_host_error_init(&err);
+    if (opts.control_fd >= 0 && !al_rpc_prepare_control_fd(opts.control_fd, &err)) {
+        status = fail_error(&err, EXIT_START);
+        goto out;
+    }
 #ifndef AL_NATIVE_FIXTURE_HOST
     if (!al_native_profile_admit(&err)) {
         status = fail_error(&err, EXIT_START);

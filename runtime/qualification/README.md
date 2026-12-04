@@ -28,6 +28,11 @@ python3 qualification/check.py --host build/agentlang-host --record build/agentl
 
 `make asan` does the same for `build/asan/agentlang-host`. If the checker rejects the host, the build still succeeds. The record is then absent, so the host refuses cells, and `make test` checks that refusal instead of the positive tests. `make test` prints which case applies. To regenerate the evidence for all four profiles from clean builds, run `LC_ALL=C python3 qualification/check.py` with no arguments; it exits 1 if any of them is unsupported. Run it on a trusted build machine, because it executes `ldd` and `--print-platform`.
 
+The RPC qualification cases run against the admitted production host in both normal
+and sanitizer builds. The `control_fd` cases exercise a real inherited Unix stream,
+including invalid descriptors, no discovery, a durable patch, and store recovery
+after idle and in-flight disconnects.
+
 ### Services
 
 The roots are:

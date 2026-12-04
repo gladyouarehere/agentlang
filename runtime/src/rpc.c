@@ -72,6 +72,29 @@ bool al_rpc_peer_uid(int fd, uid_t *uid)
     return true;
 }
 
+static bool configure_fd(int fd)
+{
+    int flags = fcntl(fd, F_GETFL);
+    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 &&
+           fcntl(fd, F_SETFD, FD_CLOEXEC) == 0;
+}
+
+bool al_rpc_prepare_control_fd(int fd, al_host_error_t *err)
+{
+    struct sockaddr_storage peer;
+    socklen_t len = sizeof(peer);
+    int type;
+    socklen_t type_len = sizeof(type);
+    if (fd == STDOUT_FILENO || fd == STDERR_FILENO ||
+        getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_len) != 0 || type != SOCK_STREAM ||
+        getpeername(fd, (struct sockaddr *)&peer, &len) != 0 || peer.ss_family != AF_UNIX)
+        return env_error(err, "invalid_control_fd", NULL, 0,
+                         "--control-fd must be a connected Unix stream separate from stdout and stderr");
+    if (!configure_fd(fd))
+        return env_error(err, "invalid_control_fd", NULL, errno, "cannot configure --control-fd");
+    return true;
+}
+
 bool al_rpc_runtime_dir(const char *explicit_dir, char *out, size_t cap, al_host_error_t *err)
 {
     const char *env;
@@ -251,9 +274,10 @@ struct conn {
 
 struct al_rpc {
     al_host_t *host;
-    char dir[DIR_MAX], sidecar[DIR_MAX], socket[AL_RPC_PATH_MAX];
+    char sidecar[DIR_MAX], socket[AL_RPC_PATH_MAX];
     int listen_fd, wake[2];
     bool bound, sidecar_written, thread_started, sync_ready;
+    bool managed;
     uint32_t timeout_ms;
     void (*after_tick)(al_host_t *host);
     pthread_t thread;
@@ -263,9 +287,9 @@ struct al_rpc {
     req_t *qhead, *qtail;  /* mu */
     size_t queued;         /* mu */
     bool shutting_down;    /* mu: no new requests enter the queue */
-    bool sig_stop;         /* mu: a signal asked for shutdown */
+    unsigned stop_pending; /* mu: PENDING_SIGNAL and/or PENDING_DISCONNECT */
     bool stop_thread;      /* mu: the RPC thread flushes and exits */
-    _Atomic unsigned pending; /* written under mu: PENDING_* mirror of qhead and sig_stop */
+    _Atomic unsigned pending; /* written under mu: mirror of qhead and stop_pending */
     _Atomic int status;
 
     /* RPC thread only */
@@ -280,14 +304,23 @@ struct al_rpc {
 
 /* The update point reads only this word (DESIGN.md §2, §7.2): one acquire load,
  * predicted not taken; the mutex is taken only when it is non-zero. Every change
- * of qhead or sig_stop republishes it under mu, and wait_until re-checks both
- * under mu, so a zero read just before a request arrives cannot lose a wake-up. */
-enum { PENDING_REQUEST = 1u, PENDING_SIGNAL = 2u };
+ * of qhead or stop_pending republishes it under mu, so a zero read just before
+ * a request arrives cannot lose a wake-up. */
+enum { PENDING_REQUEST = 1u, PENDING_SIGNAL = 2u, PENDING_DISCONNECT = 4u };
 
 static void publish_pending(al_rpc_t *s) /* mu held */
 {
-    unsigned p = (s->qhead ? PENDING_REQUEST : 0u) | (s->sig_stop ? PENDING_SIGNAL : 0u);
+    unsigned p = (s->qhead ? PENDING_REQUEST : 0u) | s->stop_pending;
     atomic_store_explicit(&s->pending, p, memory_order_release);
+}
+
+static void request_stop(al_rpc_t *s, unsigned reason)
+{
+    pthread_mutex_lock(&s->mu);
+    s->stop_pending |= reason;
+    publish_pending(s);
+    pthread_cond_signal(&s->cv);
+    pthread_mutex_unlock(&s->mu);
 }
 
 static void wake_rpc(al_rpc_t *s)
@@ -689,6 +722,29 @@ static uint64_t next_deadline(const al_rpc_t *s)
     return next;
 }
 
+/* Takes ownership of fd, including on allocation failure. */
+static bool add_conn(al_rpc_t *s, int fd)
+{
+    if (s->nconns == s->conns_cap) {
+        size_t cap = s->conns_cap ? 2 * s->conns_cap : 8;
+        conn_t **p = realloc(s->conns, cap * sizeof(*p));
+        if (!p) {
+            close(fd);
+            return false;
+        }
+        s->conns = p;
+        s->conns_cap = cap;
+    }
+    conn_t *c = calloc(1, sizeof(*c));
+    if (!c) {
+        close(fd);
+        return false;
+    }
+    c->fd = fd;
+    s->conns[s->nconns++] = c;
+    return true;
+}
+
 static void accept_clients(al_rpc_t *s)
 {
     for (;;) {
@@ -702,29 +758,11 @@ static void accept_clients(al_rpc_t *s)
             return;
         }
         uid_t uid;
-        int flags = fcntl(fd, F_GETFL);
-        if (!al_rpc_peer_uid(fd, &uid) || !al_rpc_peer_allowed(uid, geteuid()) || flags < 0 ||
-            fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
+        if (!al_rpc_peer_uid(fd, &uid) || !al_rpc_peer_allowed(uid, geteuid()) || !configure_fd(fd)) {
             close(fd); /* another user, or unusable */
             continue;
         }
-        if (s->nconns == s->conns_cap) {
-            size_t cap = s->conns_cap ? 2 * s->conns_cap : 8;
-            conn_t **p = realloc(s->conns, cap * sizeof(*p));
-            if (!p) {
-                close(fd);
-                continue;
-            }
-            s->conns = p;
-            s->conns_cap = cap;
-        }
-        conn_t *c = calloc(1, sizeof(*c));
-        if (!c) {
-            close(fd);
-            continue;
-        }
-        c->fd = fd;
-        s->conns[s->nconns++] = c;
+        (void)add_conn(s, fd);
     }
 }
 
@@ -752,11 +790,7 @@ static void handle_signals(al_rpc_t *s)
     collect_signals();
     sig_atomic_t seen = signal_count;
     if (seen == s->seen_signals) return;
-    pthread_mutex_lock(&s->mu);
-    s->sig_stop = true;
-    publish_pending(s);
-    pthread_cond_signal(&s->cv);
-    pthread_mutex_unlock(&s->mu);
+    request_stop(s, PENDING_SIGNAL);
     if (seen >= 2) (void)al_guard_request(al_host_guard(s->host), AL_POLL_INTERRUPT);
     s->seen_signals = seen;
 }
@@ -796,9 +830,12 @@ static void *rpc_main(void *arg)
         }
 
         size_t count = 2 + s->nconns;
-        struct pollfd fallback[2];
-        struct pollfd *pfds = reserve_pfds(s, count) ? s->pfds : fallback;
-        if (pfds == fallback) count = 2; /* serve the wake-up pipe until memory returns */
+        struct pollfd fallback[3]; /* always room for the managed peer */
+        struct pollfd *pfds = fallback;
+        if (count > 3) {
+            if (reserve_pfds(s, count)) pfds = s->pfds;
+            else count = 2; /* serve the wake-up pipe until memory returns */
+        }
         pfds[0] = (struct pollfd){.fd = s->wake[0], .events = POLLIN};
         if (s->accept_retry_ns && now_ns() >= s->accept_retry_ns) s->accept_retry_ns = 0;
         pfds[1] = (struct pollfd){.fd = stop || s->accept_retry_ns ? -1 : s->listen_fd, .events = POLLIN};
@@ -806,6 +843,7 @@ static void *rpc_main(void *arg)
             conn_t *c = s->conns[i];
             short events = 0;
             if (!stop && !c->eof && !c->dead && !c->closing && c->in_len < IN_MAX) events |= POLLIN;
+            if (!stop && s->managed) events |= POLLRDHUP;
             if (c->out_len > c->out_off) events |= POLLOUT;
             pfds[2 + i] = (struct pollfd){.fd = c->fd, .events = events};
         }
@@ -829,7 +867,15 @@ static void *rpc_main(void *arg)
         }
         if (stop) continue;
         if (n > 0 && (pfds[1].revents & POLLIN)) accept_clients(s);
-        for (size_t i = 0; i < s->nconns; i++) conn_read(s->conns[i]);
+        for (size_t i = 0; i < s->nconns; i++) {
+            conn_t *c = s->conns[i];
+            /* Watch EOF even when a request is running and its input buffer is full. */
+            if (s->managed && n > 0 && (pfds[2 + i].revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)))
+                c->dead = true;
+            else
+                conn_read(c);
+            if (s->managed && c->eof) c->dead = true;
+        }
         handle_signals(s); /* before answering anything just read: see collect_signals */
         deliver_done(s);
         expire_timeouts(s);
@@ -840,6 +886,7 @@ static void *rpc_main(void *arg)
             conn_flush(c);
             bool idle = c->out_off == c->out_len;
             if (c->dead || (c->closing && idle) || (c->eof && !c->inflight && !c->in_len && idle)) {
+                if (s->managed) request_stop(s, PENDING_DISCONNECT);
                 if (c->closing && !c->dead) shutdown(c->fd, SHUT_RDWR);
                 conn_free(c);
                 s->accept_retry_ns = 0; /* a descriptor was freed: accept again */
@@ -913,9 +960,7 @@ static bool open_socket(al_rpc_t *s, al_host_error_t *err)
     memcpy(addr.sun_path, s->socket, strlen(s->socket) + 1);
     s->listen_fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s->listen_fd < 0) return env_error(err, "socket_failed", s->socket, errno, "cannot create the socket");
-    int flags = fcntl(s->listen_fd, F_GETFL);
-    if (flags < 0 || fcntl(s->listen_fd, F_SETFL, flags | O_NONBLOCK) != 0 ||
-        fcntl(s->listen_fd, F_SETFD, FD_CLOEXEC) != 0)
+    if (!configure_fd(s->listen_fd))
         return env_error(err, "socket_failed", s->socket, errno, "cannot configure the socket");
     /* Our pid: a socket file here is a leftover of a dead process. */
     struct stat st;
@@ -936,6 +981,7 @@ static bool open_socket(al_rpc_t *s, al_host_error_t *err)
 
 static void release(al_rpc_t *s)
 {
+    for (size_t i = 0; i < s->nconns; i++) conn_free(s->conns[i]);
     if (s->listen_fd >= 0) close(s->listen_fd);
     if (s->bound) (void)unlink(s->socket);
     if (s->sidecar_written) (void)unlink(s->sidecar);
@@ -954,24 +1000,32 @@ al_rpc_t *al_rpc_start(al_host_t *host, const al_rpc_config_t *cfg, al_host_erro
 {
     al_rpc_t *s = calloc(1, sizeof(*s));
     if (!s) {
+        if (!cfg->dir) close(cfg->control_fd);
         al_host_error_set(err, "E_OOM", "cannot allocate the server");
         return NULL;
     }
     s->host = host;
+    s->managed = cfg->dir == NULL;
     s->listen_fd = s->wake[0] = s->wake[1] = -1;
     s->timeout_ms = cfg->request_timeout_ms;
     s->after_tick = cfg->after_tick;
     atomic_init(&s->status, al_host_status(host));
     atomic_init(&s->pending, 0u);
-    const char *cell = al_host_cell_name(host);
-    long pid = (long)getpid();
-    int n = snprintf(s->dir, sizeof(s->dir), "%s", cfg->dir);
-    int m = n < 0 ? -1 : snprintf(s->sidecar, sizeof(s->sidecar), "%s/%s-%ld.json", cfg->dir, cell, pid);
-    if (n < 0 || (size_t)n >= sizeof(s->dir) || m < 0 || (size_t)m >= sizeof(s->sidecar)) {
-        env_error(err, "path_too_long", cfg->dir, 0, "the runtime directory path is too long");
-        goto fail;
+    if (s->managed) {
+        if (!add_conn(s, cfg->control_fd)) {
+            al_host_error_set(err, "E_OOM", "cannot allocate the control connection");
+            goto fail;
+        }
+    } else {
+        const char *cell = al_host_cell_name(host);
+        long pid = (long)getpid();
+        int n = snprintf(s->sidecar, sizeof(s->sidecar), "%s/%s-%ld.json", cfg->dir, cell, pid);
+        if (n < 0 || (size_t)n >= sizeof(s->sidecar)) {
+            env_error(err, "path_too_long", cfg->dir, 0, "the sidecar path is too long");
+            goto fail;
+        }
+        if (!al_rpc_socket_path(cfg->dir, cell, pid, s->socket, err)) goto fail;
     }
-    if (!al_rpc_socket_path(cfg->dir, cell, pid, s->socket, err)) goto fail;
 
     pthread_condattr_t attr;
     bool sync = pthread_condattr_init(&attr) == 0;
@@ -993,14 +1047,12 @@ al_rpc_t *al_rpc_start(al_host_t *host, const al_rpc_config_t *cfg, al_host_erro
         goto fail;
     }
     for (int i = 0; i < 2; i++) {
-        int flags = fcntl(s->wake[i], F_GETFL);
-        if (flags < 0 || fcntl(s->wake[i], F_SETFL, flags | O_NONBLOCK) != 0 ||
-            fcntl(s->wake[i], F_SETFD, FD_CLOEXEC) != 0) {
+        if (!configure_fd(s->wake[i])) {
             env_error(err, "pipe_failed", NULL, errno, "cannot configure the wake-up pipe");
             goto fail;
         }
     }
-    if (!open_socket(s, err) || !write_sidecar(s, cfg, err)) goto fail;
+    if (!s->managed && (!open_socket(s, err) || !write_sidecar(s, cfg, err))) goto fail;
     int rc = pthread_create(&s->thread, NULL, rpc_main, s);
     if (rc != 0) {
         env_error(err, "thread_failed", NULL, rc, "cannot start the RPC thread");
@@ -1013,15 +1065,15 @@ fail:
     return NULL;
 }
 
-const char *al_rpc_socket(const al_rpc_t *s) { return s->socket; }
-const char *al_rpc_sidecar(const al_rpc_t *s) { return s->sidecar; }
+const char *al_rpc_socket(const al_rpc_t *s) { return s->managed ? NULL : s->socket; }
+const char *al_rpc_sidecar(const al_rpc_t *s) { return s->managed ? NULL : s->sidecar; }
 
 /* ---- Cell thread ---------------------------------------------------------------- */
 
 static req_t *claim(al_rpc_t *s)
 {
     pthread_mutex_lock(&s->mu);
-    req_t *r = s->sig_stop ? NULL : s->qhead;
+    req_t *r = s->stop_pending ? NULL : s->qhead;
     if (r) {
         s->qhead = r->qnext;
         if (!s->qhead) s->qtail = NULL;
@@ -1049,7 +1101,7 @@ static void wait_until(al_rpc_t *s, uint64_t deadline)
     if (now_ns() >= deadline) return; /* a late tick: no sleep, no lock */
     struct timespec ts = {.tv_sec = (time_t)(deadline / NS_PER_SEC), .tv_nsec = (long)(deadline % NS_PER_SEC)};
     pthread_mutex_lock(&s->mu);
-    while (!s->qhead && !s->sig_stop && now_ns() < deadline)
+    while (!s->qhead && !s->stop_pending && now_ns() < deadline)
         if (pthread_cond_timedwait(&s->cv, &s->mu, &ts) == ETIMEDOUT) break;
     pthread_mutex_unlock(&s->mu);
 }
@@ -1064,10 +1116,11 @@ int al_rpc_run(al_rpc_t *s)
         bool exiting = al_host_should_exit(host, &status);
         /* Update point: one predicted-not-taken acquire load (DESIGN.md §7.2). */
         unsigned pending = atomic_load_explicit(&s->pending, memory_order_acquire);
-        if (exiting || (pending & PENDING_SIGNAL)) {
-            if (!exiting) {
+        bool disconnected = (pending & PENDING_DISCONNECT) != 0;
+        if (exiting || disconnected || (pending & PENDING_SIGNAL)) {
+            if (!exiting && !disconnected) {
                 pthread_mutex_lock(&s->mu);
-                s->sig_stop = false;
+                s->stop_pending &= ~PENDING_SIGNAL;
                 publish_pending(s);
                 pthread_mutex_unlock(&s->mu);
             }
@@ -1075,7 +1128,7 @@ int al_rpc_run(al_rpc_t *s)
             al_host_error_init(&err);
             if (al_host_finalize(host, &err)) return status;
             fprintf(stderr, "agentlang-host: final checkpoint: %s: %s\n", err.code, err.message);
-            if (exiting || al_host_should_exit(host, NULL)) {
+            if (exiting || disconnected || al_host_should_exit(host, NULL)) {
                 al_host_stop_service(host); /* teardown must not retry or run destroy */
                 return AL_HOST_EXIT_FAULT;
             }
@@ -1088,7 +1141,9 @@ int al_rpc_run(al_rpc_t *s)
                 execute(s, r);
                 atomic_store(&s->status, al_host_status(host));
             }
-            if (al_host_should_exit(host, NULL)) continue;
+            if (al_host_should_exit(host, NULL) ||
+                (atomic_load_explicit(&s->pending, memory_order_acquire) & (PENDING_SIGNAL | PENDING_DISCONNECT)))
+                continue;
         }
         uint64_t now = now_ns();
         if (now >= next) {

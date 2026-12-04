@@ -4,8 +4,8 @@
 /* Control plane of agentlang-host (DESIGN.md §7.2, §8.1-8.2). Runtime-internal.
  *
  * Threads: the cell thread (a fixed-stack thread of al_host_run_cell_thread)
- * owns the host and runs al_rpc_run; the RPC thread owns the listening socket
- * and every connection. The two meet only in a mutex-protected FIFO queue:
+ * owns the host and runs al_rpc_run; the RPC thread owns the control streams
+ * and, in standalone mode, the listener. The two meet in a mutex-protected FIFO queue:
  * the RPC thread parses a request line, the cell thread executes it at an
  * update point, the RPC thread writes the reply. ping and interrupt never
  * enter the queue.
@@ -15,6 +15,7 @@
  * and the connection is closed. Blank lines are ignored. A connection executes
  * its own requests one at a time in order; use several connections for
  * concurrent requests (for example ping or interrupt while a patch runs).
+ * EOF on the managed stream stops the host at the next update point.
  *
  * Request timeout: --request-timeout-ms, or a top-level "timeout_ms" of the
  * request; 0 means no limit. It runs from the moment the request enters the
@@ -44,6 +45,8 @@
 bool al_rpc_peer_allowed(uid_t peer, uid_t self);
 /* SO_PEERCRED of a connected Unix stream socket. */
 bool al_rpc_peer_uid(int fd, uid_t *uid);
+/* Before startup: require a connected Unix stream and set nonblocking and close-on-exec. */
+bool al_rpc_prepare_control_fd(int fd, al_host_error_t *err);
 
 /* explicit (--socket-dir), else $AGENTLANG_RUNTIME_DIR, else $XDG_RUNTIME_DIR/agentlang,
  * else /tmp/agentlang-<uid>. Errors are E_INIT_FAILED with details.reason. */
@@ -75,20 +78,22 @@ bool al_rpc_signals_install(void);
 typedef struct al_rpc al_rpc_t;
 
 typedef struct al_rpc_config {
-    const char *dir;             /* verified runtime directory */
+    const char *dir;             /* verified runtime directory, or NULL for a managed stream */
+    int control_fd;              /* prepared inherited stream, used only when dir is NULL */
     uint32_t request_timeout_ms; /* 0: wait for the update point without limit */
     const char *project_dir;     /* sidecar: working directory at launch */
     const char *store_dir;       /* sidecar: NULL without a store */
     void (*after_tick)(al_host_t *host); /* optional: cell thread, after each loop tick */
 } al_rpc_config_t;
 
-/* On the cell thread after al_host_create: binds the socket, writes the sidecar
- * atomically and starts the RPC thread. */
+/* On the cell thread after al_host_create: starts the RPC thread after publishing
+ * standalone discovery, or takes ownership of the managed stream (also on failure). */
 al_rpc_t *al_rpc_start(al_host_t *host, const al_rpc_config_t *cfg, al_host_error_t *err);
+/* Discovery paths are NULL for a managed stream. */
 const char *al_rpc_socket(const al_rpc_t *rpc);
 const char *al_rpc_sidecar(const al_rpc_t *rpc);
-/* The cell-thread loop of DESIGN.md §7.2 until al_host_should_exit or a signal,
- * followed by the orderly shutdown of the host (destroy hook). Returns the exit status. */
+/* The cell-thread loop of DESIGN.md §7.2 until host exit, a signal or managed
+ * peer loss, followed by finalization at an update point. Returns the exit status. */
 int al_rpc_run(al_rpc_t *rpc);
 /* Answers requests still queued with E_SHUTTING_DOWN, flushes replies (bounded),
  * stops the RPC thread, removes socket and sidecar and frees the server.
