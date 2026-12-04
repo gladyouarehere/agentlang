@@ -29,6 +29,20 @@ static const char *build_dir;
 static char tmp_root[512];
 static unsigned dir_counter;
 
+/* Linked with -Wl,--wrap=realloc,--wrap=strdup (allocation failure injection). */
+static _Thread_local bool deny_realloc;
+static size_t fail_realloc_size; /* 0: disarmed; otherwise the one request of this size fails once */
+void *__real_realloc(void *ptr, size_t size);
+void *__wrap_realloc(void *ptr, size_t size)
+{
+    if (deny_realloc || (fail_realloc_size && size == fail_realloc_size)) {
+        if (!deny_realloc) fail_realloc_size = 0;
+        errno = ENOMEM;
+        return NULL;
+    }
+    return __real_realloc(ptr, size);
+}
+
 static const char *fx(const char *name)
 {
     static char paths[8][1024];
@@ -80,23 +94,11 @@ static void copy_bytes(const char *src, const char *dst, bool in_place)
 
 /* ---- Allocation failure injection ------------------------------------------ */
 
-/* Linked with -Wl,--wrap=realloc,--wrap=strdup: an armed point fails once. */
-void *__real_realloc(void *p, size_t n);
+/* The armed text's next copy fails once (see __wrap_realloc for the link flags). */
 char *__real_strdup(const char *s);
-void *__wrap_realloc(void *p, size_t n);
 char *__wrap_strdup(const char *s);
 
-static size_t fail_realloc_size; /* 0: disarmed */
 static const char *fail_strdup_text;
-
-void *__wrap_realloc(void *p, size_t n)
-{
-    if (fail_realloc_size && n == fail_realloc_size) {
-        fail_realloc_size = 0;
-        return NULL;
-    }
-    return __real_realloc(p, n);
-}
 
 char *__wrap_strdup(const char *s)
 {
@@ -2142,7 +2144,9 @@ static void test_trap_reclaim(void)
     ticks(h, 2);
     /* state block 104; items cap 8 (64 + 32); inner.extra cap 8 (64 + 32) */
     CHECK(al_domain_count(al_host_live_domain(h)) == 5 && al_domain_bytes(al_host_live_domain(h)) == 296);
+    deny_realloc = true; /* The trap must reclaim even if scratch allocation fails. */
     ticks(h, 1); /* grows inner.extra to 16 slots, fills a local arena, traps */
+    deny_realloc = false;
     reply_t r = inspect(h);
     EXPECT(r, is_str(&r, "result.status", "parked") && is_str(&r, "result.last_fault.trap", "TRAP_INDEX_OOB"));
     EXPECT(r, is_str(&r, "result.last_fault.function", "nest.step") && is_str(&r, "result.last_fault.expr", "probe[9]"));

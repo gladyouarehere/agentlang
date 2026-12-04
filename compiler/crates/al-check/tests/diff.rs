@@ -162,17 +162,21 @@ fn reordered_definitions_and_new_members_report_the_merge_order() {
 }
 
 #[test]
-fn identical_and_order_only_edits_are_noops_even_with_migrate() {
+fn identical_and_order_only_edits_require_a_migration() {
     let live = program(BASE);
     let (rest, last) = BASE.trim_end().rsplit_once('\n').unwrap();
     let reordered = format!("{last}\n{rest}");
     let reordered = program(&reordered.replace("state: State; caps: [];", "caps: []; state: State;"));
     let anchor = finalize(&live, None).unwrap();
-    let supplied = patch(&format!("patch c base #{} {{ migrate State#{} -> State (old) {{ return State {{ ..old }}; }} }}",
+    let supplied = patch(&format!("patch c base #{} {{ migrate State#{} -> State (old) {{ return State {{ n: old.n + 1, ..old }}; }} }}",
         anchor.ir_hash, live.types["State"].type_hash));
-    for edited in [&live, &reordered] {
-        let diagnostics = derive_patch(&live, edited, &supplied.kind.items).unwrap_err();
-        assert_eq!(diagnostics[0].code, "E_PATCH_NOOP");
+    for (edited, order_only) in [(&live, false), (&reordered, true)] {
+        assert_eq!(derive_patch(&live, edited, &[]).unwrap_err()[0].code, "E_PATCH_NOOP");
+        let derived = derive_patch(&live, edited, &supplied.kind.items).unwrap();
+        let outcome = verify_patch(&live, &[], &[], &derived.patch, Platform::base(), &OPTIONS);
+        let merged = exact(outcome, edited, order_only);
+        assert_eq!(merged.ir_hash, anchor.ir_hash);
+        assert_eq!(merged.manifest.migration.unwrap().plan.last().unwrap().kind, MigrationKind::User);
     }
 }
 
@@ -181,10 +185,17 @@ fn reject_wrong_cell_and_unrepresentable_comments_or_caps() {
     let live = program(BASE);
     let renamed = program(&BASE.replace("cell c", "cell d").replace("fn c.", "fn d."));
     assert_eq!(derive_patch(&live, &renamed, &[]).unwrap_err()[0].code, "E_PATCH_CELL_MISMATCH");
-    for source in [format!("{BASE}\n// File footer\n"), BASE.replace("cell c", "/// Cell doc\ncell c"),
-        BASE.replace("caps: [];", ""), BASE.replace("caps: [];", "caps: []; caps: [log];")]
+    for (source, edit) in [(format!("{BASE}\n// File footer\n"), "file_footer"),
+        (BASE.replace("cell c", "/// Cell doc\ncell c"), "cell_comments"),
+        (BASE.replace("caps: [];", ""), "caps_members"),
+        (BASE.replace("caps: [];", "caps: []; caps: [log];"), "caps_members")]
     {
-        assert_eq!(derive_patch(&live, &program(&source), &[]).unwrap_err()[0].code, "E_INTERNAL");
+        let edited = check(&source, "edited.al").unwrap();
+        let diagnostics = derive_patch(&live, &edited, &[]).unwrap_err();
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, "E_APPLY_UNREPRESENTABLE");
+        assert_eq!(diagnostics[0].details["edit"], edit);
+        assert_eq!(diagnostics[0].span.file, "edited.al");
     }
 }
 

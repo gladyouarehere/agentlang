@@ -11,20 +11,12 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-c10d3a](.tickets/tk-c10d3a.md) | in_progress | high | task | Settle log visibility and loss at a guarded activation boundary | claude until 2026-12-04T19:24:22Z |
 | [tk-15c4d9](.tickets/tk-15c4d9.md) | in_progress | high | bug | Reserve in-memory history resources before publishing a generation | claude until 2026-12-04T19:21:28Z |
 | [tk-f32a0c](.tickets/tk-f32a0c.md) | open | high | task | Requalify the v0.1 release candidate at one post-fix commit |  |
-| [tk-d2563c](.tickets/tk-d2563c.md) | open | medium | task | Decide whether apply --migrate admits a same-source state repair |  |
-| [tk-a6dc79](.tickets/tk-a6dc79.md) | open | medium | task | Specify how apply handles valid full-source edits its patch grammar cannot express |  |
 | [tk-73aac6](.tickets/tk-73aac6.md) | open | medium | task | Decide whether --snapshots N counts commits or available snapshots |  |
-| [tk-783682](.tickets/tk-783682.md) | open | medium | bug | Reclaim abandoned local arenas even under cleanup allocation pressure |  |
-| [tk-a2494c](.tickets/tk-a2494c.md) | open | medium | bug | Retain full accepted exec source in durable history and skipped&#95;exec |  |
 | [tk-d546b4](.tickets/tk-d546b4.md) | open | medium | bug | Validate complete durable event records on store open |  |
-| [tk-04e1c9](.tickets/tk-04e1c9.md) | open | medium | task | Specify contextual f32 presentation as part of program identity |  |
 | [tk-13cdfa](.tickets/tk-13cdfa.md) | open | medium | task | Settle derived composite conversions for Handle retargeting |  |
-| [tk-ee9e6e](.tickets/tk-ee9e6e.md) | open | medium | bug | Accept combined legal block and expression depth throughout canonical IR |  |
 | [tk-2c6613](.tickets/tk-2c6613.md) | open | medium | task | Inject independent host-side snapshot restore allocation failure |  |
 | [tk-4b79c2](.tickets/tk-4b79c2.md) | in_progress | medium | bug | Do not discard a valid embedded manifest at the request size boundary | claude until 2026-12-04T18:30:15Z |
-| [tk-4e8f96](.tickets/tk-4e8f96.md) | open | medium | bug | Reconcile shortest round-trip float JSON with the fixed minimum precision algorithm |  |
 | [tk-9328fb](.tickets/tk-9328fb.md) | open | medium | task | Reconcile manual tick failure postconditions and the exit-4 error table |  |
-| [tk-fb8ddf](.tickets/tk-fb8ddf.md) | in_progress | medium | bug | Preserve declaration order for typed struct JSON through CLI output | claude until 2026-12-04T18:29:49Z |
 | [tk-0355a2](.tickets/tk-0355a2.md) | open | low | idea | &#91;v0.2&#93; Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | open | low | idea | &#91;v0.2&#93; Language: modules, generics &#38; second-class closures |  |
 | [tk-549aab](.tickets/tk-549aab.md) | open | low | idea | &#91;v0.2&#93; Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |
@@ -145,29 +137,38 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-5e72ba](.tickets/tk-5e72ba.md) | done | medium | bug | Store: exec replies ok before its journal record is synced; uncertain event append does not stop service |  |
 | [tk-3aff40](.tickets/tk-3aff40.md) | done | medium | bug | Host: the update point takes the request mutex on every pass; DESIGN.md §2 and §7.2 specify one predicted-not-taken atomic load |  |
 | [tk-dab552](.tickets/tk-dab552.md) | done | medium | task | Tests: ABI header descriptor layouts, include allow-list and &#95;Noreturn placement (v0.1 audit, round 2) |  |
+| [tk-d2563c](.tickets/tk-d2563c.md) | done | medium | task | Decide whether apply --migrate admits a same-source state repair |  |
 | [tk-0ced9d](.tickets/tk-0ced9d.md) | done | medium | bug | Make the full benchmark validator reject missing measurements |  |
+| [tk-a6dc79](.tickets/tk-a6dc79.md) | done | medium | task | Specify how apply handles valid full-source edits its patch grammar cannot express |  |
 | [tk-18a66f](.tickets/tk-18a66f.md) | done | medium | bug | Stop manual tick batches at --max-ticks |  |
 | [tk-d6f45c](.tickets/tk-d6f45c.md) | done | medium | bug | Use the nominal dt for the first scheduled step after manual or probation steps |  |
 | [tk-205a09](.tickets/tk-205a09.md) | done | medium | bug | Record the active invariant instead of inferring it from a substring |  |
 | [tk-2155e6](.tickets/tk-2155e6.md) | done | medium | bug | Use durable history for the store-backed inspect summary |  |
 | [tk-254058](.tickets/tk-254058.md) | done | medium | bug | Apply the configured per-domain quota to replacement state |  |
 | [tk-6edbfe](.tickets/tk-6edbfe.md) | done | medium | bug | Preserve E&#95;OOM when the host cannot allocate a replay migration candidate |  |
+| [tk-783682](.tickets/tk-783682.md) | done | medium | bug | Reclaim abandoned local arenas even under cleanup allocation pressure |  |
+| [tk-a2494c](.tickets/tk-a2494c.md) | done | medium | bug | Retain full accepted exec source in durable history and skipped&#95;exec |  |
 | [tk-e6a783](.tickets/tk-e6a783.md) | done | medium | bug | Report the probationary instance tick on candidate failure |  |
+| [tk-04e1c9](.tickets/tk-04e1c9.md) | done | medium | task | Specify contextual f32 presentation as part of program identity |  |
 | [tk-1c9c1b](.tickets/tk-1c9c1b.md) | done | medium | bug | Report overflow of an inferred array layout during ordinary checking |  |
 | [tk-4af212](.tickets/tk-4af212.md) | done | medium | task | Do not round integer expectations in the native conformance oracle |  |
 | [tk-a991b4](.tickets/tk-a991b4.md) | done | medium | bug | Charge the counted-string descriptor in the source frame budget |  |
 | [tk-c32d7d](.tickets/tk-c32d7d.md) | done | medium | bug | Fold known integer conversions for mandatory division/index diagnostics |  |
 | [tk-cae30d](.tickets/tk-cae30d.md) | done | medium | bug | Enforce integer-literal suffix ranges on array counts |  |
+| [tk-ee9e6e](.tickets/tk-ee9e6e.md) | done | medium | bug | Accept combined legal block and expression depth throughout canonical IR |  |
 | [tk-1052f7](.tickets/tk-1052f7.md) | done | medium | task | Prove the ALSTATE arena capacity saturation boundary without a huge allocation |  |
 | [tk-4d695a](.tickets/tk-4d695a.md) | done | medium | task | Test trapping invariants at fresh start, not only after restore |  |
+| [tk-4e8f96](.tickets/tk-4e8f96.md) | done | medium | bug | Reconcile shortest round-trip float JSON with the fixed minimum precision algorithm |  |
 | [tk-a353f8](.tickets/tk-a353f8.md) | done | medium | bug | Round JSON call argument decimals directly to the declared binary32 type |  |
 | [tk-ac62b2](.tickets/tk-ac62b2.md) | done | medium | bug | Emit the canonical IR bytes without adding whitespace in plain ir and source --ir |  |
 | [tk-acf62c](.tickets/tk-acf62c.md) | done | medium | bug | Keep later state containers paged at maximum public limit |  |
 | [tk-c60c93](.tickets/tk-c60c93.md) | done | medium | bug | Report bundle destination failures as E&#95;IO rather than E&#95;CC&#95;FAILED |  |
 | [tk-ddb0e8](.tickets/tk-ddb0e8.md) | done | medium | task | Check state and history after a rollback trial invariant failure |  |
 | [tk-f9a2f9](.tickets/tk-f9a2f9.md) | done | medium | bug | Use the supported IR decoding depth in the ir command |  |
+| [tk-fb8ddf](.tickets/tk-fb8ddf.md) | done | medium | bug | Preserve declaration order for typed struct JSON through CLI output |  |
 | [tk-a395a0](.tickets/tk-a395a0.md) | done | medium | task | Score the 50 ns guard target on measured thread CPU time, not maximum-clock projection |  |
 | [tk-810680](.tickets/tk-810680.md) | done | medium | bug | Reject mistyped budget verdicts when validating saved benchmark reports |  |
 | [tk-35cb33](.tickets/tk-35cb33.md) | done | low | bug | Remove the unneeded mut in compiler/crates/al-cli/tests/cli.rs |  |
 | [tk-dcffa5](.tickets/tk-dcffa5.md) | done | low | bug | test&#95;guard: test&#95;fast&#95;path CPU-time bound fails under ASan on a loaded machine |  |
 | [tk-69f0da](.tickets/tk-69f0da.md) | done | low | task | Spec: state the unit of the history entry timestamp (DESIGN.md §7.6, §8.2) |  |
+| [tk-665e4d](.tickets/tk-665e4d.md) | done | low | bug | Handle legal deep IR on standard Rust debug worker stacks |  |

@@ -1,11 +1,11 @@
 ---
 id: tk-ee9e6e
 type: bug
-status: open
+status: done
 priority: medium
 title: Accept combined legal block and expression depth throughout canonical IR
 created_at: 2026-12-04T07:05:12Z
-updated_at: 2026-12-04T07:18:44Z
+updated_at: 2026-12-04T17:42:57Z
 created_by: codex
 tags: v0.1-audit, implementation, pre-v0.2
 depends_on:
@@ -36,3 +36,5 @@ Closed tk-8db467, tk-032412.
 - 2026-12-04T07:05:12Z [codex] created
 - 2026-12-04T07:11:56Z [codex] updated
 - 2026-12-04T07:18:44Z [codex] note: Additional f4a3ccd audit evidence: Static container accounting: an if block has statement node, externally tagged kind, if payload, child block node and statement array; a call has expression node, kind, value tuple, argument list and argument object (al-syntax/src/ast.rs:19,287,360,385). Combined levels can exceed 1024 while both individual depths remain below 128.
+- 2026-12-04T17:36:37Z [codex-ir-depth] claimed (ttl=45m, pid=2439673)
+- 2026-12-04T17:42:57Z [codex-ir-depth] done: Implemented in 3745173364. Combined limit round-trip/codegen, independent syntax depth rejections, IR and CLI tests, and CLI build/hash smoke test passed.
