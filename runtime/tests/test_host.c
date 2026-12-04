@@ -1008,7 +1008,26 @@ static void test_rollback(void)
     ticks(h, 2);
     CHECK(state_i64(h, "count") == 7 && al_host_tick_count(h) == 5);
 
-    reply_t r = call(h, "rollback", NULL); /* code mode: the current state continues */
+    /* An explicit generation 0 names no retained generation (generations start at 1); only
+     * omission selects the default target gen 1, which is retained and runs other code. */
+    reply_t r = inspect(h);
+    int64_t entries = num(&r, "result.history.entries");
+    drop(&r);
+    static const char *const zero[] = {"{\"generation\":0}", "{\"generation\":0,\"mode\":\"code\"}",
+                                       "{\"generation\":0,\"mode\":\"snapshot\"}"};
+    for (size_t i = 0; i < sizeof(zero) / sizeof(zero[0]); i++) {
+        r = call(h, "rollback", zero[i]);
+        expect_error(&r, "E_ROLLBACK_UNAVAILABLE");
+        EXPECT(r, num(&r, "error.details.generation") == 0);
+        drop(&r);
+        CHECK(state_i64(h, "count") == 7 && al_host_tick_count(h) == 5 && al_host_generation(h) == 2);
+        r = inspect(h);
+        EXPECT(r, is_str(&r, "result.ir_hash", IR_C2) && num(&r, "result.history.entries") == entries);
+        drop(&r);
+        EXPECT_LAST(h, "patch:active:2:-");
+    }
+
+    r = call(h, "rollback", NULL); /* code mode: the current state continues */
     expect_ok(&r);
     EXPECT(r, num(&r, "result.old_gen") == 2 && num(&r, "result.new_gen") == 3);
     EXPECT(r, num(&r, "result.target_gen") == 1 && is_str(&r, "result.mode", "code"));

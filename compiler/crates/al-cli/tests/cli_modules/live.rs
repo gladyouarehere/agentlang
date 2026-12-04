@@ -49,6 +49,17 @@ fn snapshot_rollback_selects_an_older_generation_and_honors_the_trial_deadline()
     assert_eq!(error_code(&short), "E_PROBATION_TIMEOUT");
     assert_eq!(first(), 80);
     assert_eq!(t.json(&["inspect", "window", "--brief"], 0)["result"]["generation"], 3);
+    // Generations start at 1: an explicit --gen 0 names no retained generation and must not
+    // fall back to the default target (gen 2) in either mode.
+    let tick = t.json(&["inspect", "window", "--brief"], 0)["result"]["tick"].clone();
+    for mode in ["code", "snapshot"] {
+        let zero = t.json(&["rollback", "window", "--gen", "0", "--mode", mode, "--yes"], 4);
+        assert_eq!(error_code(&zero), "E_ROLLBACK_UNAVAILABLE", "{zero}");
+        assert_eq!(zero["error"]["details"]["generation"], 0, "{zero}");
+        let inspect = t.json(&["inspect", "window", "--brief"], 0);
+        assert_eq!((&inspect["result"]["generation"], &inspect["result"]["tick"]), (&json!(3), &tick));
+        assert_eq!(first(), 80);
+    }
     // Human mode needs --yes. The snapshot had 11; gen 1's probation step adds one.
     let confirmed = t.run(&[&rollback[..], &["5000"]].concat());
     assert_eq!(confirmed.code, Some(0), "{}", confirmed.stderr);
