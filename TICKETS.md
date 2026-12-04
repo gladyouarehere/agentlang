@@ -46,7 +46,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-1c9c1b](.tickets/tk-1c9c1b.md) | open | medium | bug | Report overflow of an inferred array layout during ordinary checking |  |
 | [tk-a991b4](.tickets/tk-a991b4.md) | open | medium | bug | Charge the counted-string descriptor in the source frame budget |  |
 | [tk-c32d7d](.tickets/tk-c32d7d.md) | open | medium | bug | Fold known integer conversions for mandatory division/index diagnostics |  |
-| [tk-cae30d](.tickets/tk-cae30d.md) | open | medium | bug | Enforce integer-literal suffix ranges on array counts |  |
 | [tk-ee9e6e](.tickets/tk-ee9e6e.md) | open | medium | bug | Accept combined legal block and expression depth throughout canonical IR |  |
 | [tk-1052f7](.tickets/tk-1052f7.md) | open | medium | task | Prove the ALSTATE arena capacity saturation boundary without a huge allocation |  |
 | [tk-2c6613](.tickets/tk-2c6613.md) | open | medium | task | Inject independent host-side snapshot restore allocation failure |  |
@@ -160,6 +159,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-3aff40](.tickets/tk-3aff40.md) | done | medium | bug | Host: the update point takes the request mutex on every pass; DESIGN.md §2 and §7.2 specify one predicted-not-taken atomic load |  |
 | [tk-dab552](.tickets/tk-dab552.md) | done | medium | task | Tests: ABI header descriptor layouts, include allow-list and &#95;Noreturn placement (v0.1 audit, round 2) |  |
 | [tk-4af212](.tickets/tk-4af212.md) | done | medium | task | Do not round integer expectations in the native conformance oracle |  |
+| [tk-cae30d](.tickets/tk-cae30d.md) | done | medium | bug | Enforce integer-literal suffix ranges on array counts |  |
 | [tk-c60c93](.tickets/tk-c60c93.md) | done | medium | bug | Report bundle destination failures as E&#95;IO rather than E&#95;CC&#95;FAILED |  |
 | [tk-35cb33](.tickets/tk-35cb33.md) | done | low | bug | Remove the unneeded mut in compiler/crates/al-cli/tests/cli.rs |  |
 | [tk-dcffa5](.tickets/tk-dcffa5.md) | done | low | bug | test&#95;guard: test&#95;fast&#95;path CPU-time bound fails under ASan on a loaded machine |  |
