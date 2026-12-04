@@ -71,6 +71,20 @@ class ReportValidation(unittest.TestCase):
         self.assertIs(row["within_budget"], False)
         self.assertAlmostEqual(row["effective_mhz_estimate"][0], 400000 / 60)
 
+    def test_nonfinite_samples_do_not_count_as_measurements(self):
+        for value in (float("nan"), float("inf"), -float("inf")):
+            with self.subTest(value=value), self.assertRaisesRegex(Invalid, "finite"):
+                self.doc["eval"]["cli_roundtrip_ms"]["p95"] = value
+                validate(self.doc, "full")
+
+    def test_scored_rows_cannot_claim_the_opposite_verdict(self):
+        for section in ("steady_state", "guard", "patch_latency", "pause"):
+            row = next(r for r in self.doc[section] if r["within_budget"] is not None)
+            row["within_budget"] = not row["within_budget"]
+            with self.subTest(section=section), self.assertRaisesRegex(Invalid, "contradicts"):
+                validate(self.doc, "full")
+            row["within_budget"] = not row["within_budget"]
+
     def test_scored_rows_require_a_boolean_verdict(self):
         for section in ("steady_state", "guard", "patch_latency", "pause"):
             row = next(r for r in self.doc[section] if r["within_budget"] is not None)

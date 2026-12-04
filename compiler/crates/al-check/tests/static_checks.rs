@@ -195,6 +195,12 @@ const NEGATIVE: &[(&str, &str, bool)] = &[
     ("fn f(a: [i64; 2]) -> i64 {\n    return a[cast<usize>(1u8 << 1)];\n}", "E_INDEX_OOB_CONST @ 2:14", false),
     ("fn f(a: [i64; 2]) -> i64 {\n    return a[truncate<usize>(-1i8)];\n}", "E_INDEX_OOB_CONST @ 2:14", false),
     ("fn f(a: [i64; 2]) -> i64 {\n    return a[cast<usize>(truncate<u8>(258))];\n}", "E_INDEX_OOB_CONST @ 2:14", false),
+    ("fn f(x: u8) -> u8 {\n    return x / cast<u8>(false);\n}", "E_DIV_ZERO_CONST @ 2:16", false),
+    ("fn f(x: u8) -> u8 {\n    return x / cast<u8>(-0.75);\n}", "E_DIV_ZERO_CONST @ 2:16", false),
+    ("fn f(a: [i64; 1]) -> i64 {\n    return a[cast<usize>(true)];\n}", "E_INDEX_OOB_CONST @ 2:14", false),
+    ("fn f(a: [i64; 2]) -> i64 {\n    return a[cast<usize>(1.999999999f32)];\n}", "E_INDEX_OOB_CONST @ 2:14", false),
+    ("fn f(x: i8) -> i8 {\n    return x % wrapping_add(-1i8, 1i8);\n}", "E_DIV_ZERO_CONST @ 2:16", false),
+    ("fn f(x: u64) -> u64 {\n    return x / (wrapping_mul(18446744073709551615u64, 18446744073709551615u64) - 1);\n}", "E_DIV_ZERO_CONST @ 2:16", false),
 ];
 
 #[test]
@@ -227,6 +233,8 @@ fn dynamic_or_trapping_integer_conversions_are_not_constant_values() {
         fn index(a: [i64; 2], i: u8) -> i64 { return a[cast<usize>(i)]; }
         fn cast_trap(x: u8) -> u8 { return x / cast<u8>(256u16); }
         fn operand_trap(x: u64) -> u64 { return x / cast<u64>((255u8 + 1) & 0); }
+        fn float_range(x: u64) -> u64 { return x / cast<u64>(18446744073709551616.0); }
+        fn float_index(a: [i64; 2]) -> i64 { return a[cast<usize>(1.999999999f64)]; }
         fn in_bounds(a: [i64; 2]) -> i64 { return a[cast<usize>(truncate<u8>(257))]; }
     ");
     assert!(errors(&diagnostics).is_empty(), "{diagnostics:?}");

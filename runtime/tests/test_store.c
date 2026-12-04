@@ -557,6 +557,7 @@ char *__wrap_strdup(const char *s);
 
 static size_t fail_realloc_size; /* 0: disarmed */
 static const char *fail_strdup_text;
+static unsigned skip_strdup_matches;
 
 void *__wrap_realloc(void *p, size_t n)
 {
@@ -570,6 +571,7 @@ void *__wrap_realloc(void *p, size_t n)
 char *__wrap_strdup(const char *s)
 {
     if (fail_strdup_text && s && strcmp(s, fail_strdup_text) == 0) {
+        if (skip_strdup_matches) { skip_strdup_matches--; return __real_strdup(s); }
         fail_strdup_text = NULL;
         return NULL;
     }
@@ -1456,6 +1458,9 @@ static void test_corrupt_journal(void)
         "\n",
         "{\"seq\":6,\"type\":\"bogus\",\"time\":1}\n",
         "{\"seq\":5,\"type\":\"reserve\",\"time\":1,\"gen\":3}\n",
+        "{\"seq\":6,\"type\":\"reserve\",\"time\":1,\"gen\":2}\n",
+        "{\"seq\":6,\"type\":\"reserve\",\"time\":1,\"gen\":1}\n",
+        "{\"seq\":6,\"type\":\"fault\",\"time\":1,\"gen\":1,\"tick\":0,\"fault\":{\"kind\":\"trap\"}}\n",
         "{\"seq\":6,\"type\":\"checkpoint\",\"time\":1,\"commit\":2,\"gen\":1,\"tick\":0,\"bytes\":1,\"reason\":\"request\"}\n",
         "{\"seq\":6,\"type\":\"checkpoint\",\"time\":1,\"commit\":4,\"gen\":2,\"tick\":0,\"bytes\":1,\"reason\":\"why\"}\n",
     };
@@ -1466,6 +1471,11 @@ static void test_corrupt_journal(void)
         EXPECT(r, num(&r, "error.details.line") == 6 && num(&r, "error.details.offset") == (int64_t)len);
         drop(&r);
     }
+    const char *root = strchr(orig, '\n') + 1;
+    spit(journal, root, len - (size_t)(root - orig));
+    r = open_fail(store.p, &(launch_t){.restore = true}, "E_STORE_CORRUPT");
+    EXPECT(r, num(&r, "error.details.line") == 1 && num(&r, "error.details.offset") == 0);
+    drop(&r);
     char *bad = strdup(orig), *p = strstr(bad, "\"parent\":2,");
     CHECK(bad && p && !strstr(p + 1, "\"parent\":2,"));
     p[9] = '1';
@@ -3464,6 +3474,38 @@ static void test_history_reserve(void)
     close_session(&se);
 }
 
+static void test_journal_stage_oom(void)
+{
+    path_t store = new_dir("journal-stage-oom");
+    session_t se;
+    open_ok(&se, store.p, &(launch_t){.cell = "cell_counter_v1"});
+    /* History takes the first copy. Fail the journal's own copy, not its I/O. */
+    fail_strdup_text = "journal-note";
+    skip_strdup_matches = 1;
+    const char *params = "{\"so_path\":\"%s\",\"ir_hash\":\"%s\",\"base_ir_hash\":\"%s\","
+                         "\"probation_ticks\":0,\"note\":\"journal-note\"}";
+    reply_t r = call(se.h, "patch", params, fx("cell_counter_v2"), IR_C2, IR_C1);
+    expect_error(&r, "E_OOM");
+    EXPECT(r, flag(&r, "error.details.rolled_back"));
+    drop(&r);
+    CHECK(fail_strdup_text == NULL && al_host_generation(se.h) == 1);
+    CHECK(records_where(store.p, "commit", "gen", 2) == 0);
+    expect_head(store.p, 2);
+    r = call(se.h, "patch", params, fx("cell_counter_v2"), IR_C2, IR_C1);
+    EXPECT(r, ok(&r) && al_host_generation(se.h) == 3);
+    drop(&r);
+    close_session(&se);
+
+    size_t records = journal_count(store.p);
+    fail_strdup_text = "journal-note";
+    r = open_fail(store.p, &(launch_t){.restore = true}, "E_OOM");
+    drop(&r);
+    CHECK(fail_strdup_text == NULL && journal_count(store.p) == records);
+    open_ok(&se, store.p, &(launch_t){.restore = true});
+    CHECK(al_host_generation(se.h) == 3);
+    close_session(&se);
+}
+
 /* ---- Complete event records (DESIGN.md §§7.6, 7.8): attempt, exec, fault ---------------- */
 
 /* The end of the JSON value at line[i]: a string, a nested container or a scalar. */
@@ -3745,6 +3787,7 @@ static void *cell_main(void *arg)
         {"required_anchor", test_required_anchor}, {"restart_selection", test_restart_selection},
         {"new_anchor_park", test_new_anchor_park}, {"restore_invariant", test_restore_invariant},
         {"history_reserve", test_history_reserve},
+        {"journal_stage_oom", test_journal_stage_oom},
         {"extension", test_extension}, /* last: process-wide extension state */
     };
     const char *only = getenv("AL_TEST_STORE_ONLY");

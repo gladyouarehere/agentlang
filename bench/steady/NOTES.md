@@ -63,8 +63,8 @@ arithmetic is exact. The f64 operations run in the same order, in IEEE-754 binar
 contraction, so the f64 results are reproducible bit for bit. Every cell variant and every C
 reference, with each compiler, must reproduce it. The value of `checksum` after all the timed
 steps must also equal the reference's. (Every run executes the same total number of steps,
-and for `particles` and `arrays` the state evolves.) This checks the whole timed trajectory,
-not just the first steps. Any mismatch is an error and the exit status is non-zero.
+and for `particles` and `arrays` the state evolves.) The checks compare these two endpoints,
+not every intermediate state. Any mismatch is an error and the exit status is non-zero.
 
 ## Variants: attributing the overhead
 
@@ -75,10 +75,11 @@ shipped code are never changed, and each private copy starts with a banner that 
 Every textual replacement must match exactly once, so a change to the header or the generator
 fails loudly. It never silently measures the wrong thing.
 
-- `no_overflow` (header): the checked `add`/`sub`/`mul` helpers keep the
-  `__builtin_*_overflow` result (a multiplication by a constant, the plain product) and
-  drop the trap branch. Division, negation, shift-range
-  and cast checks stay. They are rare in these workloads and mostly constant-folded.
+- `no_overflow` (header): the checked `add`/`sub`/`mul` helpers keep the arithmetic
+  result and drop the trap branch. Unsigned addition and multiplication by a constant
+  use the plain result; the other cases use the `__builtin_*_overflow` result.
+  Division, negation, shift-range and cast checks stay. They are rare in these
+  workloads and mostly constant-folded.
 - `no_bounds` (header): `al_index` returns `i` and `al_arena_at` skips the generation check.
   This removes **bounds and handle checks** together.
 - `no_backedge_safepoint` (generated.c): deletes the `al_safepoint` line that starts every

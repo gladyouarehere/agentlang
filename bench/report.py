@@ -10,6 +10,7 @@ target that is reported, not a gate. Exit status 1 on a validation error.
 
 import argparse
 import json
+import math
 import os
 import platform
 import subprocess
@@ -31,8 +32,9 @@ def need(obj, key, where, kind=None):
     if not isinstance(obj, dict) or key not in obj:
         raise Invalid("%s: missing %s" % (where, key))
     v = obj[key]
-    if kind == "num" and (isinstance(v, bool) or not isinstance(v, (int, float))):
-        raise Invalid("%s.%s is not a number: %r" % (where, key, v))
+    if kind == "num" and (isinstance(v, bool) or not isinstance(v, (int, float))
+                          or isinstance(v, float) and not math.isfinite(v)):
+        raise Invalid("%s.%s is not a finite number: %r" % (where, key, v))
     if kind == "stat":
         need(v, "median", "%s.%s" % (where, key), "num")
         need(v, "p95", "%s.%s" % (where, key), "num")
@@ -43,11 +45,16 @@ def states_for(mode):
     return ["1KiB", "1MiB"] if mode == "quick" else ["1KiB", "1MiB", "100MiB"]
 
 
-def check_budget(row, key, where, scored=True):
-    if scored:
-        need(row, key, where, "num")
-        if not isinstance(need(row, "within_budget", where), bool):
+def check_budget(row, key, where, target, measured, *, exact=False):
+    if target is not None:
+        if need(row, key, where, "num") != target:
+            raise Invalid("%s.%s must be %s" % (where, key, target))
+        verdict = need(row, "within_budget", where)
+        if not isinstance(verdict, bool):
             raise Invalid("%s.within_budget must be a boolean" % where)
+        # A rounded value right on the boundary does not identify which side the raw sample was on.
+        if (exact or measured != target) and verdict != (measured <= target):
+            raise Invalid("%s.within_budget contradicts the measurement" % where)
     elif row.get(key) is not None or row.get("within_budget") is not None:
         raise Invalid("%s: an unscored row cannot set %s or within_budget" % (where, key))
 
@@ -75,7 +82,7 @@ def validate(doc, mode):
             share = need(r, "overhead_share", where)
             for s in SHARES:
                 need(share, s, where + ".overhead_share", "num")
-            check_budget(r, "budget_ratio", where)
+            check_budget(r, "budget_ratio", where, 1.5, r["ratio_vs_c"])
     guard = need(doc, "guard", "document")
     if sorted(g.get("compiler") for g in guard) != compilers:
         raise Invalid("guard: expected one row per compiler %s" % compilers)
@@ -92,7 +99,7 @@ def validate(doc, mode):
         reference = need(g, "reference", where)
         if not isinstance(reference, bool) or (reference and mode == "quick"):
             raise Invalid("%s: invalid reference condition" % where)
-        check_budget(g, "budget_ns", where, scored=reference)
+        check_budget(g, "budget_ns", where, 50 if reference else None, g["ns_per_call"]["median"], exact=True)
     states = states_for(mode)
     clone = need(doc, "snapshot_clone", "document")
     for s in states:
@@ -110,10 +117,11 @@ def validate(doc, mode):
             where = "patch_latency[%s/%s]" % (kind, s)
             need(match[0], "runs", where, "num")
             need(match[0], "cli_patch_ms_median", where, "num")
-            check_budget(match[0], "budget_submit_to_commit_ms", where, scored=kind == "code_only" and s in ("1KiB", "1MiB"))
             phases = need(match[0], "phases_ms", where)
             for p in PHASES:
                 need(phases, p, where + ".phases_ms", "stat")
+            scored = kind == "code_only" and s in ("1KiB", "1MiB")
+            check_budget(match[0], "budget_submit_to_commit_ms", where, 5 if scored else None, phases["submit_to_commit"]["median"])
     pause = need(doc, "pause", "document")
     for case in PAUSE_CASES:
         for s in states:
@@ -121,9 +129,9 @@ def validate(doc, mode):
             if len(match) != 1:
                 raise Invalid("pause: %d rows for %s/%s" % (len(match), case, s))
             where = "pause[%s/%s]" % (case, s)
-            check_budget(match[0], "budget_ms", where, scored=s in ("1KiB", "1MiB"))
             for k in ("tick_ms", "repeats", "max_gap_ms", "median_max_gap_ms", "pause_ms"):
                 need(match[0], k, where, "num")
+            check_budget(match[0], "budget_ms", where, 16 if s in ("1KiB", "1MiB") else None, match[0]["pause_ms"])
     ev = need(doc, "eval", "document")
     for k in ("cli_roundtrip_ms", "host_roundtrip_ms"):
         need(ev, k, "eval", "stat")

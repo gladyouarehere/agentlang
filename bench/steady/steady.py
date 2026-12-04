@@ -79,6 +79,8 @@ HEADER_PATCHES = {
          "#ifdef AL_PRIVATE_OVERFLOW_BUILTINS\n# define AL_PRIVATE_CHECK_BIN"),
         ("    if (AL_PRIVATE_UNLIKELY(__builtin_##OP##_overflow(a, b, &out))) al_trap(ctx, AL_TRAP_INT_OVERFLOW, site); \\\n",
          "    (void)__builtin_##OP##_overflow(a, b, &out); (void)ctx; (void)site; \\\n"),
+        ("        if (AL_PRIVATE_UNLIKELY((uint64_t)a > (uint64_t)(MAX) - b)) al_trap(ctx, AL_TRAP_INT_OVERFLOW, site); \\\n",
+         "        (void)ctx; (void)site; \\\n"),
         ("        if (AL_PRIVATE_UNLIKELY(BY_CONSTANT)) al_trap(ctx, AL_TRAP_INT_OVERFLOW, site); \\\n",
          "        (void)ctx; (void)site; \\\n"),
     ],

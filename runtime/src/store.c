@@ -80,7 +80,7 @@ struct al_store {
     size_t head; /* index of the active commit; SIZE_MAX: none */
     uint64_t next_seq, max_gen;
     uint64_t history_entries, history_last_seq;
-    bool restore, broken, is_new;
+    bool restore, broken, is_new, pending_gen;
     uint64_t checkpoint_every;
     uint32_t keep, deadline_ms;
     size_t mem_limit;
@@ -563,7 +563,8 @@ static const char *parse_commit(const al_json_doc_t *doc, const al_json_value_t 
         return "invalid tick, probation_ticks, discarded_ticks or migrated";
     r->probation = (uint32_t)probation;
     const char *note = get_str(doc, o, "note");
-    if (!note || !(r->note = strdup(note))) return "invalid note";
+    if (!note) return "invalid note";
+    if (!(r->note = strdup(note))) return "out of memory";
     const al_json_value_t *g = al_json_get(doc, o, "grants");
     if (al_json_kind(g) != AL_JSON_ARRAY) return "invalid grants";
     for (const al_json_value_t *c = al_json_first(g); c; c = al_json_next(g, c)) {
@@ -723,7 +724,8 @@ static const char *parse_record(const char *line, size_t len, record_t *out)
     if (!len) return "empty line";
     if (len > MAX_RECORD) return "record too long";
     al_json_doc_t doc = {0};
-    if (!al_json_parse(&doc, line, len, NULL)) return "not a JSON value";
+    al_json_error_t error;
+    if (!al_json_parse(&doc, line, len, &error)) return error.message;
     const al_json_value_t *o = al_json_root(&doc);
     const char *why = NULL, *type = get_str(&doc, o, "type");
     if (al_json_kind(o) != AL_JSON_OBJECT) why = "not an object";
@@ -776,6 +778,10 @@ static size_t commit_by_gen(const al_store_t *s, uint64_t gen)
 static const char *validate_record(const al_store_t *s, const record_t *r)
 {
     if (s->nrecs && r->seq <= s->recs[s->nrecs - 1].seq) return "sequence number does not increase";
+    if (r->type == R_RESERVE)
+        return r->gen > s->max_gen ? NULL : "generation reservation does not increase";
+    if ((r->type == R_COMMIT || (r->type == R_ATTEMPT && r->has_gen)) &&
+        (!s->pending_gen || r->gen != s->max_gen)) return "no matching generation reservation";
     const record_t *head = s->head == SIZE_MAX ? NULL : &s->recs[s->head];
     if (r->type == R_COMMIT) {
         if (!head && (r->has_parent || r->transition != AL_HOST_TR_START))
@@ -790,19 +796,28 @@ static const char *validate_record(const al_store_t *s, const record_t *r)
     } else if (r->type == R_CHECKPOINT) {
         if (!head || r->commit != head->seq || r->gen != head->gen)
             return "checkpoint is not bound to the active commit";
-    } else if (r->type != R_RESERVE) {
-        /* History events are journaled only after the root commit, and every
-         * generation they name was reserved before use. */
+    } else {
         if (!head) return "a history event before the root commit";
-        if (r->has_gen && r->gen > s->max_gen) return "the event names an unreserved generation";
+        if ((r->type == R_FAULT || r->type == R_EXEC) && r->gen != head->gen)
+            return "the event does not name the active generation";
     }
     return NULL;
 }
 
-/* Appends a validated record to memory (ownership of its strings passes). */
-static bool absorb(al_store_t *s, record_t *r)
+/* Everything that can allocate or reject a record happens before publication. */
+static const char *stage_record(al_store_t *s, const char *line, size_t len, record_t *r)
 {
-    if (!grow((void **)&s->recs, &s->cap, s->nrecs + 1, sizeof(*s->recs))) return false;
+    const char *why = parse_record(line, len, r);
+    if (why) return why;
+    why = validate_record(s, r);
+    if (!why && !grow((void **)&s->recs, &s->cap, s->nrecs + 1, sizeof(*s->recs))) why = "out of memory";
+    if (why) record_free(r);
+    return why;
+}
+
+/* Appends a validated record to memory (ownership of its strings passes). */
+static void absorb(al_store_t *s, record_t *r)
+{
     s->recs[s->nrecs] = *r;
     if (r->type == R_COMMIT) s->head = s->nrecs;
     s->nrecs++;
@@ -811,22 +826,11 @@ static bool absorb(al_store_t *s, record_t *r)
         s->history_last_seq = r->seq;
     }
     s->next_seq = r->seq + 1;
-    if (r->has_gen && r->gen > s->max_gen) s->max_gen = r->gen;
+    if (r->type == R_RESERVE) {
+        s->max_gen = r->gen;
+        s->pending_gen = true;
+    } else if (r->type == R_COMMIT || (r->type == R_ATTEMPT && r->has_gen)) s->pending_gen = false;
     memset(r, 0, sizeof(*r));
-    return true;
-}
-
-/* After a durable append: the in-memory view follows the journal. A failure
- * here stops the writer (the record stands). */
-static bool remember(al_store_t *s, const char *line, size_t len)
-{
-    record_t r;
-    if (parse_record(line, len, &r) || validate_record(s, &r) || !absorb(s, &r)) {
-        record_free(&r);
-        s->broken = true;
-        return false;
-    }
-    return true;
 }
 
 /* ==== Journal ============================================================== */
@@ -852,18 +856,8 @@ static jresult_t uncertain(al_store_t *s)
 /* Appends one record and syncs (DESIGN.md §7.8 "Publication"). J_VETO: the
  * record is definitely absent. J_UNCERTAIN: it may survive; the writer and the
  * service stop. */
-static jresult_t journal_append(al_store_t *s, const al_json_t *rec, al_host_error_t *err)
+static jresult_t write_record(al_store_t *s, const char *data, size_t len, al_host_error_t *err)
 {
-    if (s->broken) {
-        writer_stopped(err);
-        return J_VETO;
-    }
-    const char *data = al_json_data(rec);
-    size_t len = data ? al_json_size(rec) : 0;
-    if (!data || len > MAX_RECORD) {
-        failf(err, data ? "E_STORE_WRITE" : "E_OOM", "cannot encode the journal record");
-        return J_VETO;
-    }
     char *line = malloc(len + 1);
     if (!line) {
         failf(err, "E_OOM", "cannot encode the journal record");
@@ -901,6 +895,30 @@ static jresult_t journal_append(al_store_t *s, const al_json_t *rec, al_host_err
     }
     s->journal_size += len + 1;
     return J_OK;
+}
+
+static jresult_t journal_append(al_store_t *s, const al_json_t *rec, al_host_error_t *err)
+{
+    if (s->broken) {
+        writer_stopped(err);
+        return J_VETO;
+    }
+    const char *data = al_json_data(rec);
+    size_t len = al_json_size(rec);
+    if (!data || len > MAX_RECORD) {
+        failf(err, data ? "E_STORE_WRITE" : "E_OOM", "cannot encode the journal record");
+        return J_VETO;
+    }
+    record_t staged;
+    const char *why = stage_record(s, data, len, &staged);
+    if (why) {
+        failf(err, !strcmp(why, "out of memory") ? "E_OOM" : "E_STORE_WRITE", "cannot stage the journal record: %s", why);
+        return J_VETO;
+    }
+    jresult_t result = write_record(s, data, len, err);
+    if (result == J_OK) absorb(s, &staged);
+    else record_free(&staged);
+    return result;
 }
 
 /* The HEAD cache: a synced temporary file renamed into place. It never vetoes. */
@@ -968,21 +986,17 @@ static bool load_journal(al_store_t *s, al_host_error_t *err)
         if (buf[i] != '\n') continue;
         line_no++;
         record_t r;
-        const char *why = parse_record(buf + start, i - start, &r);
-        if (!why && (why = validate_record(s, &r))) record_free(&r);
-        if (!why && !absorb(s, &r)) {
-            record_free(&r);
-            free(buf);
-            return failf(err, "E_OOM", "cannot hold the journal");
-        }
+        const char *why = stage_record(s, buf + start, i - start, &r);
         if (why) {
             free(buf);
+            if (!strcmp(why, "out of memory")) return failf(err, "E_OOM", "cannot hold the journal");
             failf(err, "E_STORE_CORRUPT", "journal record %zu is invalid: %s", line_no, why);
             al_host_error_u64(err, "line", line_no);
             al_host_error_u64(err, "offset", start);
             al_host_error_str(err, "journal", s->journal_path);
             return false;
         }
+        absorb(s, &r);
         start = i + 1;
     }
     free(buf);
@@ -1575,7 +1589,6 @@ static bool checkpoint_now(al_store_t *s, al_host_t *host, const void *state, co
     jresult_t r = ok ? journal_append(s, &j, err) : J_VETO;
     if (!ok) failf(err, "E_OOM", "cannot encode the checkpoint record");
     if (r == J_OK) {
-        remember(s, al_json_data(&j), al_json_size(&j));
         s->anchor_commit = commit;
         s->anchor_tick = tick;
         s->mutated = false;
@@ -1603,7 +1616,6 @@ static bool store_reserve(void *user, al_host_t *host, uint64_t gen, al_host_err
         return failf(err, "E_OOM", "cannot encode the reservation");
     }
     jresult_t r = journal_append(s, &j, err);
-    if (r == J_OK) remember(s, al_json_data(&j), al_json_size(&j));
     al_json_destroy(&j);
     return r == J_OK;
 }
@@ -1685,7 +1697,6 @@ static al_host_store_outcome_t store_commit(void *user, al_host_t *host, const a
         free(path);
     }
     if (r == J_OK) {
-        remember(s, al_json_data(&j), al_json_size(&j));
         head_write(s, seq); /* a cache: its failure cannot undo the commit */
         if (need) {
             s->anchor_commit = seq;
@@ -1696,22 +1707,6 @@ static al_host_store_outcome_t store_commit(void *user, al_host_t *host, const a
     }
     al_json_destroy(&j);
     return r == J_OK ? AL_HOST_STORE_COMMITTED : r == J_VETO ? AL_HOST_STORE_VETO : AL_HOST_STORE_INDETERMINATE;
-}
-
-/* Whether the live state is quarantined (DESIGN.md §7.4): only a native signal
- * can cause it, and only the host knows; a snapshot attempt asks without
- * touching the state. */
-static bool live_quarantined(al_host_t *host)
-{
-    if (!al_host_tainted(host)) return false;
-    al_host_error_t err;
-    al_host_error_init(&err);
-    al_host_snapshot_t *snap = al_host_snapshot_take(host, &err);
-    if (snap) {
-        al_host_snapshot_discard(host, snap);
-        return false;
-    }
-    return err.code && strcmp(err.code, "E_STATE_INVALID") == 0;
 }
 
 static bool store_before_destroy(void *user, al_host_t *host, al_host_error_t *err)
@@ -2084,8 +2079,7 @@ static void append_event(al_store_t *s, const al_json_t *j, al_host_error_t *pub
     al_host_error_t err;
     al_host_error_init(&err);
     al_host_error_t *e = publish ? publish : &err;
-    if (journal_append(s, j, e) == J_OK) remember(s, al_json_data(j), al_json_size(j));
-    else if (!publish) warn_stderr("history record", &err);
+    if (journal_append(s, j, e) != J_OK && !publish) warn_stderr("history record", &err);
 }
 
 static bool encode_entry(al_json_t *j, al_store_t *s, al_host_t *host, const char *type,
@@ -2173,11 +2167,6 @@ static void m_checkpoint(al_host_t *host, const al_host_req_t *req, al_host_repl
     al_store_t *s = user;
     if (!s) {
         al_host_reply_error(reply, "E_NO_STORE", "the host was started without --store");
-        return;
-    }
-    if (live_quarantined(host)) {
-        al_host_reply_error(reply, "E_STATE_INVALID",
-                            "live state failed structural validation; restore a snapshot or restart from a checkpoint");
         return;
     }
     al_host_error_t err;

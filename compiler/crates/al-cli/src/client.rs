@@ -61,17 +61,26 @@ impl Client {
             Err(e) => return Err(unknown(format!("cannot read the reply: {e}"))),
         }
         let value: Value = serde_json::from_str(&reply).map_err(|e| unknown(format!("the reply is not valid JSON ({e})")))?;
-        if value["id"] != json!(id) || !value["ok"].is_boolean() {
-            return Err(unknown("the reply does not answer the request".into()));
+        let payload_ok = match value["ok"].as_bool() {
+            Some(true) => value["result"].is_object() && value.get("error").is_none(),
+            Some(false) => {
+                let error = &value["error"];
+                value.get("result").is_none() && error["code"].is_string() &&
+                    error["message"].is_string() && error["details"].is_object()
+            }
+            None => false,
+        };
+        if value["v"].as_u64() != Some(1) || value["id"].as_str() != Some(id.as_str()) || !payload_ok {
+            return Err(unknown("the reply is not a valid v1 response to this request".into()));
         }
         Ok((value, reply))
     }
 
     /// Sends a request; an error reply is a refusal (exit 4) carrying the host's code and details.
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, Failure> {
-        let reply = self.request(method, params)?;
-        if reply["ok"] == json!(true) {
-            return Ok(reply.get("result").cloned().unwrap_or_else(|| json!({})));
+        let mut reply = self.request(method, params)?;
+        if reply["ok"] == true {
+            return Ok(reply["result"].take());
         }
         Err(refusal(&reply["error"]))
     }
@@ -81,9 +90,9 @@ impl Client {
     /// order (DESIGN.md §8.7), which [`Value`] does not keep: its objects sort their keys, as the
     /// canonical IR requires (§3). The caller passes these bytes through unchanged.
     pub fn call_keeping(&mut self, method: &str, params: Value, key: &str) -> Result<(Value, Option<Box<RawValue>>), Failure> {
-        let (reply, line) = self.request_line(method, params)?;
-        if reply["ok"] != json!(true) { return Err(refusal(&reply["error"])); }
-        let result = reply.get("result").cloned().unwrap_or_else(|| json!({}));
+        let (mut reply, line) = self.request_line(method, params)?;
+        if reply["ok"] != true { return Err(refusal(&reply["error"])); }
+        let result = reply["result"].take();
         if result.get(key).is_none() { return Ok((result, None)); }
         let raw = raw_field(&line, &["result", key]).map_err(|e| Failure::internal(
             format!("cannot keep the {key} field of the {method} reply: {e}")))?;

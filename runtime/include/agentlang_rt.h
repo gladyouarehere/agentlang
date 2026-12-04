@@ -339,8 +339,13 @@ AL_PRIVATE_INLINE void *al_arena_at(al_ctx_t *ctx, const al_arena_t *a, al_handl
         return (T)-a; \
     }
 
+/* Use the bound test for unsigned addition even with builtins: Clang can narrow
+ * the result independently of the overflow test when only its low bits are used. */
 #define AL_PRIVATE_UNSIGNED_ARITH(TAG, T, MAX) \
-    AL_PRIVATE_DEF_CHECK_BIN(TAG, T, add, +, (uint64_t)a > (uint64_t)(MAX) - b) \
+    AL_PRIVATE_INLINE T al_add_##TAG(al_ctx_t *ctx, T a, T b, uint32_t site) { \
+        if (AL_PRIVATE_UNLIKELY((uint64_t)a > (uint64_t)(MAX) - b)) al_trap(ctx, AL_TRAP_INT_OVERFLOW, site); \
+        return (T)(a + b); \
+    } \
     AL_PRIVATE_DEF_CHECK_BIN(TAG, T, sub, -, a < b) \
     AL_PRIVATE_DEF_CHECK_MUL(TAG, T, b != 0 && (uint64_t)a > (uint64_t)(MAX) / b, \
         b != 0 && (uint64_t)a > (uint64_t)(MAX) / b) \

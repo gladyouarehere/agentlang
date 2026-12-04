@@ -624,7 +624,7 @@ fn bundles_carry_lineage_qualify_and_build_cleanly_with_every_compiler() {
             assert!(r.generated.checked_functions.iter().any(|c| c == f), "{f} is not a checked activation");
             assert!(checked.contains(&f) || stack.unchecked.iter().all(|u| u.function != f), "{cc}: {f}: {checked:?}");
         }
-        assert!(r.symbols.exported == ["al_cell_describe"] || !r.symbols.checked);
+        assert_eq!(r.symbols.exported, ["al_cell_describe"]);
         let manifest: Value = serde_json::from_slice(&std::fs::read(r.dir.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(manifest["base_ir_hash"], live.hash.as_str());
         assert_eq!(manifest["migration"]["plan"][1]["kind"], "user");

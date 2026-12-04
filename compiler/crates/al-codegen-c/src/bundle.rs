@@ -89,8 +89,6 @@ impl Default for BuildOptions {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SymbolReport {
-    /// `false` when `nm` is not available; the check was then skipped.
-    pub checked: bool,
     pub exported: Vec<String>,
     pub undefined: Vec<String>,
 }
@@ -240,15 +238,16 @@ fn copy_atomic(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Checks that `so` exports only `export` and imports only allow-listed symbols (§6 "Symbols").
-/// Returns a report with `checked: false` when `nm` cannot be run.
 pub fn check_symbols(so: &Path, export: &str, check_undefined: bool) -> Result<SymbolReport, CodegenError> {
-    let run = |flag: &str| Command::new("nm").args(["-D", flag]).arg(so).output();
-    let (Ok(defined), Ok(undefined)) = (run("--defined-only"), run("--undefined-only")) else {
-        return Ok(SymbolReport { checked: false, exported: Vec::new(), undefined: Vec::new() });
+    let run = |flag: &str| {
+        let out = Command::new("nm").args(["-D", flag]).arg(so).output()
+            .map_err(|e| cc_failed(format!("cannot run nm to check the built object: {e}"), json!({"tool": "nm", "flag": flag})))?;
+        if !out.status.success() {
+            return Err(cc_failed("nm cannot read the built object",
+                json!({"tool": "nm", "flag": flag, "output": String::from_utf8_lossy(&out.stderr)})));
+        }
+        Ok(out.stdout)
     };
-    if !defined.status.success() || !undefined.status.success() {
-        return Err(cc_failed("nm cannot read the built object", json!({"output": String::from_utf8_lossy(&defined.stderr)})));
-    }
     let symbols = |out: &[u8]| -> Vec<(String, String)> {
         String::from_utf8_lossy(out).lines().filter_map(|l| {
             let mut cols: Vec<&str> = l.split_whitespace().collect();
@@ -257,8 +256,8 @@ pub fn check_symbols(so: &Path, export: &str, check_undefined: bool) -> Result<S
             Some((kind, name.split('@').next().unwrap_or(name).to_string()))
         }).collect()
     };
-    let exported: Vec<String> = symbols(&defined.stdout).into_iter().map(|(_, n)| n).collect();
-    let undefined_syms = symbols(&undefined.stdout);
+    let exported: Vec<String> = symbols(&run("--defined-only")?).into_iter().map(|(_, n)| n).collect();
+    let undefined_syms = symbols(&run("--undefined-only")?);
     if exported != [export] {
         return Err(cc_failed(format!("the object must export exactly {export}"), json!({"exported": exported})));
     }
@@ -268,7 +267,7 @@ pub fn check_symbols(so: &Path, export: &str, check_undefined: bool) -> Result<S
     if check_undefined && !bad.is_empty() {
         return Err(cc_failed("the object needs symbols outside the allow-list", json!({"undefined": bad, "allowed": SYMBOL_ALLOW_LIST})));
     }
-    Ok(SymbolReport { checked: true, exported, undefined: undefined_syms.into_iter().map(|(_, n)| n).collect() })
+    Ok(SymbolReport { exported, undefined: undefined_syms.into_iter().map(|(_, n)| n).collect() })
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {

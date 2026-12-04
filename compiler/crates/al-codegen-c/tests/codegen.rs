@@ -29,7 +29,6 @@ fn counter_builds_cleanly_with_each_compiler() {
         let r = build(&ir, dir.path(), cc, "-O2", &[]).unwrap_or_else(|e| panic!("{cc}: {e} {}", e.details));
         assert_eq!(r.cc_output, "", "{cc} printed diagnostics");
         assert!(r.flags.join(" ").starts_with("-std=c17 -O2 -fPIC -shared -fvisibility=hidden -fno-strict-aliasing -ffp-contract=off -Wall -Wextra -Wpedantic -Werror"));
-        assert!(r.symbols.checked, "{cc}: nm is required to verify the generated cell's symbols");
         assert_eq!(r.symbols.exported, ["al_cell_describe"]);
         for s in &r.symbols.undefined {
             assert!(SYMBOL_ALLOW_LIST.contains(&s.as_str()) || s.starts_with("__cxa_finalize") || s.starts_with("_ITM_")
@@ -469,12 +468,10 @@ fn unknown_profiles_are_unsupported() {
 /// A known launcher named `ccache` that records each command it runs, one argument per line with
 /// a blank line after each command, and then runs it.
 fn logging_launcher(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let log = dir.join("invocations.log");
     let launcher = dir.join("ccache");
-    std::fs::write(&launcher, format!("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done >> '{}'\necho >> '{}'\nexec \"$@\"\n",
-        log.display(), log.display())).unwrap();
-    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A concurrent fork could inherit the write fd of a freshly written executable.
+    std::os::unix::fs::symlink(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/harness/ccache"), &launcher).unwrap();
     (launcher, log)
 }
 
@@ -790,6 +787,7 @@ fn counter.step(inout s: State, dt: f64) -> void {
 fn owned_loop_exits_and_trap_keep_only_the_transferred_arena() {
     let ir = program("\
 struct State { saved: Arena<i32>, ticks: i32 }
+struct Holder { data: Arena<i32>, tag: i32 }
 cell counter { state: State; caps: []; }
 fn fresh(n: i32) -> Arena<i32> {
     let mut a: Arena<i32> = arena_new();
@@ -797,6 +795,8 @@ fn fresh(n: i32) -> Arena<i32> {
     return move a;
 }
 fn work(inout s: State) -> void {
+    let projected = Holder { data: fresh(33), tag: 17 };
+    assert (move projected).tag == 17;
     let outer = fresh(11);
     for i in 0..3 {
         let local = fresh(22);

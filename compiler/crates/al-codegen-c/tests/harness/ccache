@@ -1,0 +1,8 @@
+#!/bin/sh
+{
+    for arg do
+        printf '%s\n' "$arg"
+    done
+    printf '\n'
+} >> "${0%/*}/invocations.log"
+exec "$@"

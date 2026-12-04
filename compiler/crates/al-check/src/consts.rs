@@ -32,20 +32,43 @@ pub(crate) fn float_fits(decimal: &str, p: Primitive) -> bool {
     finite && (!zero || !nonzero)
 }
 
+fn float_literal(e: &Expr) -> Option<f64> {
+    match &e.kind {
+        ExprKind::Float(lit) if lit.suffix == Some(Primitive::F32) => lit.decimal.parse::<f32>().ok().map(f64::from),
+        ExprKind::Float(lit) => lit.decimal.parse().ok(),
+        ExprKind::Unary(UnaryOp::Neg, inner) => Some(-float_literal(inner)?),
+        _ => None,
+    }
+}
+
 /// The value of an integer expression made of literals and operations that cannot trap.
 pub(crate) fn const_int(e: &Expr, ty: Primitive, int_type: &impl Fn(&Expr) -> Option<Primitive>) -> Option<i128> {
     let (min, max) = int_range(ty);
     let checked = |v: i128| (min..=max).contains(&v).then_some(v);
+    let wrap = |v: i128| {
+        let modulus = max - min + 1;
+        let low = v.rem_euclid(modulus);
+        if low > max { low - modulus } else { low }
+    };
     match &e.kind {
         ExprKind::Integer(lit) => checked(i128::from(int_value(lit)?)),
         ExprKind::Cast { truncate, value, .. } => {
-            let v = const_int(value, int_type(value)?, int_type)?;
-            if *truncate {
-                let modulus = max - min + 1;
-                Some((v - min).rem_euclid(modulus) + min)
-            } else {
-                checked(v)
+            if !truncate {
+                if let ExprKind::Bool(b) = value.kind { return Some(i128::from(b)); }
+                if let Some(f) = float_literal(value) {
+                    return if f.is_finite() { checked(f.trunc() as i128) } else { None };
+                }
             }
+            let v = const_int(value, int_type(value)?, int_type)?;
+            if *truncate { Some(wrap(v)) } else { checked(v) }
+        }
+        ExprKind::Call(q, args) if q.member.is_none() && args.len() == 2 && q.name.starts_with("wrapping_") => {
+            let a = const_int(&args[0].value, ty, int_type)?;
+            let b = const_int(&args[1].value, ty, int_type)?;
+            Some(wrap(match q.name.as_str() {
+                "wrapping_add" => a + b, "wrapping_sub" => a - b, "wrapping_mul" => a.wrapping_mul(b),
+                _ => return None,
+            }))
         }
         ExprKind::Unary(UnaryOp::Neg, inner) => match &inner.kind {
             ExprKind::Integer(lit) => checked(-i128::from(int_value(lit)?)),

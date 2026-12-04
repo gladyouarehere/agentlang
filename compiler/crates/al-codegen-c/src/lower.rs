@@ -716,7 +716,12 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 let b = self.lookup(n);
                 Plan { root: b.lv, projs: Vec::new(), drops: Vec::new() }
             }
-            ExprKind::Move(inner) => self.plan(inner),
+            ExprKind::Move(inner) => {
+                // A projection consumes the whole binding, not just its selected Copy field.
+                let mut p = self.plan(inner);
+                p.drops.push((p.root.clone(), self.ty(e)));
+                p
+            }
             ExprKind::Field(base, f) => {
                 let mut p = self.plan(base);
                 p.projs.push(Proj::Field(names::field(f)));
@@ -808,7 +813,8 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 let ExprKind::Float(f) = &inner.kind else { unreachable!() };
                 self.float_lit(&ty, &f.decimal, true)
             }
-            ExprKind::Name(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Move(_) => {
+            ExprKind::Move(inner) => self.value(inner, later),
+            ExprKind::Name(_) | ExprKind::Field(..) | ExprKind::Index(..) => {
                 let plan = self.plan(e);
                 let lv = self.resolve(&plan);
                 let v = self.read(lv, &ty, later || !plan.drops.is_empty());

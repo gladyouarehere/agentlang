@@ -453,6 +453,21 @@ fn failed_native_build_keeps_stdout_clean() {
     t.assert_clean();
 }
 
+#[test]
+fn missing_nm_does_not_publish_a_bundle() {
+    let t = Tmp::new("no-nm");
+    let path = std::env::var_os("PATH").unwrap();
+    for name in ["gcc", "as", "ld", "objdump"] {
+        let tool = std::env::split_paths(&path).map(|p| p.join(name)).find(|p| p.is_file()).expect(name);
+        symlink(tool, t.path(name)).unwrap();
+    }
+    let v = t.json_env(&["build", fixture("counter.al").to_str().unwrap(), "-o", "out.albundle"],
+        &[("CC", "gcc"), ("PATH", t.dir.to_str().unwrap())], 1);
+    assert_eq!(error_code(&v), "E_CC_FAILED", "{v}");
+    assert_eq!(v["error"]["details"]["tool"], "nm", "{v}");
+    assert!(!t.path("out.albundle").exists());
+}
+
 /// A bundle destination that cannot be written is a filesystem failure (`E_IO`, exit 3), never a
 /// compile failure, whether the directory cannot be created or a file cannot be staged or published.
 #[test]
@@ -766,6 +781,39 @@ fn transport_failure_does_not_claim_a_revert() {
         assert!(message.contains("may or may not have taken effect"), "{message}");
         assert!(!v["error"]["details"].as_object().unwrap().contains_key("rolled_back"), "{v}");
     }
+}
+
+#[test]
+fn malformed_acknowledgements_leave_the_mutation_outcome_unknown() {
+    let t = Tmp::new("bad-ack");
+    let socket = t.path("host.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let replies = [
+        json!({"v":2,"ok":true,"result":{}}), json!({"ok":true,"result":{}}),
+        json!({"v":1,"ok":true}), json!({"v":1,"ok":true,"result":null}),
+        json!({"v":1,"ok":true,"result":{},"error":null}),
+        json!({"v":1,"ok":false}), json!({"v":1,"ok":false,"error":{"code":"E_BUSY","message":"busy"}}),
+        json!({"v":1,"ok":false,"error":{"code":"E_BUSY","message":"busy","details":{}},"result":{}}),
+    ];
+    let count = replies.len();
+    let host = std::thread::spawn(move || {
+        for mut reply in replies {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&conn).read_line(&mut line).unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(req["method"], "tick");
+            reply["id"] = req["id"].clone();
+            writeln!(conn, "{reply}").unwrap();
+        }
+    });
+    for _ in 0..count {
+        let v = t.json(&["tick", socket.to_str().unwrap(), "1"], 3);
+        assert_eq!(error_code(&v), "E_TRANSPORT");
+        assert_eq!(v["error"]["details"]["outcome"], "unknown");
+        assert!(v["error"]["details"].get("rolled_back").is_none());
+    }
+    host.join().unwrap();
 }
 
 #[test]
