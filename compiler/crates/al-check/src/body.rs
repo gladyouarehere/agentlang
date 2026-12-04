@@ -1309,6 +1309,12 @@ impl<'a> Body<'a> {
                     self.report("E_INDEX_OOB_CONST", &index.span, format!("Index {i} is out of bounds for length {n}"),
                         json!({"index": i as u64, "length": n}));
                 }
+                // §4.7: the place is resolved only after its index expressions, so a move
+                // of the root during them makes this access a use after move (§5.2).
+                // Deferred borrows report such a move as E_ALIAS_CONFLICT in `exclusivity`.
+                if access != Access::Deferred && let Some(p) = &path && let Some(root) = root_name(e) {
+                    self.check_live(p.root, root);
+                }
                 if let Some(p) = &mut path {
                     p.steps.push(Step::Index);
                     p.text = format!("{}[{}]", p.text, fmt_expr(index));
