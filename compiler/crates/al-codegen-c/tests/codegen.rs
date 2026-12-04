@@ -579,6 +579,74 @@ fn counter.step(inout s: State, dt: f64) -> void {
     assert_eq!(run.json["domain_blocks"], 7, "{}", run.json);
 }
 
+/// Safepoints in counted loops (DESIGN.md §7.4, ticket tk-6d7506): a `while` loop polls on every
+/// back-edge; a range with a constant trip count of at most `STRIP_ITERS` polls once before it
+/// starts; any other range and every handles loop poll once per chunk of `STRIP_ITERS`.
+#[test]
+fn counted_loops_poll_once_per_chunk() {
+    let src = "\
+struct State {
+    n: u32,
+    t: u64,
+    a: Arena<u32>,
+}
+
+cell counter {
+    state: State;
+    caps: [];
+}
+
+fn counter.init() -> State {
+    return State { n: 5000, t: 0, a: arena_new() };
+}
+
+fn counter.step(inout s: State, dt: f64) -> void {
+    for i in 0u32..4096 {
+        s.t += cast<u64>(i);
+    }
+    for i in 0u32..4097 {
+        s.t += cast<u64>(i);
+    }
+    for i in 0u32..s.n {
+        s.t += cast<u64>(i);
+    }
+    for h in handles(in s.a) {
+        s.t += cast<u64>(s.a[h]);
+    }
+    while s.n > 0 {
+        s.n -= 1;
+    }
+}
+";
+    assert_eq!(al_codegen_c::STRIP_ITERS, 4096);
+    let dir = TempDir::new("strip");
+    build(&program(src), dir.path(), compilers()[0], "-O2", &[]).unwrap();
+    let c = std::fs::read_to_string(dir.path().join("generated.c")).unwrap();
+    let def = c.find("/* fn counter.step(").unwrap();
+    let body = &c[def + c[def..].find("\n{\n").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let lines: Vec<&str> = body.lines().map(str::trim).collect();
+    // Every poll is the function entry, the poll before a short loop, or the first line of a
+    // `for (;;)` (a chunk or a `while` back-edge); never inside a chunk.
+    let mut entry = 0;
+    let mut before = 0;
+    let mut top = 0;
+    for (k, l) in lines.iter().enumerate() {
+        if !l.starts_with("al_safepoint(") { continue; }
+        match lines[k - 1] {
+            p if p.starts_with("al_stack_check(") => entry += 1,
+            "for (;;) {" => top += 1,
+            _ if lines[k + 1] == "for (;;) {" => before += 1,
+            p => panic!("unexpected poll after `{p}`:\n{body}"),
+        }
+    }
+    assert_eq!((entry, before, top), (1, 1, 4), "{body}");
+    let chunks: Vec<&&str> = lines.iter().filter(|l| l.contains("al_strip_end_")).collect();
+    assert_eq!(chunks.len(), 3, "{body}");
+    assert!(chunks.iter().all(|l| l.ends_with(", 4096u);")), "{chunks:?}");
+    assert!(chunks.iter().any(|l| l.contains("al_strip_end_u32(")), "{chunks:?}");
+}
+
 #[test]
 fn owned_loop_exits_and_trap_keep_only_the_transferred_arena() {
     let ir = program("\
