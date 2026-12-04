@@ -46,6 +46,47 @@ fixtures count through the tests that consume them (`al-syntax/tests/conformance
 
 ## Run record
 
+### Release candidate (`tk-f32a0c`)
+
+**Decision: ready as the v0.1 functional baseline on the qualified host profile, at `5fbf9f393f4c8860aecc597be226c442853dc276` only.** Clean linked worktree, no prebuilt runtime or compiler. All 50 prerequisites are included; the replacement-state quota fix (`tk-254058`, original `e68cc15262`) was still on a topic branch and was integrated before the run. The two preliminary checkouts without all prerequisites were excluded.
+
+Linux 7.2.15 x86-64, Intel Core Ultra 7 255H (16 logical CPUs), glibc 2.44, GCC 16.2.1, Clang 23.1.3, Rust/Cargo 1.100.1, Python 3.14.8, GNU Make 4.4.1.
+
+| Command | Observed result and comparison with `aa37689` |
+|---|---|
+| `make -C runtime test asan check-compilers` | Passed. Four build directories qualified the production host: `cc` and GCC `6761441e9f2e`, ASan/UBSan `f42987976df5`, Clang `81f3ea768bab`. Each ran 14 C binaries (including portable ABI), 49 host cases, 39 store cases, 32 RPC cases with five queue replays, and 22 qualification checks (previously 16). Each skipped only foreign UID, independently covered below. |
+| `AL_TEST_RPC_ONLY=foreign_uid AGENTLANG_HOST_QUALIFIED=1 …/test_rpc` | Passed without skip in a network-isolated root container with the **same** qualified `cc` binary, loader, libc and libm mounted read-only and an executable private `/tmp`. Two other-UID connections were refused before sending a request; the same-UID ping still worked. |
+| `cd compiler && cargo test --workspace --locked --no-fail-fast -- --show-output --test-threads=1` | 302 passed (previously 279), 0 failed, 0 ignored or filtered, no early live-test skip, 30 binaries and four doc-test runs. Zero `UNSPECIFIED` fixtures; native corpus ran with both compilers at `-O0` and `-O2` plus sanitizers. |
+| `./tests/e2e/run.sh` and `AGENTLANG_HOST="$PWD/runtime/build/asan/agentlang-host" ./tests/e2e/run.sh` | Each: 7 passed, 0 failed, 0 skipped. The conformance suite covered all 97 run + 47 patch cases (previously 95 + 46) with each host. |
+| `python3 tests/model/patch_queue.py` | Passed, unchanged counts: single writer 11/16 states without/with failures, two writers 258 states / 35 terminal histories, two writers and a reader 4,202 states / 458 terminal histories / 35 result combinations. |
+| `python3 -B -m unittest discover -s bench -p test_report.py`; `BENCH_CPU=5 ./bench/run.sh --json` | Nine report tests passed. Full benchmark ran serially after the functional suites; all ten workload/compiler results matched the C references. Timing results below are not release gates. |
+
+[Executable postconditions](coverage.md#release-candidate-postconditions) trace ownership through native execution and distinguish a refused publication, a failed probation rollback, a synced commit and an unknown outcome at the CLI. The reference checker verifies that cited tests and inventory rows exist; it does not exercise those postconditions.
+
+**Limits.** This does not qualify other architectures, libc builds or instrumentation, prove arbitrary client counts, or reproduce an electrical power loss. Fault injection exercises the store in-process; the CLI observes scripted uncertain replies, not the same injected I/O failure passing through an external production host. Cargo was serial; it does not qualify parallel test-runner timing (see `tk-1872a1`).
+
+#### Full benchmark
+
+Checked / C `-O2` ratios (target ≤1.5×):
+
+| Workload | GCC | Clang |
+|---|---:|---:|
+| arith | 1.08× | **1.76×** |
+| particles | 0.86× | 1.35× |
+| calls | **3.72×** | **1.81×** |
+| arrays | 1.25× | 1.20× |
+| matrix | 1.42× | 1.02× |
+
+| State | Code-only submit median | Code-only total median / p95 | Migrating total median / p95 | Longest tick gap, full / none (zero probation) | Clone median | Checkpoint / restore medians |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 KiB | 0.74 ms | 84.47 / 90.81 ms | 93.21 / 101.10 ms | 16.28 / 16.15 ms | 0.002 ms | 2.37 / 5.69 ms |
+| 1 MiB | 0.77 ms | 88.43 / 95.43 ms | 101.11 / 104.39 ms | 16.47 / 16.11 ms | 0.474 ms | 9.62 / 10.39 ms |
+| 100 MiB | 50.11 ms | 139.78 / 144.55 ms | 144.03 / 156.45 ms | 46.66 / 16.25 ms | 44.32 ms | 547.33 / 661.42 ms |
+
+Both scored code-only submissions met 5 ms, and all scored pause cases stayed within budget. The 100 MiB numbers are observations outside those budgets. Median eval took 84.66 ms through the CLI and 0.059 ms in the host. Guard median thread CPU cost was 56.62 ns (GCC) and 53.19 ns (Clang). The selected reference core (CPU 5) was on battery (`ac_online=0`), so the guard's AC-reference 50 ns budget was **not scored**, rather than passed or failed.
+
+### Previous audit (`tk-b23522`)
+
 **2026-12-04, `aa37689` (tk-b23522).** Clean linked checkout, no prior build artifacts. The initial run at `3a55a4f` also passed; source inspection exposed gaps that passing suites could not detect. This record is the repeat after integrating the checker fix and the ABI, host and RPC regressions.
 
 Linux 7.2.15 x86-64, Intel Core Ultra 7 255H (16 logical CPUs); GCC 16.2.1, Clang 23.1.3, rustc/Cargo 1.100.1, Python 3.14.8, GNU Make 4.4.1.
