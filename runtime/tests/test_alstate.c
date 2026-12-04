@@ -999,6 +999,35 @@ static const al_type_desc_t cap_types[C_N] = {
     [C_ROOT] = STRUCT(cap_root_t, cap_fields, 0),
 };
 
+/* Private decoder arithmetic; a wire fixture here would need billions of slots. */
+uint32_t al_alstate_arena_sizes(uint32_t high, uint32_t stride, size_t *slots, size_t *gens);
+bool al_alstate_charge_fits(size_t charge, size_t bytes, size_t limit);
+
+static void test_capacity_saturation(void)
+{
+    static const struct {
+        uint32_t high, cap;
+        size_t slots, gens;
+    } cases[] = {
+        {0x40000000, 0x40000000, 0x200000000, 0x100000000},
+        {0x40000001, 0x80000000, 0x400000000, 0x200000000},
+        {0x80000000, 0x80000000, 0x400000000, 0x200000000},
+        {0x80000001, 0xfffffffe, 0x7fffffff0, 0x3fffffff8},
+        {0xfffffffe, 0xfffffffe, 0x7fffffff0, 0x3fffffff8},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        size_t slots = 0, gens = 0;
+        CHECK(al_alstate_arena_sizes(cases[i].high, 8, &slots, &gens) == cases[i].cap);
+        CHECK(slots == cases[i].slots && gens == cases[i].gens);
+        size_t root = sizeof(cap_root_t), limit = root + cases[i].slots + cases[i].gens;
+        CHECK(al_alstate_charge_fits(root, slots, limit - 1));
+        CHECK(al_alstate_charge_fits(root + slots, gens, limit));
+        CHECK(!al_alstate_charge_fits(root + slots, gens, limit - 1));
+        CHECK(al_alstate_charge_fits(SIZE_MAX - gens, gens, 0));
+        CHECK(!al_alstate_charge_fits(SIZE_MAX - gens + 1, gens, 0));
+    }
+}
+
 /* An arena of high occupied u16 slots in a source buffer of src_cap slots (the
  * source capacity is not on the wire and must not influence the decoded one). */
 static void check_capacity(al_domain_t *d, uint32_t high, uint32_t src_cap, uint32_t want_cap)
@@ -1097,6 +1126,7 @@ static void test_allocate_gate(void)
     check_capacity(d, 9, 64, 16);
     check_capacity(d, 16, 64, 16);
     check_capacity(d, 17, 64, 32);
+    test_capacity_saturation();
 
     /* Golden: root, slots, gens. */
     al_alstate_anchor_t anchor = golden_anchor();
