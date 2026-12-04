@@ -995,9 +995,23 @@ impl<'a> Body<'a> {
         }
     }
 
+    fn const_int(&self, e: &Expr, ty: Primitive) -> Option<i128> {
+        consts::const_int(e, ty, &|operand| {
+            // Conversion operands are checked without an expected type.
+            let slot = *self.slot_of.get(&(operand as *const Expr as usize))?;
+            use Primitive::*;
+            match self.slots[slot].as_deref()? {
+                "i8" => Some(I8), "i16" => Some(I16), "i32" => Some(I32), "i64" => Some(I64),
+                "u8" => Some(U8), "u16" => Some(U16), "u32" => Some(U32), "u64" => Some(U64),
+                "usize" => Some(Usize),
+                _ => None,
+            }
+        })
+    }
+
     fn divisor(&mut self, op: BinaryOp, r: &Expr, ty: &Ty) {
         if !matches!(op, BinaryOp::Div | BinaryOp::Rem) { return; }
-        if let Some(p) = ty.prim().filter(|p| is_int(*p)) && consts::const_int(r, p) == Some(0) {
+        if let Some(p) = ty.prim().filter(|p| is_int(*p)) && self.const_int(r, p) == Some(0) {
             self.report("E_DIV_ZERO_CONST", &r.span, "Division by a constant zero", json!({"operator": op_text(op)}));
         }
     }
@@ -1305,7 +1319,7 @@ impl<'a> Body<'a> {
                 let found = self.value(index, wanted.as_ref(), OPERAND);
                 if let Some(wanted) = &wanted && self.check(index, &found, wanted)
                     && let Ty::Array(_, n) = base_ty
-                    && let Some(i) = consts::const_int(index, Primitive::Usize)
+                    && let Some(i) = self.const_int(index, Primitive::Usize)
                     && i >= i128::from(n)
                 {
                     self.report("E_INDEX_OOB_CONST", &index.span, format!("Index {i} is out of bounds for length {n}"),

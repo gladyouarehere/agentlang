@@ -32,26 +32,35 @@ pub(crate) fn float_fits(decimal: &str, p: Primitive) -> bool {
     finite && (!zero || !nonzero)
 }
 
-/// The value of an integer expression made of literals and operators that cannot trap.
-pub(crate) fn const_int(e: &Expr, ty: Primitive) -> Option<i128> {
+/// The value of an integer expression made of literals and operations that cannot trap.
+pub(crate) fn const_int(e: &Expr, ty: Primitive, int_type: &impl Fn(&Expr) -> Option<Primitive>) -> Option<i128> {
     let (min, max) = int_range(ty);
     let checked = |v: i128| (min..=max).contains(&v).then_some(v);
     match &e.kind {
         ExprKind::Integer(lit) => checked(i128::from(int_value(lit)?)),
+        ExprKind::Cast { truncate, value, .. } => {
+            let v = const_int(value, int_type(value)?, int_type)?;
+            if *truncate {
+                let modulus = max - min + 1;
+                Some((v - min).rem_euclid(modulus) + min)
+            } else {
+                checked(v)
+            }
+        }
         ExprKind::Unary(UnaryOp::Neg, inner) => match &inner.kind {
             ExprKind::Integer(lit) => checked(-i128::from(int_value(lit)?)),
-            _ => checked(-const_int(inner, ty)?),
+            _ => checked(-const_int(inner, ty, int_type)?),
         },
         ExprKind::Unary(UnaryOp::BitNot, inner) => {
-            let v = const_int(inner, ty)?;
+            let v = const_int(inner, ty, int_type)?;
             checked(if is_signed(ty) { !v } else { max - v })
         }
         ExprKind::Binary(op, l, r) => {
             use BinaryOp::*;
-            let a = const_int(l, ty)?;
+            let a = const_int(l, ty, int_type)?;
             if matches!(op, Shl | Shr) {
                 let bits = (max - min).count_ones();
-                let n = const_int(r, Primitive::U32)?;
+                let n = const_int(r, Primitive::U32, int_type)?;
                 if n >= i128::from(bits) { return None; }
                 return match op {
                     Shl => {
@@ -62,7 +71,7 @@ pub(crate) fn const_int(e: &Expr, ty: Primitive) -> Option<i128> {
                     _ => checked(a >> n),
                 };
             }
-            let b = const_int(r, ty)?;
+            let b = const_int(r, ty, int_type)?;
             checked(match op {
                 Add => a + b,
                 Sub => a - b,
