@@ -3,6 +3,7 @@
 #include "agentlang_platform.h"
 #include "agentlang_reflect.h"
 #include "fixtures/cell_fixture.h"
+#include "fixtures/cell_tm_counter.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -2770,6 +2771,255 @@ static void test_snapshot_rollback_targets(void)
     }
 }
 
+/* ---- Step timing, deadlines, parking, forced signals, cell stack (tk-9dad93) ---- */
+
+/* host.dt (§7.2, §8.3): with the default --dt nominal, a real gap *between* two
+ * steps does not reach dt; the second step still gets tick_ms / 1000. */
+static void test_dt_nominal_gap(void)
+{
+    al_host_config_t cfg;
+    config(&cfg);
+    CHECK(cfg.dt_mode == AL_DT_NOMINAL);
+    live_host_t l = start(&cfg, "cell_counter_v1");
+    ticks(l.h, 1);
+    CHECK(state_f64(l.h, "last_dt") == 0.016);
+    sleep_ms(40);
+    ticks(l.h, 1);
+    CHECK(state_i64(l.h, "ticks") == 2 && state_f64(l.h, "last_dt") == 0.016);
+    reply_t r = inspect(l.h);
+    EXPECT(r, is_str(&r, "result.timing.dt", "nominal"));
+    drop(&r);
+    stop(&l);
+}
+
+/* host.tick-control (§7.2, §7.5, §8.2): `tick {count:3}` whose second step exceeds
+ * --step-deadline-ms parks with E_STEP_TIMEOUT; no third step runs and only the
+ * first step counts. The second step polls, so the deadline is cooperative. */
+static void test_tick_timeout(void)
+{
+    al_host_config_t cfg;
+    config(&cfg);
+    cfg.step_deadline_ms = 100; /* far above the plain first step, even under ASan */
+    live_host_t l = start(&cfg, "cell_counter_v1");
+    al_host_t *h = l.h;
+    patch_ok(h, "cell_tm_stall", IR_TM_STALL, IR_C1, "\"probation_ticks\":0");
+    call_ok(h, "pause", NULL);
+    CHECK(timing_steps(h) == 0);
+    reply_t r = call(h, "tick", "{\"count\":3}");
+    expect_error(&r, "E_STEP_TIMEOUT");
+    EXPECT(r, num(&r, "error.details.ticks_run") == 1 && is_str(&r, "error.details.fault.phase", "step"));
+    EXPECT(r, is_str(&r, "error.details.fault.kind", "trap") &&
+              is_str(&r, "error.details.fault.trap", "TRAP_DEADLINE"));
+    EXPECT(r, is_str(&r, "error.details.fault.function", "counter.step") &&
+              is_str(&r, "error.details.fault.expr", "while true"));
+    EXPECT(r, num(&r, "error.details.fault.tick") == 1 && num(&r, "error.details.fault.gen") == 2);
+    EXPECT(r, !flag(&r, "error.details.fault.tainted"));
+    drop(&r);
+    CHECK(al_host_status(h) == AL_HOST_PARKED && al_host_tick_count(h) == 1);
+    /* The second step wrote before it spun; a third step would have made ticks 3. */
+    CHECK(state_i64(h, "ticks") == 2 && state_i64(h, "count") == 2);
+    r = inspect(h);
+    EXPECT(r, is_str(&r, "result.status", "parked") && num(&r, "result.tick") == 1);
+    EXPECT(r, num(&r, "result.timing.steps") == 2 && num(&r, "result.timing.step_deadline_ms") == 100);
+    EXPECT(r, num(&r, "result.timing.last_step_ns") >= 100 * 1000000LL);
+    EXPECT(r, is_str(&r, "result.last_fault.trap", "TRAP_DEADLINE") && !flag(&r, "result.tainted"));
+    drop(&r);
+    r = call(h, "tick", NULL);
+    expect_error(&r, "E_NOT_PAUSED");
+    drop(&r);
+    CHECK(al_host_tick_count(h) == 1 && timing_steps(h) == 2 && state_i64(h, "ticks") == 2);
+    stop(&l);
+}
+
+/* host.tick-control (§7.2, §8.2): inspect's step timing. cell_tm_sched's steps
+ * busy-wait 15, 30 and 5 ms on the imported clock.
+ *
+ * Tolerances. Lower bounds are exact: the clock the cell reads is published
+ * from the same monotonic clock no earlier than the guard's start, so a step
+ * that waits D ms on it is measured >= D. Upper bounds are generous: a step
+ * overshoots only by scheduling delay and the watchdog's clock refresh (<= 10 ms
+ * when idle), so D + 250 ms tolerates ASan and a loaded machine while still
+ * catching a wrong unit. max and avg are checked exactly against the three
+ * last_step_ns values observed after each single step. */
+#define TM_SLACK_NS (250 * 1000000LL)
+static void test_step_timing(void)
+{
+    live_host_t l = start_default("cell_counter_v1");
+    al_host_t *h = l.h;
+    patch_ok(h, "cell_tm_sched", IR_TM_SCHED, IR_C1, "\"grant\":[\"clock\"],\"probation_ticks\":0");
+    call_ok(h, "pause", NULL);
+    CHECK(timing_steps(h) == 0); /* init and a zero-tick patch run no step */
+    const int64_t want_ms[3] = {TM_SCHED_MS_1, TM_SCHED_MS_2, TM_SCHED_MS_3};
+    int64_t seen[3], max = 0, total = 0;
+    for (int i = 0; i < 3; i++) {
+        call_ok(h, "tick", NULL);
+        reply_t r = inspect(h);
+        EXPECT(r, num(&r, "result.timing.steps") == i + 1);
+        seen[i] = num(&r, "result.timing.last_step_ns");
+        int64_t want = want_ms[i] * 1000000LL;
+        if (seen[i] < want || seen[i] >= want + TM_SLACK_NS)
+            FAIL("step %d: last_step_ns %lld, expected [%lld, %lld)", i + 1, (long long)seen[i],
+                 (long long)want, (long long)(want + TM_SLACK_NS));
+        drop(&r);
+        if (seen[i] > max) max = seen[i];
+        total += seen[i];
+    }
+    CHECK(state_i64(h, "ticks") == 3);
+    reply_t r = inspect(h);
+    EXPECT(r, num(&r, "result.timing.steps") == 3 && num(&r, "result.timing.last_step_ns") == seen[2]);
+    EXPECT(r, num(&r, "result.timing.max_step_ns") == max && max >= TM_SCHED_MS_2 * 1000000LL);
+    EXPECT(r, num(&r, "result.timing.avg_step_ns") == total / 3);
+    EXPECT(r, total >= (TM_SCHED_MS_1 + TM_SCHED_MS_2 + TM_SCHED_MS_3) * 1000000LL);
+    drop(&r);
+    stop(&l);
+}
+
+/* host.park (§7.5): a steady-state step that writes the state and then spins on
+ * safepoints parks by TRAP_DEADLINE (--step-deadline-ms) or TRAP_INTERRUPT. The
+ * state keeps what the step wrote, and later ticks do not call step. */
+static void test_park_spin_state(void)
+{
+    for (int by_interrupt = 0; by_interrupt < 2; by_interrupt++) {
+        al_host_config_t cfg;
+        config(&cfg);
+        if (!by_interrupt) cfg.step_deadline_ms = 100;
+        live_host_t l = start(&cfg, "cell_counter_v1");
+        al_host_t *h = l.h;
+        patch_ok(h, "cell_tm_stall", IR_TM_STALL, IR_C1, "\"probation_ticks\":0");
+        ticks(h, 1);
+        CHECK(al_host_status(h) == AL_HOST_RUNNING && al_host_tick_count(h) == 1);
+        interrupter_t x = {h, 50, false};
+        pthread_t thread;
+        if (by_interrupt) CHECK(pthread_create(&thread, NULL, interrupt_later, &x) == 0);
+        ticks(h, 1); /* the second step spins */
+        if (by_interrupt) CHECK(pthread_join(thread, NULL) == 0 && x.hit);
+        CHECK(al_host_status(h) == AL_HOST_PARKED);
+        reply_t r = inspect(h);
+        EXPECT(r, is_str(&r, "result.status", "parked") && is_str(&r, "result.last_fault.kind", "trap"));
+        EXPECT(r, is_str(&r, "result.last_fault.trap", by_interrupt ? "TRAP_INTERRUPT" : "TRAP_DEADLINE"));
+        EXPECT(r, is_str(&r, "result.last_fault.function", "counter.step") &&
+                  is_str(&r, "result.last_fault.expr", "while true"));
+        EXPECT(r, num(&r, "result.last_fault.tick") == 1 && !flag(&r, "result.last_fault.tainted"));
+        EXPECT(r, num(&r, "result.timing.steps") == 2 && num(&r, "result.tick") == 1);
+        drop(&r);
+        /* What the step wrote before it spun is kept: count, ticks and last_dt. */
+        CHECK(state_i64(h, "count") == 2 && state_i64(h, "ticks") == 2 && state_f64(h, "last_dt") == 0.016);
+        ticks(h, 3);
+        CHECK(al_host_tick_count(h) == 1 && timing_steps(h) == 2);
+        CHECK(state_i64(h, "count") == 2 && state_i64(h, "ticks") == 2);
+        stop(&l);
+    }
+}
+
+/* Forced signals (§7.4, §8.2, §8.4). Must be the first test of the run that
+ * raises a native signal: the guard's taint is process-wide. */
+static void test_forced_signals(void)
+{
+    /* A forced step timeout (the step never polls) taints the process. */
+    al_host_config_t cfg;
+    config(&cfg);
+    cfg.step_deadline_ms = 20;
+    live_host_t l = start(&cfg, "cell_counter_v1");
+    al_host_t *h = l.h;
+    reply_t r = inspect(h);
+    EXPECT(r, !flag(&r, "result.tainted") && is_null(&r, "result.restart_advice"));
+    drop(&r);
+    patch_ok(h, "cell_counter_spin", IR_CS, IR_C1, "\"probation_ticks\":0");
+    call_ok(h, "pause", NULL);
+    al_guard_set_grace(al_host_guard(h), 20);
+    r = call(h, "tick", NULL);
+    expect_error(&r, "E_STEP_TIMEOUT");
+    EXPECT(r, flag(&r, "error.details.fault.forced") && is_str(&r, "error.details.fault.trap", "TRAP_DEADLINE"));
+    EXPECT(r, flag(&r, "error.details.fault.tainted"));
+    drop(&r);
+    r = inspect(h);
+    EXPECT(r, is_str(&r, "result.status", "parked") && flag(&r, "result.tainted"));
+    EXPECT(r, !is_null(&r, "result.restart_advice") && recommends_restart(&r));
+    EXPECT(r, flag(&r, "result.last_fault.forced") && flag(&r, "result.last_fault.validation.valid"));
+    drop(&r);
+    stop(&l);
+
+    /* A forced probation timeout: E_PROBATION_TIMEOUT with the forced fault, rolled back. */
+    config(&cfg);
+    l = start(&cfg, "cell_counter_v1");
+    h = l.h;
+    ticks(h, 2);
+    al_guard_set_grace(al_host_guard(h), 20);
+    r = patch(h, "cell_counter_spin", IR_CS, IR_C1, "\"deadline_ms\":20");
+    expect_error(&r, "E_PROBATION_TIMEOUT");
+    EXPECT(r, flag(&r, "error.details.rolled_back") && flag(&r, "error.details.fault.forced"));
+    EXPECT(r, is_str(&r, "error.details.fault.kind", "signal") &&
+              is_str(&r, "error.details.fault.trap", "TRAP_DEADLINE"));
+    EXPECT(r, is_str(&r, "error.details.fault.phase", "probation") && is_null(&r, "error.details.fault.site"));
+    drop(&r);
+    EXPECT_LAST(h, "patch:rolled_back:2:E_PROBATION_TIMEOUT");
+    CHECK(al_host_status(h) == AL_HOST_RUNNING && al_host_generation(h) == 1);
+    CHECK(state_i64(h, "count") == 2); /* the pre-patch state */
+    r = inspect(h);
+    EXPECT(r, is_str(&r, "result.ir_hash", IR_C1) && recommends_restart(&r));
+    drop(&r);
+    ticks(h, 1);
+    CHECK(state_i64(h, "count") == 3);
+    stop(&l);
+
+    /* A tier-2 null dereference is reported as TRAP_SIGNAL with code 100 + signo. */
+    l = start_default("cell_counter_v1");
+    h = l.h;
+    patch_ok(h, "cell_counter_null", IR_CN, IR_C1, "\"probation_ticks\":0");
+    call_ok(h, "pause", NULL);
+    r = call(h, "tick", NULL);
+    expect_error(&r, "E_STEP_TRAP");
+    EXPECT(r, is_str(&r, "error.details.fault.kind", "signal") &&
+              is_str(&r, "error.details.fault.trap", "TRAP_SIGNAL"));
+    EXPECT(r, !flag(&r, "error.details.fault.forced") && num(&r, "error.details.fault.signal") > 0);
+    EXPECT(r, num(&r, "error.details.fault.code") == 100 + num(&r, "error.details.fault.signal"));
+    drop(&r);
+    r = inspect(h);
+    EXPECT(r, is_str(&r, "result.last_fault.trap", "TRAP_SIGNAL") && recommends_restart(&r));
+    drop(&r);
+    stop(&l);
+}
+
+/* Cell stack at start-up (§6, §7.4): on a cell thread with a known stack of at
+ * most 2F + H bytes, al_host_create fails with E_INIT_FAILED before any cell code
+ * runs (cell_tm_initlog's init would log "tm-init"). */
+static void *create_on_small_stack(void *arg)
+{
+    al_host_config_t cfg;
+    config(&cfg);
+    al_host_config_add_observer(&cfg, &recorder);
+    *(reply_t *)arg = create_fails(&cfg, "cell_tm_initlog");
+    return NULL;
+}
+
+static void *start_on_stack(void *arg)
+{
+    (void)arg;
+    live_host_t l = start_default("cell_tm_initlog");
+    ticks(l.h, 1);
+    CHECK(state_i64(l.h, "count") == 1);
+    stop(&l);
+    return NULL;
+}
+
+static void test_cell_stack(void)
+{
+    const size_t reserve = 2 * (size_t)AL_STACK_FRAME_MAX + AL_STACK_HOST_MAX; /* 2F + H */
+    const size_t sizes[] = {reserve / 2, reserve};
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        reset_recorder();
+        reply_t r;
+        CHECK(al_host_run_cell_thread(sizes[i], create_on_small_stack, &r, NULL) == 0);
+        EXPECT(r, is_str(&r, "error.code", "E_INIT_FAILED") && strstr(str(&r, "error.message"), "stack"));
+        drop(&r);
+        CHECK(nevents == 0); /* no init log line, no activation, history or status event */
+    }
+    /* Control: 1 MiB above 2F + H leaves room for the host's own path; init runs. */
+    reset_recorder();
+    CHECK(al_host_run_cell_thread(reserve + 1024 * 1024, start_on_stack, NULL, NULL) == 0);
+    CHECK(rec_find("log:tm-init", 0) >= 0);
+}
+
 /* ---- main ------------------------------------------------------------------------ */
 
 static void *cell_main(void *arg)
@@ -2794,7 +3044,11 @@ static void *cell_main(void *arg)
         {"store_veto_untouched", test_store_veto_untouched},
         {"history_timestamps", test_history_timestamps},
         {"snapshot_rollback_targets", test_snapshot_rollback_targets},
+        {"dt_nominal_gap", test_dt_nominal_gap}, {"tick_timeout", test_tick_timeout},
+        {"step_timing", test_step_timing}, {"park_spin_state", test_park_spin_state},
+        {"cell_stack", test_cell_stack},
         /* A native signal taints the process: the tests that raise one come last. */
+        {"forced_signals", test_forced_signals}, /* first: asserts the process is not yet tainted */
         {"invalid_state", test_invalid_state},
         {"tier2", test_tier2}, /* last: a tier-2 event taints the process */
     };
