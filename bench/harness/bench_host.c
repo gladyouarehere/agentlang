@@ -2,7 +2,7 @@
  *
  *   bench_host step  CELL.so --steps N --samples K [--warmup W] [--validate V]
  *   bench_host ref   REF.so  --steps N --samples K [--warmup W] [--validate V]
- *   bench_host guard CELL.so --calls N --samples K
+ *   bench_host guard CELL.so --calls N --samples K [--freq-file PATH]
  *   bench_host clone CELL.so --runs R
  *
  * Adapted from compiler/crates/al-codegen-c/tests/harness/mini_host.c. Everything runs on a
@@ -16,7 +16,11 @@
  * ref:   the same protocol for a hand-written C reference (bench/ref/bench_ref.h), whose
  *        step is called directly through the function pointer the shared object returns.
  * guard: K samples of N guarded calls of the cell's step (the empty cell): the fixed cost
- *        of one tick.
+ *        of one tick. Each sample is timed twice: "ns_per_call" from the thread's CPU time
+ *        (CLOCK_THREAD_CPUTIME_ID, which excludes time the thread waited while another
+ *        process ran on its CPU) and "wall_ns_per_call" from CLOCK_MONOTONIC. With --freq-file (the pinned CPU's cpufreq/scaling_cur_freq), the file
+ *        is read after each sample, outside the timed region, and reported as "khz" (0 when
+ *        unreadable): the clock the sample ran at, so that ns can be converted to cycles.
  * clone: runs init, then R times: a fresh allocation domain, the root state allocated in it,
  *        and al_reflect_clone of the live state timed alone; reports the clone domain's bytes
  *        (al_domain_bytes) and checks that the clone has the same content as the source.
@@ -43,7 +47,7 @@
 #define DT 0.016
 
 typedef struct {
-    const char *mode, *so_path;
+    const char *mode, *so_path, *freq_file;
     unsigned long steps, samples, warmup, validate, runs;
 
     const al_cell_descriptor_t *d;
@@ -61,14 +65,30 @@ typedef struct {
     char detail[160];
     char result[64], result_final[64];
     double *ns;          /* per sample, or per run in clone mode */
+    unsigned long *khz;  /* guard mode: the CPU clock read after each sample, 0 if unknown */
+    double *wall_ns;     /* guard mode: per sample, from CLOCK_MONOTONIC */
     size_t clone_bytes;
 } bench_t;
 
-static uint64_t now_ns(void)
+static uint64_t clock_ns(clockid_t id)
 {
     struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    clock_gettime(id, &ts);
     return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+
+static uint64_t now_ns(void) { return clock_ns(CLOCK_MONOTONIC); }
+
+/* The current clock of the pinned CPU in kHz from a cpufreq file, 0 when it cannot be read. */
+static unsigned long read_khz(const char *path)
+{
+    if (!path) return 0;
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    unsigned long khz = 0;
+    if (fscanf(f, "%lu", &khz) != 1) khz = 0;
+    fclose(f);
+    return khz;
 }
 
 static al_domain_t *ctx_domain(al_ctx_t *ctx) { return ((al_ctx_host_t *)ctx->host)->domain; }
@@ -253,10 +273,13 @@ static void cell_mode(bench_t *b, al_guard_t *g)
     if (!cell_start(b, g)) return;
     if (!strcmp(b->mode, "guard")) {
         for (unsigned long k = 0; k < b->samples; k++) {
-            uint64_t t0 = now_ns();
+            uint64_t t0 = now_ns(), c0 = clock_ns(CLOCK_THREAD_CPUTIME_ID);
             for (unsigned long n = 0; n < b->steps; n++)
                 if (!guarded(b, g, call_step, "guarded call")) return;
-            b->ns[k] = (double)(now_ns() - t0) / (double)b->steps;
+            uint64_t c1 = clock_ns(CLOCK_THREAD_CPUTIME_ID), t1 = now_ns();
+            b->ns[k] = (double)(c1 - c0) / (double)b->steps;
+            b->wall_ns[k] = (double)(t1 - t0) / (double)b->steps;
+            b->khz[k] = read_khz(b->freq_file);
         }
         return;
     }
@@ -377,7 +400,7 @@ static void print_ns(const double *v, size_t n)
 int main(int argc, char **argv)
 {
     static const char usage[] = "bench_host step|ref|guard|clone SO [--steps N] [--calls N] [--samples K] "
-                                "[--warmup W] [--validate V] [--runs R]";
+                                "[--warmup W] [--validate V] [--runs R] [--freq-file PATH]";
     bench_t b = {.steps = 10, .samples = 5, .warmup = 2, .validate = 3, .runs = 5, .invariant = -1};
     if (argc < 3) return fail("usage", usage);
     b.mode = argv[1];
@@ -385,6 +408,10 @@ int main(int argc, char **argv)
     for (int i = 3; i < argc; i++) {
         const char *a = argv[i];
         if (i + 1 >= argc) return fail("usage", a);
+        if (!strcmp(a, "--freq-file")) {
+            b.freq_file = argv[++i];
+            continue;
+        }
         unsigned long v = strtoul(argv[++i], NULL, 10);
         if (!strcmp(a, "--steps") || !strcmp(a, "--calls")) b.steps = v;
         else if (!strcmp(a, "--samples")) b.samples = v;
@@ -397,7 +424,9 @@ int main(int argc, char **argv)
     if (!is_ref && !is_clone && strcmp(b.mode, "step") && strcmp(b.mode, "guard")) return fail("usage", usage);
     if (!b.steps || !b.samples || !b.runs) return fail("usage", "counts must be positive");
     size_t n_ns = is_clone ? b.runs : b.samples;
-    if (!(b.ns = calloc(n_ns, sizeof(double)))) return fail("alloc", "samples");
+    if (!(b.ns = calloc(n_ns, sizeof(double))) || !(b.wall_ns = calloc(n_ns, sizeof(double))) ||
+        !(b.khz = calloc(n_ns, sizeof(unsigned long))))
+        return fail("alloc", "samples");
 
     void *dl = dlopen(b.so_path, RTLD_NOW | RTLD_LOCAL);
     if (!dl) return fail("dlopen", "cannot load the shared object");
@@ -421,6 +450,11 @@ int main(int argc, char **argv)
     } else if (!strcmp(b.mode, "guard")) {
         printf(",\"calls\":%lu,\"samples\":%lu,\"ns_per_call\":", b.steps, b.samples);
         print_ns(b.ns, n_ns);
+        printf(",\"wall_ns_per_call\":");
+        print_ns(b.wall_ns, n_ns);
+        printf(",\"khz\":[");
+        for (size_t i = 0; i < n_ns; i++) printf("%s%lu", i ? "," : "", b.khz[i]);
+        putchar(']');
     } else {
         printf(",\"steps\":%lu,\"samples\":%lu,\"validate_steps\":%lu,\"result\":%s,\"result_final\":%s,"
                "\"ns_per_step\":", b.steps, b.samples, b.validate, b.result, b.result_final);
@@ -430,6 +464,8 @@ int main(int argc, char **argv)
     if (b.domain) al_domain_destroy(b.domain);
     free(b.imports);
     free(b.ns);
+    free(b.khz);
+    free(b.wall_ns);
     if (b.ref) free(b.state);
     dlclose(dl);
     return 0;
