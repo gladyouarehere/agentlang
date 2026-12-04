@@ -11,10 +11,8 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-c10d3a](.tickets/tk-c10d3a.md) | open | high | task | Settle log visibility and loss at a guarded activation boundary |  |
 | [tk-00b51b](.tickets/tk-00b51b.md) | open | high | bug | Checkpoint at each due tick inside a paused tick batch |  |
 | [tk-060fa2](.tickets/tk-060fa2.md) | open | high | bug | Preserve indeterminate patch and apply outcomes in the CLI |  |
-| [tk-12ef45](.tickets/tk-12ef45.md) | open | high | bug | Check active invariants when resuming a paused cell |  |
 | [tk-96a0fe](.tickets/tk-96a0fe.md) | open | high | bug | Sync the surviving journal prefix before advertising a recovered head |  |
 | [tk-983171](.tickets/tk-983171.md) | open | high | bug | Publish the live recovery checkpoint before replacing faulted state |  |
-| [tk-a061b5](.tickets/tk-a061b5.md) | open | high | bug | Do not treat explicitly requested generation zero as an omitted rollback target |  |
 | [tk-c42191](.tickets/tk-c42191.md) | open | high | bug | Do not report a clean shutdown if its final checkpoint failed |  |
 | [tk-15c4d9](.tickets/tk-15c4d9.md) | open | high | bug | Reserve in-memory history resources before publishing a generation |  |
 | [tk-2d5c09](.tickets/tk-2d5c09.md) | open | high | bug | Validate affected state after tier-2 events in units and migration |  |
@@ -22,13 +20,11 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-c68dca](.tickets/tk-c68dca.md) | open | high | bug | Make surviving new store directory entries durable on retry |  |
 | [tk-32b0e7](.tickets/tk-32b0e7.md) | open | high | bug | Recheck place lifetime after evaluating an index |  |
 | [tk-4ad2a8](.tickets/tk-4ad2a8.md) | open | high | bug | Resolve historical type annotations on migration locals before C lowering |  |
-| [tk-b68e6c](.tickets/tk-b68e6c.md) | open | high | bug | Apply the loop ownership rule to a while condition |  |
 | [tk-c97cfe](.tickets/tk-c97cfe.md) | open | high | bug | Materialize earlier by-value aggregate arguments before later ownership transfers |  |
 | [tk-d16802](.tickets/tk-d16802.md) | open | high | bug | Qualify and record the effective compiler arguments consistently |  |
 | [tk-f32a0c](.tickets/tk-f32a0c.md) | open | high | task | Requalify the v0.1 release candidate at one post-fix commit |  |
 | [tk-d2563c](.tickets/tk-d2563c.md) | open | medium | task | Decide whether apply --migrate admits a same-source state repair |  |
 | [tk-a6dc79](.tickets/tk-a6dc79.md) | open | medium | task | Specify how apply handles valid full-source edits its patch grammar cannot express |  |
-| [tk-18a66f](.tickets/tk-18a66f.md) | open | medium | bug | Stop manual tick batches at --max-ticks |  |
 | [tk-d6f45c](.tickets/tk-d6f45c.md) | open | medium | bug | Use the nominal dt for the first scheduled step after manual or probation steps |  |
 | [tk-205a09](.tickets/tk-205a09.md) | open | medium | bug | Record the active invariant instead of inferring it from a substring |  |
 | [tk-2155e6](.tickets/tk-2155e6.md) | open | medium | bug | Use durable history for the store-backed inspect summary |  |
@@ -45,13 +41,11 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-a991b4](.tickets/tk-a991b4.md) | open | medium | bug | Charge the counted-string descriptor in the source frame budget |  |
 | [tk-c32d7d](.tickets/tk-c32d7d.md) | open | medium | bug | Fold known integer conversions for mandatory division/index diagnostics |  |
 | [tk-ee9e6e](.tickets/tk-ee9e6e.md) | open | medium | bug | Accept combined legal block and expression depth throughout canonical IR |  |
-| [tk-1052f7](.tickets/tk-1052f7.md) | open | medium | task | Prove the ALSTATE arena capacity saturation boundary without a huge allocation |  |
 | [tk-2c6613](.tickets/tk-2c6613.md) | open | medium | task | Inject independent host-side snapshot restore allocation failure |  |
 | [tk-4b79c2](.tickets/tk-4b79c2.md) | open | medium | bug | Do not discard a valid embedded manifest at the request size boundary |  |
 | [tk-4e8f96](.tickets/tk-4e8f96.md) | open | medium | bug | Reconcile shortest round-trip float JSON with the fixed minimum precision algorithm |  |
 | [tk-9328fb](.tickets/tk-9328fb.md) | open | medium | task | Reconcile manual tick failure postconditions and the exit-4 error table |  |
 | [tk-a353f8](.tickets/tk-a353f8.md) | open | medium | bug | Round JSON call argument decimals directly to the declared binary32 type |  |
-| [tk-ac62b2](.tickets/tk-ac62b2.md) | open | medium | bug | Emit the canonical IR bytes without adding whitespace in plain ir and source --ir |  |
 | [tk-acf62c](.tickets/tk-acf62c.md) | open | medium | bug | Keep later state containers paged at maximum public limit |  |
 | [tk-ddb0e8](.tickets/tk-ddb0e8.md) | open | medium | task | Check state and history after a rollback trial invariant failure |  |
 | [tk-f9a2f9](.tickets/tk-f9a2f9.md) | open | medium | bug | Use the supported IR decoding depth in the ir command |  |
@@ -126,7 +120,11 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-640128](.tickets/tk-640128.md) | done | high | task | Replay the two remaining model schedules against the real RPC queue |  |
 | [tk-21993b](.tickets/tk-21993b.md) | done | high | bug | Charge materialized non-place in arguments at the 64 KiB source-frame limit |  |
 | [tk-d45976](.tickets/tk-d45976.md) | done | high | task | Assert fixed ABI descriptor member widths even when padding hides a change |  |
+| [tk-12ef45](.tickets/tk-12ef45.md) | done | high | bug | Check active invariants when resuming a paused cell |  |
 | [tk-3ab953](.tickets/tk-3ab953.md) | done | high | bug | Keep failed restart cleanup from writing a shutdown anchor |  |
+| [tk-a061b5](.tickets/tk-a061b5.md) | done | high | bug | Do not treat explicitly requested generation zero as an omitted rollback target |  |
+| [tk-a881a9](.tickets/tk-a881a9.md) | done | high | bug | Reject a cell name that does not match the explicit store |  |
+| [tk-b68e6c](.tickets/tk-b68e6c.md) | done | high | bug | Apply the loop ownership rule to a while condition |  |
 | [tk-f2b6f7](.tickets/tk-f2b6f7.md) | done | high | bug | Use scalar return ABI for an enum-root cell initializer |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
@@ -157,9 +155,12 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-3aff40](.tickets/tk-3aff40.md) | done | medium | bug | Host: the update point takes the request mutex on every pass; DESIGN.md §2 and §7.2 specify one predicted-not-taken atomic load |  |
 | [tk-dab552](.tickets/tk-dab552.md) | done | medium | task | Tests: ABI header descriptor layouts, include allow-list and &#95;Noreturn placement (v0.1 audit, round 2) |  |
 | [tk-0ced9d](.tickets/tk-0ced9d.md) | done | medium | bug | Make the full benchmark validator reject missing measurements |  |
+| [tk-18a66f](.tickets/tk-18a66f.md) | done | medium | bug | Stop manual tick batches at --max-ticks |  |
 | [tk-4af212](.tickets/tk-4af212.md) | done | medium | task | Do not round integer expectations in the native conformance oracle |  |
 | [tk-cae30d](.tickets/tk-cae30d.md) | done | medium | bug | Enforce integer-literal suffix ranges on array counts |  |
+| [tk-1052f7](.tickets/tk-1052f7.md) | done | medium | task | Prove the ALSTATE arena capacity saturation boundary without a huge allocation |  |
 | [tk-4d695a](.tickets/tk-4d695a.md) | done | medium | task | Test trapping invariants at fresh start, not only after restore |  |
+| [tk-ac62b2](.tickets/tk-ac62b2.md) | done | medium | bug | Emit the canonical IR bytes without adding whitespace in plain ir and source --ir |  |
 | [tk-c60c93](.tickets/tk-c60c93.md) | done | medium | bug | Report bundle destination failures as E&#95;IO rather than E&#95;CC&#95;FAILED |  |
 | [tk-35cb33](.tickets/tk-35cb33.md) | done | low | bug | Remove the unneeded mut in compiler/crates/al-cli/tests/cli.rs |  |
 | [tk-dcffa5](.tickets/tk-dcffa5.md) | done | low | bug | test&#95;guard: test&#95;fast&#95;path CPU-time bound fails under ASan on a loaded machine |  |
