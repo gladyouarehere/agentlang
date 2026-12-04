@@ -20,6 +20,7 @@ mod inspect;
 mod interrupt;
 mod ir;
 mod list;
+mod managed;
 mod patch;
 mod pause;
 mod resume;
@@ -48,6 +49,8 @@ pub const COMMANDS: &[&Command] = &[
     &explain::COMMAND,
     &run::COMMAND,
     &list::COMMAND,
+    &managed::MANAGED,
+    &managed::OPERATOR,
     &inspect::COMMAND,
     &source::COMMAND,
     &state::COMMAND,

@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 
 /// Success.
 pub const EXIT_OK: u8 = 0;
-/// Verification or compile diagnostics; nothing was sent to a process.
+/// Verification or compile diagnostics, including those returned by a managed supervisor.
 pub const EXIT_DIAGNOSTICS: u8 = 1;
 /// Usage error.
 pub const EXIT_USAGE: u8 = 2;
@@ -212,7 +212,8 @@ impl Ctx {
 /// Prints the outcome of `command` and returns its exit code. Write errors on stdout are ignored
 /// (a closed pipe is not a reason to fail differently).
 pub fn emit(ctx: &Ctx, command: &str, outcome: &Outcome) -> u8 {
-    let diagnostics = serde_json::to_value(&ctx.diagnostics).unwrap_or_else(|_| json!([]));
+    let remote = outcome.as_ref().err().filter(|f| f.exit == EXIT_DIAGNOSTICS)
+        .and_then(|f| f.details.get("diagnostics"));
     if ctx.json {
         let mut envelope = Map::new();
         envelope.insert("ok".into(), Value::Bool(outcome.is_ok()));
@@ -223,7 +224,7 @@ pub fn emit(ctx: &Ctx, command: &str, outcome: &Outcome) -> u8 {
                 envelope.insert("error".into(), json!({"code": f.code, "message": f.message, "details": f.details}));
             }
         }
-        envelope.insert("diagnostics".into(), diagnostics);
+        envelope.insert("diagnostics".into(), remote.cloned().unwrap_or_else(|| json!(&ctx.diagnostics)));
         let kept = outcome.as_ref().map_or(&[][..], |s| &s.kept[..]);
         let text = encode_envelope(&envelope, kept).unwrap_or_else(|_| {
             r#"{"ok":false,"command":"","error":{"code":"E_INTERNAL","message":"cannot encode the result","details":{}},"diagnostics":[]}"#.into()
