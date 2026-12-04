@@ -27,7 +27,7 @@ expect_true "$leader.position == 14.0f32 && $leader.drag == 0.5f32 && $leader.en
 expect_true "$follower.position == 2.0f32 && $follower.drag == 0.5f32 && $follower.energy == 2.0f32"
 al tick "$E2E_ID" 1; assert_exit 0
 expect_true "$leader.position == 16.0f32 && $leader.energy == 2.0f32 && $follower.position == 3.0f32 && $follower.energy == 0.5f32"
-echo 'PASS live_sim: both handles survive element migration'
+echo 'PASS proof 2: both stored handles still resolve to their particles after element migration'
 
 al state "$E2E_ID"; assert_exit 0
 snapshot=$(json_field "$AL_OUT" result.value) || e2e_fail 'missing state'
