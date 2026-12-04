@@ -125,6 +125,17 @@ typedef struct al_store al_store_t;
 
 #define AL_STORE_DEFAULT_KEEP 3 /* optional checkpoints retained */
 
+/* Test-only failure injection (NULL in production). Called before each
+ * durable I/O step with a static point name such as "journal.append",
+ * "journal.sync", "checkpoint.rename", "head.dirsync", "store.mkdir.dirsync"
+ * (the parent of each store directory created) or "store.subdir.dirsync" (the
+ * store after creating artifacts/ or checkpoints/). Return 0 to proceed,
+ * AL_STORE_FAIL to make the step fail without effect, or AL_STORE_FAIL_AFTER to
+ * perform the step and then report failure (an uncertain outcome for journal
+ * writes). "journal.torn" receives AL_STORE_FAIL to write only part of the line. */
+enum { AL_STORE_PROCEED = 0, AL_STORE_FAIL = 1, AL_STORE_FAIL_AFTER = 2 };
+typedef int (*al_store_fault_fn)(void *user, const char *point);
+
 typedef struct al_store_options {
     /* The cell's store directory itself (the one containing HEAD). NULL: the
      * default $XDG_STATE_HOME/agentlang/cells/<cell_name>/ (or
@@ -133,16 +144,11 @@ typedef struct al_store_options {
     bool restore;              /* --restore */
     uint64_t checkpoint_every; /* --checkpoint-every N ticks; 0: off */
     uint32_t keep;             /* optional checkpoints kept; 0: AL_STORE_DEFAULT_KEEP */
+    /* Failure-injection hook installed before any directory is created (tests;
+     * NULL in production). al_store_set_fault_hook can replace it later. */
+    al_store_fault_fn fault_fn;
+    void *fault_user;
 } al_store_options_t;
-
-/* Test-only failure injection (NULL in production). Called before each
- * durable I/O step with a static point name such as "journal.append",
- * "journal.sync", "checkpoint.rename", "head.dirsync". Return 0 to proceed,
- * AL_STORE_FAIL to make the step fail without effect, or AL_STORE_FAIL_AFTER to
- * perform the step and then report failure (an uncertain outcome for journal
- * writes). "journal.torn" receives AL_STORE_FAIL to write only part of the line. */
-enum { AL_STORE_PROCEED = 0, AL_STORE_FAIL = 1, AL_STORE_FAIL_AFTER = 2 };
-typedef int (*al_store_fault_fn)(void *user, const char *point);
 
 /* Before al_host_create: resolves the directory (probing cfg->so_path in
  * cfg->gen_dir when the default directory needs the cell name), creates it
