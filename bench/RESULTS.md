@@ -143,11 +143,9 @@ entry would incorrectly charge idle time to `inspect` step timings.
    compilers. That does not justify changing the ABI meaning of `stack_limit`.
 
 Was gcc's `calls` gap caused by `al_trap` being an indirect call through `ctx->api`? No.
-With every trap and poll replaced by `__builtin_trap()`, gcc still runs at 3.7× of C. The
-reference is fast because gcc turns `fib` and `depth` into loops. Any check that must run in
-each activation prevents this: the per-activation frame sample, the entry poll, or the
-overflow trap of the non-reassociable accumulation. Only `unchecked` gets it back. The
-remaining gap is the cost of the checks' semantics, not of their encoding.
+With every trap and poll replaced by `__builtin_trap()`, gcc still runs at 3.7× of C. GCC
+eliminates `depth` recursion and turns one branch of `fib` into a loop in the C reference.
+Changing the trap target alone does not recover those optimizations.
 
 Because the load on the shared machine made wall-clock samples swing by up to 2×, the
 comparison counts user-mode cycles with `perf_event_open` on one performance core, for the
@@ -179,6 +177,31 @@ from 2.24× to 1.56×.
 Two configurations were dropped because they made gcc slower somewhere. An inline trap path
 that is not cold takes gcc's `calls` back to 3.88× and costs 2 % on `particles`, for 2 % on
 `arith`. A cold safepoint helper costs gcc 9 % on `particles` (see 2).
+
+### Recursive calls: accepted v0.1 exception (tk-766da5)
+
+`calls` misses the nonbinding 1.5× target on both toolchains. The v0.1 audit at `f4a3ccd`
+measured 3.79× with GCC and 1.80× with Clang. A scoped rerun at `e82869e` used the unchanged
+`fib(25)` and `depth(2000)` workload, the shipped `-O2` flags and the same benchmark host
+per compiler. Configurations were interleaved for 3 rounds of 5 samples × 10 steps,
+pinned to CPU 5 of the Core Ultra 7 255H (shared machine, one-minute load 8.85).
+Every variant and C reference produced checksum `77025` before and after timing.
+
+| Compiler | Checked µs | No add/sub/mul traps µs | No entry checks µs | Unchecked µs | C µs | Checked ÷ C |
+|---|---:|---:|---:|---:|---:|---:|
+| gcc 16.2.1 | 439.3 | 339.7 | 432.6 | 117.4 | 117.9 | 3.73× |
+| clang 23.1.3 | 444.5 | 347.6 | 483.5 | 267.0 | 266.1 | 1.67× |
+
+Disassembly shows two recursive call sites in `fib` and one in `depth` on both toolchains
+with checks enabled or with only entry checks removed. Removing the arithmetic traps
+eliminates `depth` recursion and reduces `fib` to one recursive call site, as in C, but
+still leaves entry checks. Removing both check families nearly matches C. The controls
+therefore change both the executed checks and the recursion shape; their costs are not
+additive.
+
+Accept the miss for this workload on these v0.1 backends. Keep the 1.5× target and report
+the miss, rather than weakening synchronous overflow, stack checks or entry safepoints.
+Neither the benchmark input nor the shipped runtime or compiler changes.
 
 ## Patch latency (item 4)
 
