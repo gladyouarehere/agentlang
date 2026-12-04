@@ -14,6 +14,14 @@ pub(crate) fn hash(value: &Value) -> String {
     digest(&canonical(value))
 }
 
+// §4.5 permits 128 levels each of blocks, expressions and types on one path.
+// In the wire tree, a block level costs at most 5 containers (block, statement list,
+// statement node, variant and payload; a match arm list consumes its own level).
+// A call argument or struct field costs up to 5 per expression level; an array
+// type costs 3 (type node, kind and tuple). Allow 16 for nonrecursive wrappers,
+// including the patch and CLI envelopes and leaf payloads.
+const MAX_JSON_DEPTH: usize = 16 + 128 * (5 + 5 + 3);
+
 /// Decode IR-format JSON with its container depth bound, rejecting duplicate keys and floats.
 /// A language node can occupy several containers, so serde_json's default depth is insufficient.
 pub fn parse_json(bytes: &[u8]) -> Result<Value, String> {
@@ -49,7 +57,7 @@ pub fn parse_json(bytes: &[u8]) -> Result<Value, String> {
         let c = *bytes.get(cursor).ok_or("expected JSON value")?;
         let mut v = match c {
             b'{' | b'[' => {
-                if stack.len() >= 1024 { return Err("JSON nested too deeply".into()); }
+                if stack.len() >= MAX_JSON_DEPTH { return Err("JSON nested too deeply".into()); }
                 cursor += 1;
                 skip(&mut cursor);
                 let object = c == b'{';

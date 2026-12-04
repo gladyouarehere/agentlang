@@ -524,8 +524,9 @@ static void al_ce_5_flock_init(al_ctx_t *ctx, void *out)
 {
     AL_ENTER(ctx, FS_INIT);
     al_t_FlockState *v_s = out;
-    al_handle_t v_handles[6];
     ctx->api->arena_init(ctx, &v_s->f_items, sizeof(al_t_Point), _Alignof(al_t_Point));
+#ifndef FLOCK_INIT_EMPTY
+    al_handle_t v_handles[6];
     for (int64_t v_i = 0; v_i < 6; v_i = al_add_i64(ctx, v_i, 1, FS_INIT_ADD)) {
         al_safepoint(ctx, FS_INIT_LOOP);
         al_t_Point t1_ = {0};
@@ -535,6 +536,7 @@ static void al_ce_5_flock_init(al_ctx_t *ctx, void *out)
     }
     (void)ctx->api->arena_free(ctx, &v_s->f_items, v_handles[1]);
     v_s->f_focus = v_handles[2];
+#endif
     v_s->f_count = 0;
 }
 
@@ -627,6 +629,7 @@ static void al_mg_flock(al_ctx_t *ctx, const void *old_state, void *new_state)
 #elif FLOCK_MIGRATE == FMIG_SLOW
     for (;;) al_safepoint(ctx, FS_MIG_LOOP);
 #elif FLOCK_MIGRATE == FMIG_FORCED
+    v_new->f_items.len = UINT32_MAX;
     for (;;) {} /* no safepoint: only the forced backstop can stop this */
 #endif
     int64_t v_total = 0;

@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
 use crate::output::{EXIT_REFUSED, EXIT_TARGET, Failure};
@@ -35,6 +36,11 @@ impl Client {
     /// Sends one request and returns the raw reply. Every failure to send the request or to read
     /// a complete reply is `E_TRANSPORT`: the request may or may not have taken effect.
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value, Failure> {
+        self.request_line(method, params).map(|(value, _)| value)
+    }
+
+    /// [`Client::request`], also returning the reply line exactly as the host sent it.
+    fn request_line(&mut self, method: &str, params: Value) -> Result<(Value, String), Failure> {
         let id = format!("cli-{}", self.next_id);
         self.next_id += 1;
         let params = if params.is_null() { Value::Object(Map::new()) } else { params };
@@ -58,7 +64,7 @@ impl Client {
         if value["id"] != json!(id) || !value["ok"].is_boolean() {
             return Err(unknown("the reply does not answer the request".into()));
         }
-        Ok(value)
+        Ok((value, reply))
     }
 
     /// Sends a request; an error reply is a refusal (exit 4) carrying the host's code and details.
@@ -69,6 +75,31 @@ impl Client {
         }
         Err(refusal(&reply["error"]))
     }
+
+    /// [`Client::call`], also returning the host's bytes of the result field `key` when the
+    /// result has one. Typed values (`state`, `eval`, `exec`) write struct fields in declaration
+    /// order (DESIGN.md §8.7), which [`Value`] does not keep: its objects sort their keys, as the
+    /// canonical IR requires (§3). The caller passes these bytes through unchanged.
+    pub fn call_keeping(&mut self, method: &str, params: Value, key: &str) -> Result<(Value, Option<Box<RawValue>>), Failure> {
+        let (reply, line) = self.request_line(method, params)?;
+        if reply["ok"] != json!(true) { return Err(refusal(&reply["error"])); }
+        let result = reply.get("result").cloned().unwrap_or_else(|| json!({}));
+        if result.get(key).is_none() { return Ok((result, None)); }
+        let raw = raw_field(&line, &["result", key]).map_err(|e| Failure::internal(
+            format!("cannot keep the {key} field of the {method} reply: {e}")))?;
+        Ok((result, raw))
+    }
+}
+
+/// The bytes of the value at `path` (object keys) inside the JSON text `text`; `None` when a
+/// member on the path is absent.
+pub fn raw_field(text: &str, path: &[&str]) -> Result<Option<Box<RawValue>>, serde_json::Error> {
+    let Some((first, rest)) = path.split_first() else { return RawValue::from_string(text.trim().to_string()).map(Some) };
+    let mut object: std::collections::HashMap<String, &RawValue> = serde_json::from_str(text)?;
+    match object.remove(*first) {
+        Some(inner) => raw_field(inner.get(), rest),
+        None => Ok(None),
+    }
 }
 
 /// The host's error object as a failure with exit code 4.
@@ -77,4 +108,17 @@ pub fn refusal(error: &Value) -> Failure {
     let message = error["message"].as_str().unwrap_or("the process refused the request");
     let details = error.get("details").filter(|d| d.is_object()).cloned().unwrap_or_else(|| json!({}));
     Failure::new(EXIT_REFUSED, code, message, details)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::raw_field;
+
+    #[test]
+    fn raw_field_returns_the_exact_bytes_of_a_nested_member() {
+        let line = r#"{"v":1,"id":"cli-1","ok":true,"result":{"type":"S","value":{"z":{"b":1,"a":2.50},"y":[1]}}}"#;
+        assert_eq!(raw_field(line, &["result", "value"]).unwrap().unwrap().get(), r#"{"z":{"b":1,"a":2.50},"y":[1]}"#);
+        assert!(raw_field(line, &["result", "missing"]).unwrap().is_none());
+        assert!(raw_field(line, &["result", "type", "x"]).is_err());
+    }
 }

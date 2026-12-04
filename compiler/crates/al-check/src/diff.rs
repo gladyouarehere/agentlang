@@ -108,8 +108,8 @@ pub fn derive_patch(live: &ProgramIr, edited: &ProgramIr, migrations: &[PatchIte
         edits.push(synthetic(&new_cell.span, PatchItemKind::Remove(Removal::Invariants)));
     }
 
-    if edits.is_empty() {
-        return Err(vec![error("E_PATCH_NOOP", &edited.ast.span, "Edited source changes no definitions or cell members",
+    if edits.is_empty() && migrations.is_empty() {
+        return Err(vec![error("E_PATCH_NOOP", &edited.ast.span, "Edited source changes no definitions or cell members and no migration was supplied",
             json!({"ir_hash":base.ir_hash}))]);
     }
     if let Some(item) = migrations.iter().find(|item| !matches!(item.kind, PatchItemKind::Migrate { .. })) {

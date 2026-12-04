@@ -556,6 +556,7 @@ typedef struct launch {
     const char *name; /* the stored cell's expected name (run <cell-name> --store); NULL: unchecked */
     bool restore, unit, restore_on_fault, grants_set;
     uint32_t keep, grant_count, checkpoint_every;
+    size_t mem_limit;
     const char *const *grants;
 } launch_t;
 
@@ -582,6 +583,7 @@ static bool try_open(session_t *se, const char *store, const launch_t *l, reply_
     cfg.tick_ms = 16;
     cfg.gen_dir = se->gen_dir.p;
     cfg.so_path = l->cell ? fx(l->cell) : NULL;
+    cfg.mem_limit = l->mem_limit;
     if (l->grants_set) {
         cfg.grants = l->grants;
         cfg.grant_count = l->grant_count;
@@ -1001,6 +1003,45 @@ static void test_exec(void)
     EXPECT(r, num(&r, "store.checkpoint.seq") == 7 && count(&r, "store.skipped_exec") == 0);
     drop(&r);
     CHECK(state_i64(se.h, "amount") == 8);
+    close_session(&se);
+}
+
+static void expect_history_summary(al_host_t *h, size_t entries, size_t retained)
+{
+    reply_t history = call(h, "history", NULL);
+    EXPECT(history, ok(&history) && count(&history, "result.entries") == entries);
+    int64_t last_seq = num(&history, P("result.entries[%zu].seq", entries - 1));
+    drop(&history);
+
+    reply_t inspect = call(h, "inspect", "{\"brief\":true}");
+    EXPECT(inspect, ok(&inspect) && num(&inspect, "result.history.entries") == (int64_t)entries &&
+                    num(&inspect, "result.history.last_seq") == last_seq &&
+                    count(&inspect, "result.history.ring") == retained);
+    drop(&inspect);
+}
+
+static void test_history_summary(void)
+{
+    path_t store = new_dir("history-summary");
+    session_t se;
+    open_ok(&se, store.p, &(launch_t){.cell = "unit_cell", .unit = true});
+    expect_history_summary(se.h, 1, 0);
+    patch_ok(se.h, "unit_cell_next", UNIT_IR2, UNIT_IR1, 0);
+    expect_history_summary(se.h, 2, 1);
+    reply_t r = exec_unit(se.h, "unit_exec");
+    expect_ok(&r);
+    drop(&r);
+    expect_history_summary(se.h, 3, 1);
+    r = patch(se.h, "unit_cell_next", UNIT_IR2, UNIT_IR1, 0);
+    expect_error(&r, "E_PATCH_STALE_BASE");
+    drop(&r);
+    expect_history_summary(se.h, 4, 1);
+    checkpoint_ok(se.h, 0);
+    expect_history_summary(se.h, 4, 1);
+    crash_session(&se);
+
+    open_ok(&se, store.p, &(launch_t){.restore = true});
+    expect_history_summary(se.h, 4, 0);
     close_session(&se);
 }
 
@@ -1773,15 +1814,20 @@ static void expect_original_step_fault(al_host_t *h)
     drop(&r);
 }
 
+static void fault_restore_at_tick_13(session_t *se, const char *store)
+{
+    open_ok(se, store, &(launch_t){.cell = "unit_cell", .restore_on_fault = true});
+    ticks(se->h, 5);
+    CHECK(checkpoint_ok(se->h, 5) == 3);
+    ticks(se->h, 8);
+    CHECK(state_i64(se->h, "amount") == 17 && al_host_tick_count(se->h) == 13);
+}
+
 static void test_fault_restore(void)
 {
     path_t store = new_dir("fault-restore");
     session_t se;
-    open_ok(&se, store.p, &(launch_t){.cell = "unit_cell", .restore_on_fault = true});
-    ticks(se.h, 5);
-    CHECK(checkpoint_ok(se.h, 5) == 3);
-    ticks(se.h, 8);
-    CHECK(state_i64(se.h, "amount") == 17 && al_host_tick_count(se.h) == 13);
+    fault_restore_at_tick_13(&se, store.p);
     ticks(se.h, 1); /* the step traps at 17 */
     CHECK(al_host_status(se.h) == AL_HOST_RUNNING && state_i64(se.h, "amount") == 9);
     CHECK(al_host_tick_count(se.h) == 13);
@@ -1815,6 +1861,53 @@ static void test_fault_restore(void)
     r = journal_rec(parked.p, -1);
     EXPECT(r, is_str(&r, "reason", "shutdown") && num(&r, "tick") == 13 && num(&r, "seq") == 4);
     drop(&r);
+}
+
+static void test_fault_restore_publication(void)
+{
+    const struct {
+        const char *point;
+        int mode;
+        uint64_t restart_tick; /* zero for a definite veto */
+    } cases[] = {
+        {"checkpoint.write", AL_STORE_FAIL, 0},
+        {"journal.append", AL_STORE_FAIL, 0},
+        {"journal.append", AL_STORE_FAIL_AFTER, 13},
+        {"journal.sync", AL_STORE_FAIL, 13},
+        {"journal.sync", AL_STORE_FAIL, 5},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        path_t store = new_dir("fault-restore-publication");
+        session_t se;
+        fault_restore_at_tick_13(&se, store.p);
+        arm(cases[i].point, cases[i].mode, 0);
+        ticks(se.h, 1);
+        CHECK(!armed_left() && al_host_tick_count(se.h) == 13 && al_host_generation(se.h) == 1);
+
+        if (!cases[i].restart_tick) {
+            CHECK(!al_host_should_exit(se.h, NULL) && al_host_status(se.h) == AL_HOST_PARKED);
+            CHECK(state_i64(se.h, "amount") == 17);
+            expect_original_step_fault(se.h);
+            CHECK(records_where(store.p, "checkpoint", NULL, 0) == 1 && !exists(ckpt(store.p, 4)));
+            close_session(&se);
+            continue;
+        }
+
+        int status = -1;
+        CHECK(al_host_should_exit(se.h, &status) && status == AL_HOST_EXIT_FAULT);
+        reply_t r = call(se.h, "checkpoint", NULL);
+        expect_error(&r, "E_SHUTTING_DOWN");
+        drop(&r);
+        ticks(se.h, 1);
+        CHECK(al_host_tick_count(se.h) == 13);
+        close_session(&se);
+        CHECK(journal_count(store.p) == 4 && exists(ckpt(store.p, 4)));
+        if (cases[i].restart_tick == 5) drop_last_line(store.p);
+        open_ok(&se, store.p, &(launch_t){.restore = true});
+        CHECK(state_i64(se.h, "amount") == 9);
+        CHECK(al_host_tick_count(se.h) == cases[i].restart_tick);
+        close_session(&se);
+    }
 }
 
 /* ---- 15. The agentlang-host extension (last: its options are process-wide) -------------- */
@@ -2630,6 +2723,39 @@ static void test_committed_patch_grants(void)
     }
 }
 
+static void test_replay_oom(void)
+{
+    path_t store = new_dir("replay-oom");
+    session_t se;
+    open_ok(&se, store.p, &(launch_t){.cell = "cell_flock_empty"});
+    CHECK(patch_ok(se.h, "cell_flock_v2", IR_F2, IR_F1, 0) == 2);
+    reply_t c = commit_of(store.p, 2);
+    EXPECT(c, flag(&c, "migrated") && is_null(&c, "checkpoint"));
+    int64_t commit = num(&c, "seq");
+    drop(&c);
+    crash_session(&se);
+
+    size_t journal_len, anchor_len;
+    char *journal = slurp(journal_of(store.p), &journal_len);
+    char *anchor = slurp(ckpt(store.p, 2), &anchor_len);
+    /* With no arena buffers, 56 bytes fit the anchor but not the 64-byte migration root. */
+    reply_t r = open_fail(store.p, &(launch_t){.restore = true, .mem_limit = 56}, "E_OOM");
+    EXPECT(r, num(&r, "error.details.commit_id") == commit);
+    drop(&r);
+    expect_journal_bytes(store.p, journal, journal_len, "replay allocation failure");
+    CHECK(same_bytes(ckpt(store.p, 2), anchor, anchor_len));
+    expect_head(store.p, commit);
+    free(anchor);
+    free(journal);
+
+    open_ok(&se, store.p, &(launch_t){.restore = true, .mem_limit = 64});
+    r = report(&se);
+    EXPECT(r, num(&r, "store.checkpoint.seq") == 2 && num(&r, "store.replayed[0]") == commit);
+    drop(&r);
+    CHECK(al_host_generation(se.h) == 2 && state_i64(se.h, "total") == 0);
+    close_session(&se);
+}
+
 /* store.identity: (a) a damaged referenced object is neither replaced nor accepted;
  * an unreferenced leftover is replaced by a correct copy. (b) Two P -> P repairs under
  * one program hash are distinct artifacts. */
@@ -3254,7 +3380,9 @@ static void *cell_main(void *arg)
         {"default_dir", test_default_dir}, {"committed_patch_grants", test_committed_patch_grants},
         {"create_and_reopen", test_create_and_reopen}, {"result_anchors", test_result_anchors},
         {"replay", test_replay}, {"rollbacks", test_rollbacks}, {"snapshot_rollback", test_snapshot_rollback},
+        {"replay_oom", test_replay_oom},
         {"exec", test_exec}, {"exec_publication", test_exec_publication},
+        {"history_summary", test_history_summary},
         {"publication_faults", test_publication_faults},
         {"root_commit_fault", test_root_commit_fault},
         {"corrupt_journal", test_corrupt_journal}, {"open_errors", test_open_errors},
@@ -3262,6 +3390,7 @@ static void *cell_main(void *arg)
         {"lineage_broken", test_lineage_broken}, {"checkpoint_fallback", test_checkpoint_fallback},
         {"retention", test_retention}, {"restore_twice", test_restore_twice},
         {"fault_restore", test_fault_restore},
+        {"fault_restore_publication", test_fault_restore_publication},
         {"store_identity", test_store_identity}, {"store_preappend", test_store_preappend},
         {"store_torn_corrupt", test_store_torn_corrupt}, {"store_uncertain", test_store_uncertain},
         {"shutdown_veto", test_shutdown_veto},

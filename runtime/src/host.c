@@ -732,42 +732,28 @@ static bool inst_clone(al_host_t *host, const al_cell_descriptor_t *d, const ins
 }
 
 typedef struct keep {
-    void **ptrs;
-    size_t n, cap;
-    bool failed;
+    al_domain_t *domain;
+    bool check_owner;
 } keep_t;
-
-static bool keep_add(keep_t *k, void *p)
-{
-    if (k->n == k->cap) {
-        size_t cap = k->cap ? 2 * k->cap : 16;
-        void **ptrs = realloc(k->ptrs, cap * sizeof(*ptrs));
-        if (!ptrs) {
-            k->failed = true;
-            return false;
-        }
-        k->ptrs = ptrs;
-        k->cap = cap;
-    }
-    k->ptrs[k->n++] = p;
-    return true;
-}
 
 static bool keep_arena(const al_arena_t *a, uint32_t elem, void *user)
 {
     (void)elem;
-    return keep_add(user, a->slots) && keep_add(user, a->gens);
+    const keep_t *k = user;
+    al_domain_keep_block(k->domain, a->slots, k->check_owner);
+    al_domain_keep_block(k->domain, a->gens, k->check_owner);
+    return true;
 }
 
 /* After a trapped invocation on a kept state: free the blocks that only the
  * abandoned call's locals referenced (DESIGN.md §7.7). */
-static void reclaim(const al_cell_descriptor_t *d, void *state, al_domain_t *domain)
+static void reclaim(const al_cell_descriptor_t *d, const void *state, al_domain_t *domain,
+                    bool check_owner)
 {
-    keep_t k = {0};
-    if (keep_add(&k, state) &&
-        al_reflect_walk_arenas(d->types, d->state_type, state, keep_arena, &k) && !k.failed)
-        al_domain_retain_only(domain, (void *const *)k.ptrs, k.n);
-    free(k.ptrs);
+    keep_t k = {domain, check_owner};
+    al_domain_keep_block(domain, state, false);
+    al_reflect_walk_arenas(d->types, d->state_type, state, keep_arena, &k);
+    al_domain_release_unkept(domain);
 }
 
 /* Validation after a tier-2 event, then reclamation when the structure is sound. */
@@ -783,16 +769,7 @@ static void after_trap(al_host_t *host, const al_cell_descriptor_t *d, const voi
         if (!sound && state == host->live.state) host->live.invalid = true;
         copy_text(f->validate_reason, sizeof(f->validate_reason), why);
     }
-    if (sound && domain) reclaim(d, (void *)state, domain);
-}
-
-static int32_t invariant_of_site(const al_cell_descriptor_t *d, uint32_t site)
-{
-    if (d->invariant_count == 1) return 0;
-    if (site < d->trap_site_count && d->trap_sites[site].what && *d->trap_sites[site].what)
-        for (uint32_t i = 0; i < d->invariant_count; i++)
-            if (strstr(d->invariants[i], d->trap_sites[site].what)) return (int32_t)i;
-    return -1;
+    if (sound && domain) reclaim(d, state, domain, host->tainted);
 }
 
 bool al_host_check_invariants(al_host_t *host, const al_cell_descriptor_t *d,
@@ -806,12 +783,19 @@ bool al_host_check_invariants(al_host_t *host, const al_cell_descriptor_t *d,
     call_t c = {.d = d, .input = state};
     al_guard_result_t r;
     al_host_run_guarded(host, domain, imports, call_inv, &c, deadline_ms, &r);
+    uint32_t active_invariant = host->ctx.reserved;
+    host->ctx.reserved = 0;
     if (r.kind == AL_GUARD_OK && c.violated < 0) return true;
     int32_t index;
     if (r.kind != AL_GUARD_OK) {
         al_host_fault_describe(host, d->trap_sites, d->trap_site_count, &r, "invariant", f);
         after_trap(host, d, state, domain, &r, f);
-        index = r.kind == AL_GUARD_TRAP ? invariant_of_site(d, r.site) : -1;
+        index = -1;
+        if (active_invariant && active_invariant <= d->invariant_count &&
+            active_invariant - 1 <= INT32_MAX)
+            index = (int32_t)(active_invariant - 1);
+        else if (!active_invariant && r.kind == AL_GUARD_TRAP && d->invariant_count == 1)
+            index = 0; /* Legacy bundles with one invariant do not set the marker. */
     } else {
         memset(f, 0, sizeof(*f));
         f->present = true;
@@ -899,8 +883,17 @@ void al_host_stop_service(al_host_t *host)
     atomic_store(&host->exit_requested, true);
 }
 
+bool al_host_history_prepare_exec(al_host_t *host, al_host_history_entry_t *e,
+                                  al_json_t *record, al_host_error_t *err)
+{
+    const al_host_store_t *s = &host->cfg.store;
+    if (!s->prepare_exec) return true;
+    e->timestamp_ms = wall_ms();
+    return s->prepare_exec(s->user, host, e, record, err);
+}
+
 al_host_store_outcome_t al_host_history_publish(al_host_t *host, const al_host_history_entry_t *e,
-                                                al_host_error_t *err)
+                                                const al_json_t *record, al_host_error_t *err)
 {
     uint64_t next_seq = host->next_seq;
     size_t i = history_push(host, e, false);
@@ -909,7 +902,7 @@ al_host_store_outcome_t al_host_history_publish(al_host_t *host, const al_host_h
         return AL_HOST_STORE_VETO;
     }
     al_host_event_t ev = {.kind = AL_HOST_EV_HISTORY, .entry = &host->hist[i], .gen = host->hist[i].gen,
-                          .publish = err};
+                          .publish = err, .journal_record = al_json_data(record) ? record : NULL};
     for (uint32_t k = 0; k < host->cfg.observer_count && !err->code && !host->stopped; k++)
         if (host->cfg.observers[k].on_event)
             host->cfg.observers[k].on_event(host->cfg.observers[k].user, host, &ev);
@@ -1285,6 +1278,7 @@ static bool run_migrate(al_host_t *host, const al_cell_descriptor_t *d, const al
     al_host_run_guarded(host, out->domain, imports, call_migrate, &c, deadline_ms, &r);
     if (r.kind == AL_GUARD_OK) return true;
     al_host_fault_describe(host, d->trap_sites, d->trap_site_count, &r, "migrate", &err->fault);
+    after_trap(host, d, out->state, NULL, &r, &err->fault);
     bool timeout = al_host_fault_is_timeout(&err->fault);
     al_host_error_set(err, timeout ? "E_MIGRATION_TIMEOUT" : "E_MIGRATION_TRAP",
                       "migration %s", timeout ? "exceeded its deadline" : "trapped");
@@ -1490,7 +1484,7 @@ static bool restore_on_fault(al_host_t *host)
         if (start_rollback(host, &t, target, true, &err) &&
             run_trial(host, &t, &err, &old_gen, &new_gen))
             return true;
-        if (host->stopped) return true;
+        if (host->stopped) return false;
     }
     return host->cfg.store.fault_restore && host->cfg.store.fault_restore(host->cfg.store.user, host);
 }
@@ -1511,7 +1505,17 @@ static void steady_fault(al_host_t *host, const al_host_fault_t *f, bool debug)
     } else if (host->cfg.on_fault == AL_ON_FAULT_EXIT) {
         park(host);
         request_exit(host, AL_HOST_EXIT_FAULT);
-    } else if (!restore_on_fault(host)) {
+    } else if (!restore_on_fault(host) && !host->stopped) {
+        park(host);
+    }
+}
+
+void al_host_after_unit_trap(al_host_t *host, const al_guard_result_t *r,
+                             bool restores_state, al_host_fault_t *f)
+{
+    after_trap(host, host->active.code->d, host->live.state, NULL, r, f);
+    if (!restores_state && host->live.invalid) {
+        host->last_fault = *f;
         park(host);
     }
 }
@@ -1744,11 +1748,14 @@ static bool write_domain(al_json_t *j, const al_domain_t *d)
            kv_u64(j, "blocks", al_domain_count(d)) && al_json_object_end(j);
 }
 
+/* The embedded manifest is an artifact, not a request: the 1 MiB request-line
+ * limit does not apply to it (DESIGN.md §6, §8.2). */
 static bool write_manifest(al_json_t *j, const char *manifest)
 {
     al_json_doc_t doc = {0};
     size_t len = manifest ? strlen(manifest) : 0;
-    bool valid = len && al_json_parse(&doc, manifest, len, NULL);
+    bool valid = len && al_json_parse_artifact(&doc, manifest, len, NULL) &&
+                 al_json_kind(al_json_root(&doc)) == AL_JSON_OBJECT;
     al_json_doc_destroy(&doc);
     return valid ? al_json_raw(j, manifest, len) : al_json_null(j);
 }
@@ -1797,9 +1804,15 @@ static void m_inspect(al_host_t *host, const al_host_req_t *req, al_host_reply_t
          kv_bool(j, "dirty", host->dirty) && kv_str(j, "on_fault", policies[host->cfg.on_fault]) &&
          kv_u64(j, "check_invariants", host->cfg.check_invariants) &&
          kv_u64(j, "images_loaded", host->images_loaded);
+    uint64_t entries, last_seq;
+    if (host->cfg.store.history_summary) {
+        host->cfg.store.history_summary(host->cfg.store.user, &entries, &last_seq);
+    } else {
+        entries = host->hist_len;
+        last_seq = entries ? host->hist[host->hist_len - 1].seq : 0;
+    }
     ok = ok && al_json_key(j, "history") && al_json_object_begin(j) &&
-         kv_u64(j, "entries", host->hist_len) &&
-         kv_u64(j, "last_seq", host->hist_len ? host->hist[host->hist_len - 1].seq : 0) &&
+         kv_u64(j, "entries", entries) && kv_u64(j, "last_seq", last_seq) &&
          al_json_key(j, "ring") && al_json_array_begin(j);
     for (uint32_t i = 0; ok && i < host->ring_len; i++)
         ok = al_json_object_begin(j) && kv_u64(j, "gen", host->ring[i].gen) &&
@@ -2288,6 +2301,8 @@ bool al_host_replace_state(al_host_t *h, void *state, al_domain_t *domain, al_ho
         al_host_error_set(err, "E_BAD_REQUEST", "the replacement state is not valid");
         return false;
     }
+    if (h->cfg.store.publish_fault_restore &&
+        !h->cfg.store.publish_fault_restore(h->cfg.store.user, h, state, err)) return false;
     uint64_t tick = h->live.tick;
     inst_free(&h->live);
     h->live = (inst_t){.state = state, .domain = domain, .tick = tick};

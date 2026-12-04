@@ -144,18 +144,6 @@ static bool write_result(al_host_reply_t *reply, const al_unit_descriptor_t *d,
     return false;
 }
 
-/* The success reply waits for the exec record (DESIGN.md §7.8 "Publication"). */
-static al_host_store_outcome_t record_exec(al_host_t *host, const al_unit_descriptor_t *d, al_host_error_t *err)
-{
-    al_host_history_entry_t entry = {.kind = "exec", .status = "applied", .has_gen = true,
-                                     .gen = al_host_generation(host), .source = (char *)d->source};
-    snprintf(entry.ir_hash, sizeof(entry.ir_hash), "%s", d->base_ir_hash);
-    snprintf(entry.state_type_hash, sizeof(entry.state_type_hash), "%s", d->state_type_hash);
-    al_host_store_outcome_t o = al_host_history_publish(host, &entry, err);
-    if (o != AL_HOST_STORE_VETO) al_host_mark_dirty(host);
-    return o;
-}
-
 static void m_unit(al_host_t *host, const al_host_req_t *req, al_host_reply_t *reply, void *user)
 {
     (void)user;
@@ -177,6 +165,8 @@ static void m_unit(al_host_t *host, const al_host_req_t *req, al_host_reply_t *r
     al_domain_t *scratch = NULL;
     al_fnptr_t *imports = NULL;
     bool uncertain = false;
+    al_host_history_entry_t entry = {0};
+    al_json_t journal = {0};
     al_host_image_t *image = al_host_image_load(host, path, AL_UNIT_DESCRIBE_SYMBOL, &err);
     if (!image) goto done;
     const al_unit_descriptor_t *d = al_host_image_descriptor(image);
@@ -185,6 +175,13 @@ static void m_unit(al_host_t *host, const al_host_req_t *req, al_host_reply_t *r
         imports = malloc((size_t)d->import_count * sizeof(*imports));
         if (!imports) goto oom;
         if (!resolve_imports(host, d, exec, imports, &err)) goto done;
+    }
+    if (exec) {
+        entry = (al_host_history_entry_t){.kind = "exec", .status = "applied", .has_gen = true,
+                                         .gen = al_host_generation(host), .source = (char *)d->source};
+        snprintf(entry.ir_hash, sizeof(entry.ir_hash), "%s", d->base_ir_hash);
+        snprintf(entry.state_type_hash, sizeof(entry.state_type_hash), "%s", d->state_type_hash);
+        if (!al_host_history_prepare_exec(host, &entry, &journal, &err)) goto done;
     }
 
     al_domain_t *live = al_host_live_domain(host);
@@ -205,6 +202,7 @@ static void m_unit(al_host_t *host, const al_host_req_t *req, al_host_reply_t *r
     }
     if (r.kind != AL_GUARD_OK) {
         al_host_fault_describe(host, d->trap_sites, d->trap_site_count, &r, phase, &err.fault);
+        al_host_after_unit_trap(host, &r, snapshot != NULL, &err.fault);
         if (al_host_fault_is_timeout(&err.fault))
             al_host_error_set(&err, exec ? "E_EXEC_TIMEOUT" : "E_EVAL_TIMEOUT", "%s exceeded its deadline", phase);
         else
@@ -219,8 +217,11 @@ static void m_unit(al_host_t *host, const al_host_req_t *req, al_host_reply_t *r
                               err.fault.invariant[0] ? err.fault.invariant : "invariant check trapped");
         goto done;
     }
-    if (write_result(reply, d, c.result, &err) && exec)
-        uncertain = record_exec(host, d, &err) == AL_HOST_STORE_INDETERMINATE;
+    if (write_result(reply, d, c.result, &err) && exec) {
+        al_host_store_outcome_t o = al_host_history_publish(host, &entry, &journal, &err);
+        if (o != AL_HOST_STORE_VETO) al_host_mark_dirty(host);
+        uncertain = o == AL_HOST_STORE_INDETERMINATE;
+    }
     goto done;
 
 oom:
@@ -235,6 +236,7 @@ done:
             al_host_snapshot_discard(host, snapshot);
         }
     }
+    al_json_destroy(&journal);
     if (scratch) al_domain_destroy(scratch);
     free(imports);
     al_host_image_unload(host, image);

@@ -15,7 +15,10 @@ void al_domain_free(al_domain_t *domain, void *ptr);
 size_t al_domain_quota(const al_domain_t *domain); /* SIZE_MAX for unlimited */
 size_t al_domain_bytes(const al_domain_t *domain);
 size_t al_domain_count(const al_domain_t *domain);
-size_t al_domain_retain_only(al_domain_t *domain, void *const *keep, size_t n);
+/* Between invocations, keep the state blocks before releasing the rest.
+ * Without check_owner, ptr must be NULL or a payload of this domain. */
+void al_domain_keep_block(al_domain_t *domain, const void *ptr, bool check_owner);
+size_t al_domain_release_unkept(al_domain_t *domain);
 
 /* Element sizes and natural alignments are supplied by the verified layout.
  * Growth stages both new buffers before releasing either old buffer. */

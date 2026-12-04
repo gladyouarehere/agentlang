@@ -92,6 +92,13 @@ proof_4() (
     e2e_start "$counter/counter.al" --paused
     save_live
 
+    patch_fixture "$fixtures/patch_invariant_trap.al"
+    assert_patch_failure E_INVARIANT_VIOLATION rejected invariant
+    assert_field "$fault" kind invariant
+    assert_field "$fault" invariant_index 1
+    assert_field "$fault" invariant 'positive_ratio(in state)'
+    assert_site TRAP_DIV_ZERO positive_ratio '100 / (state.step_size - 1)'
+
     patch_fixture "$root/tests/e2e/counter/fixtures/patch_migrate_trap.al"
     assert_patch_failure E_MIGRATION_TRAP rejected migrate
     assert_site TRAP_INT_OVERFLOW "migrate CounterState#$(printf '%.8s' "$layout") -> CounterState" 'old.count + 9223372036854775807'

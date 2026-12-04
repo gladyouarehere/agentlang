@@ -59,20 +59,30 @@ fn live_run_measured_dt_reaches_the_cell() {
     let t = Tmp::new("measured");
     let Some(_) = start(&t, "launch_flags.al", &["--paused", "--tick-ms", "10", "--dt", "measured"])
         else { return skip_note() };
-    // A manual tick gives us a known preceding step. The first step after resume must clamp
-    // to 100 ms; time spent waiting for commands can only make the interval longer.
+    // DESIGN §7.2: a manual tick uses nominal dt and does not consume the first scheduled
+    // step, which also uses nominal dt even though the manual tick started long before it.
     t.json(&["tick", "flags"], 0);
     std::thread::sleep(Duration::from_millis(125));
     t.json(&["resume", "flags"], 0);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let dt = loop {
-        let v = t.json(&["state", "flags", "--path", "second_dt"], 0);
-        let dt = v["result"]["value"].as_f64().unwrap();
-        if dt != 0.0 { break dt; }
-        assert!(Instant::now() < deadline, "the resumed cell didn't record dt: {v}");
-        std::thread::sleep(Duration::from_millis(10));
+    let poll = |path: &str, done: &dyn Fn(f64) -> bool, what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let v = t.json(&["state", "flags", "--path", path], 0);
+            let dt = v["result"]["value"].as_f64().unwrap();
+            if done(dt) { break dt; }
+            assert!(Instant::now() < deadline, "{what}: {v}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     };
-    assert!((dt - 0.1).abs() < 1e-12, "expected clamped measured dt (0.1 s), got {dt} s");
+    let first = poll("second_dt", &|dt| dt != 0.0, "the resumed cell didn't record dt");
+    assert_eq!(first, 0.01, "expected the nominal dt (0.01 s) for the first scheduled step");
+    // Later scheduled steps see the measured interval since the previous step started. A pause
+    // longer than 10 × nominal makes the next interval clamp to 100 ms; waiting for commands can
+    // only make it longer. The clamp also bounds every other step, so the maximum is exactly it.
+    t.json(&["pause", "flags"], 0);
+    std::thread::sleep(Duration::from_millis(125));
+    t.json(&["resume", "flags"], 0);
+    poll("max_dt", &|dt| (dt - 0.1).abs() < 1e-12, "expected a clamped measured dt (0.1 s)");
     t.json(&["stop", "flags"], 0);
 }
 

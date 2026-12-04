@@ -30,6 +30,17 @@ static const char *build_dir;
 static char tmp_root[512];
 static unsigned dir_counter;
 
+static _Thread_local bool deny_realloc;
+void *__real_realloc(void *ptr, size_t size);
+void *__wrap_realloc(void *ptr, size_t size)
+{
+    if (deny_realloc) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    return __real_realloc(ptr, size);
+}
+
 static const char *fx(const char *name)
 {
     static char paths[8][1024];
@@ -2197,7 +2208,9 @@ static void test_trap_reclaim(void)
     ticks(h, 2);
     /* state block 104; items cap 8 (64 + 32); inner.extra cap 8 (64 + 32) */
     CHECK(al_domain_count(al_host_live_domain(h)) == 5 && al_domain_bytes(al_host_live_domain(h)) == 296);
+    deny_realloc = true; /* The trap must reclaim even if scratch allocation fails. */
     ticks(h, 1); /* grows inner.extra to 16 slots, fills a local arena, traps */
+    deny_realloc = false;
     reply_t r = inspect(h);
     EXPECT(r, is_str(&r, "result.status", "parked") && is_str(&r, "result.last_fault.trap", "TRAP_INDEX_OOB"));
     EXPECT(r, is_str(&r, "result.last_fault.function", "nest.step") && is_str(&r, "result.last_fault.expr", "probe[9]"));
@@ -3229,6 +3242,8 @@ static void test_forced_signals(void)
     EXPECT(r, is_str(&r, "error.details.fault.phase", "migrate") && is_null(&r, "error.details.fault.site"));
     EXPECT(r, flag(&r, "error.details.fault.tainted") && num(&r, "error.details.fault.tick") == 2 &&
               num(&r, "error.details.fault.gen") == 1);
+    EXPECT(r, !flag(&r, "error.details.fault.validation.valid") &&
+              is_str(&r, "error.details.fault.validation.reason", "invalid counts"));
     drop(&r);
     CHECK(rec_count("ev:activate") == 0 && rec_count("oncommit:patch") == 0);
     EXPECT_LAST(h, "patch:rejected:null:E_MIGRATION_TIMEOUT");
@@ -3238,6 +3253,8 @@ static void test_forced_signals(void)
     EXPECT(r, is_str(&r, "result.ir_hash", IR_F1) && num(&r, "result.tick") == 2);
     EXPECT(r, flag(&r, "result.tainted") && recommends_restart(&r));
     drop(&r);
+    ticks(h, 1);
+    CHECK(state_i64(h, "count") == 3);
     stop(&l);
 
     /* A forced step timeout parks the cell. */

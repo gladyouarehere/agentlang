@@ -114,6 +114,7 @@ typedef struct al_host_event {
      * reports a failure here, and calls al_host_stop_service when the outcome is
      * uncertain (DESIGN.md §7.8 "Publication"). NULL for every other event. */
     al_host_error_t *publish;
+    const al_json_t *journal_record; /* prepared exec record, when a store is configured */
 } al_host_event_t;
 
 typedef enum {
@@ -178,6 +179,11 @@ typedef struct al_host_store {
     void *user;
     /* Successful non-probation step. Report a manual batch failure in err; NULL for scheduled steps. */
     void (*after_step)(void *user, al_host_t *host, al_host_error_t *err);
+    /* Publish a validated recovery candidate at the live tick before installing it. */
+    bool (*publish_fault_restore)(void *user, al_host_t *host, const void *state, al_host_error_t *err);
+    void (*history_summary)(void *user, uint64_t *entries, uint64_t *last_seq);
+    bool (*prepare_exec)(void *user, al_host_t *host, const al_host_history_entry_t *entry,
+                         al_json_t *record, al_host_error_t *err);
 } al_host_store_t;
 
 /* ---- Configuration and life cycle ---------------------------------------- */
@@ -304,15 +310,24 @@ const char *const *al_host_grants(const al_host_t *host, uint32_t *count);
 size_t al_host_images_loaded(const al_host_t *host);
 bool al_host_tainted(const al_host_t *host);
 
+/* Validate the affected live state after a unit signal. Park if invalid and not
+ * about to be replaced by the unit's independent snapshot. */
+void al_host_after_unit_trap(al_host_t *host, const al_guard_result_t *result,
+                             bool restores_state, al_host_fault_t *fault);
+
 /* Clone the live state (E_STATE_INVALID if quarantined, E_OOM on allocation failure). */
 al_host_snapshot_t *al_host_snapshot_take(al_host_t *host, al_host_error_t *err);
 /* Make the snapshot the live state again; consumes it and allocates nothing. */
 void al_host_snapshot_restore(al_host_t *host, al_host_snapshot_t *snapshot);
 void al_host_snapshot_discard(al_host_t *host, al_host_snapshot_t *snapshot);
-/* Install a state built by the caller in its own domain (ownership passes on success). */
+/* Publish through the configured store, then install a state built in its own domain
+ * (ownership passes on success). */
 bool al_host_replace_state(al_host_t *host, void *state, al_domain_t *domain, al_host_error_t *err);
 /* Copies the entry, assigns seq and timestamp, notifies observers; returns 0 on allocation failure. */
 uint64_t al_host_history_append(al_host_t *host, const al_host_history_entry_t *entry);
+/* Prepares an exec record without publishing it; the caller owns the writer. */
+bool al_host_history_prepare_exec(al_host_t *host, al_host_history_entry_t *entry,
+                                  al_json_t *record, al_host_error_t *err);
 /* Like al_host_history_append for an entry whose success reply must wait for its journal
  * record (an applied exec): observers get event->publish = err and stop at the first one
  * that fills it. COMMITTED: published (or nobody journals). VETO: definitely not published;
@@ -320,7 +335,7 @@ uint64_t al_host_history_append(al_host_t *host, const al_host_history_entry_t *
  * service; err is set and no success or definite rollback may be replied. err must be
  * initialized and empty. */
 al_host_store_outcome_t al_host_history_publish(al_host_t *host, const al_host_history_entry_t *entry,
-                                                al_host_error_t *err);
+                                                const al_json_t *record, al_host_error_t *err);
 /* An uncertain journal outcome (DESIGN.md §7.8): stop serving without further mutations.
  * Later requests get E_SHUTTING_DOWN, no tick, shutdown checkpoint or destroy runs, and
  * al_host_should_exit reports AL_HOST_EXIT_FAULT. Called on the cell thread. */

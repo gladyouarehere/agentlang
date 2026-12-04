@@ -57,6 +57,27 @@ fn counter_builds_cleanly_with_each_compiler() {
     }
 }
 
+#[test]
+fn nested_blocks_and_calls_roundtrip_and_generate_at_the_syntax_limits() {
+    // Exercise the debug compiler with the CLI's typical main-thread stack, not libtest's 2 MiB.
+    std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(|| {
+        let source = format!(
+            "struct S {{ count: i64 }}
+             cell c {{ state: S; caps: []; }}
+             fn c.init() -> S {{ return S {{ count: 0 }}; }}
+             fn id(n: i64) -> i64 {{ return n; }}
+             fn c.step(inout s: S, dt: f64) -> void {{ {}s.count = {}1{}; {} }}",
+            "if true {".repeat(127), "id(".repeat(127), ")".repeat(127), "}".repeat(127),
+        );
+        let original = al_ir::finalize(&program(&source), None).unwrap();
+        let decoded = al_ir::parse(&original.ir_json).unwrap();
+        let generated = al_codegen_c::generate(&decoded, &al_codegen_c::GenOptions {
+            platform: al_check::Platform::base(), lineage: None, triple: "x86_64-unknown-linux-gnu",
+        }).unwrap();
+        assert_eq!(generated.ir_hash, original.ir_hash);
+    }).unwrap().join().unwrap();
+}
+
 fn writable_symbols(so: &std::path::Path) -> std::collections::BTreeSet<String> {
     let out = Command::new("objdump").arg("-t").arg(so).output().expect("objdump is required");
     assert!(out.status.success(), "objdump: {}", String::from_utf8_lossy(&out.stderr));
@@ -390,8 +411,7 @@ fn rebuilding_a_loaded_bundle_does_not_disturb_the_process() {
 fn compiler_failure_is_e_cc_failed_with_output() {
     let ir = program(COUNTER);
     let dir = TempDir::new("ccfail");
-    let cc = format!("{} -DAL_RT_ABI_VERSION=al_missing_helper", compilers()[0]);
-    let e = build(&ir, dir.path(), &cc, "-O2", &[]).unwrap_err();
+    let e = build(&ir, dir.path(), compilers()[0], "-O2", &["-DAL_RT_ABI_VERSION=al_missing_helper"]).unwrap_err();
     assert_eq!(e.code, "E_CC_FAILED");
     assert!(e.details["output"].as_str().unwrap().contains("AL_RT_ABI_VERSION"), "{}", e.details);
     assert!(!dir.path().join("manifest.json").exists(), "a failed build publishes nothing");
@@ -406,8 +426,7 @@ fn failed_rebuild_preserves_published_binary() {
     let binary = build(&ir, dir.path(), cc, "-O2", &[]).unwrap().binary;
     let before = std::fs::read(&binary).unwrap();
     let inode = std::fs::metadata(&binary).unwrap().ino();
-    let failing_cc = format!("{cc} -DAL_RT_ABI_VERSION=al_missing_helper");
-    let e = build(&ir, dir.path(), &failing_cc, "-O2", &[]).unwrap_err();
+    let e = build(&ir, dir.path(), cc, "-O2", &["-DAL_RT_ABI_VERSION=al_missing_helper"]).unwrap_err();
     assert_eq!(e.code, "E_CC_FAILED");
     assert!(e.details["output"].as_str().unwrap().contains("AL_RT_ABI_VERSION"));
     assert_eq!(std::fs::metadata(&binary).unwrap().ino(), inode);
@@ -446,6 +465,89 @@ fn unknown_profiles_are_unsupported() {
     let opts = BuildOptions { cc: Some(cc.into()), opt: "-Ofast".into(), ..BuildOptions::default() };
     let e = al_codegen_c::build_bundle(&ir, al_check::Platform::base(), dir.path(), &opts).unwrap_err();
     assert_eq!(e.code, "E_TARGET_UNSUPPORTED");
+}
+
+/// A known launcher named `ccache` that records each command it runs, one argument per line with
+/// a blank line after each command, and then runs it.
+fn logging_launcher(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let log = dir.join("invocations.log");
+    let launcher = dir.join("ccache");
+    std::fs::write(&launcher, format!("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done >> '{}'\necho >> '{}'\nexec \"$@\"\n",
+        log.display(), log.display())).unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (launcher, log)
+}
+
+/// The arguments of the logged compilation of `generated.c`, without the compiler program and the
+/// input and output arguments the builder appends.
+fn logged_compile_flags(log: &std::path::Path, cc: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(log).unwrap();
+    let mut compiles = text.split("\n\n").map(|c| c.lines().map(String::from).collect::<Vec<_>>())
+        .filter(|c| c.iter().any(|a| a == "generated.c"));
+    let argv = compiles.next().expect("the launcher ran the compilation");
+    assert!(compiles.next().is_none(), "one compilation per build");
+    assert_eq!(argv[0], cc);
+    let tail = ["-I.", "generated.c", "-o", "generated.so"];
+    assert_eq!(&argv[argv.len() - tail.len()..], tail);
+    argv[1..argv.len() - tail.len()].to_vec()
+}
+
+fn manifest_flags(dir: &std::path::Path) -> String {
+    let manifest: Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+    manifest["build"]["flags"].as_str().expect("manifest records build.flags").to_string()
+}
+
+#[test]
+fn compiler_arguments_are_admitted_and_recorded_whatever_carries_them() {
+    let ir = program(COUNTER);
+    let platform = al_check::Platform::base();
+    for cc in compilers() {
+        let tmp = TempDir::new("cc-args");
+        let (launcher, log) = logging_launcher(tmp.path());
+        let launched = format!("{} {cc}", launcher.display());
+
+        // A known launcher is not a compiler argument: the build stays qualified, and the manifest
+        // records exactly the arguments the compiler received.
+        let dir = tmp.path().join("launcher");
+        let opts = BuildOptions { cc: Some(launched.clone()), ..BuildOptions::default() };
+        let r = al_codegen_c::build_bundle(&ir, platform, &dir, &opts).unwrap_or_else(|e| panic!("{cc}: {e} {}", e.details));
+        assert!(r.stack.is_some(), "{cc}: a launcher keeps the build qualified");
+        assert_eq!(r.profile.cc, [launcher.display().to_string(), cc.to_string()]);
+        assert!(r.profile.args.is_empty());
+        let logged = logged_compile_flags(&log, cc);
+        assert_eq!(logged, r.flags, "{cc}");
+        assert_eq!(manifest_flags(&dir), logged.join(" "), "{cc}");
+        std::fs::remove_file(&log).unwrap();
+
+        // The same harmless flag through either carrier: a qualified build rejects it.
+        for (command, extra) in [(format!("{launched} -fno-inline"), vec![]), (launched.clone(), vec!["-fno-inline".to_string()])] {
+            let opts = BuildOptions { cc: Some(command.clone()), extra_cflags: extra.clone(), ..BuildOptions::default() };
+            let e = al_codegen_c::build_bundle(&ir, platform, &tmp.path().join("rejected"), &opts).unwrap_err();
+            assert_eq!(e.code, "E_TARGET_UNSUPPORTED", "{command} {extra:?}: {e}");
+            assert!(!tmp.path().join("rejected").exists(), "{command} {extra:?}: a rejected profile writes no bundle");
+        }
+        assert!(!log.exists() || !std::fs::read_to_string(&log).unwrap().contains("generated.c"), "{cc}: rejected before compiling");
+
+        // An unqualified build accepts it through either carrier and records it where it was used.
+        for (name, command, extra) in [("cc", format!("{launched} -fno-inline"), vec![]),
+            ("extra", launched.clone(), vec!["-fno-inline".to_string()])]
+        {
+            let _ = std::fs::remove_file(&log);
+            let dir = tmp.path().join(name);
+            let opts = BuildOptions { cc: Some(command.clone()), extra_cflags: extra, stack: StackPolicy::Unqualified, ..BuildOptions::default() };
+            let r = al_codegen_c::build_bundle(&ir, platform, &dir, &opts).unwrap_or_else(|e| panic!("{command}: {e} {}", e.details));
+            assert!(r.stack.is_none());
+            let logged = logged_compile_flags(&log, cc);
+            assert!(logged.iter().any(|f| f == "-fno-inline"), "{command}: {logged:?}");
+            assert_eq!(logged, r.flags, "{command}");
+            assert_eq!(manifest_flags(&dir), logged.join(" "), "{command}");
+            if name == "cc" {
+                assert_eq!(r.profile.args, ["-fno-inline"]);
+                assert_eq!(logged[0], "-fno-inline", "{command}: command arguments precede the fixed flags");
+            }
+        }
+    }
 }
 
 /// Compiles `source` into `dir/obj.so` with stack-usage reports, as the bundle builder does.
