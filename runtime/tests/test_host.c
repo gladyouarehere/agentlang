@@ -959,17 +959,22 @@ static void test_on_fault(void)
     reset_recorder();
     config(&cfg);
     cfg.on_fault = AL_ON_FAULT_RESTORE;
+    cfg.check_invariants = 2;
     cfg.store.fault_restore = st_fault_restore;
     al_host_config_add_observer(&cfg, &recorder);
     l = start(&cfg, "cell_flock_v1");
     al_host_t *h = l.h;
     ticks(h, 2);
-    patch_ok(h, "cell_flock_leak", IR_F7, IR_F1, "\"probation_ticks\":0");
+    patch_ok(h, "cell_flock_neg", IR_F9, IR_F1, "\"probation_ticks\":0");
+    /* The first invalid step is unchecked, so the fault occurs after the snapshot tick. */
+    ticks(h, 1);
+    CHECK(al_host_generation(h) == 2 && al_host_tick_count(h) == 3 && state_i64(h, "count") == -1);
     ticks(h, 1);
     reply_t r = inspect(h);
     EXPECT(r, is_str(&r, "result.status", "running") && num(&r, "result.generation") == 3);
     EXPECT(r, is_str(&r, "result.ir_hash", IR_F1) && num(&r, "result.tick") == 2);
-    EXPECT(r, is_str(&r, "result.last_fault.trap", "TRAP_INDEX_OOB"));
+    EXPECT(r, is_str(&r, "result.last_fault.kind", "invariant"));
+    EXPECT(r, num(&r, "result.last_fault.gen") == 2 && num(&r, "result.last_fault.tick") == 4);
     /* The faulted state is not kept as a snapshot; the restored one stays retained. */
     EXPECT(r, count(&r, "result.memory.snapshots") == 1 && num(&r, "result.memory.snapshots[0].gen") == 1);
     drop(&r);
@@ -1045,9 +1050,11 @@ static void test_rollback(void)
     expect_error(&r, "E_BAD_REQUEST");
     drop(&r);
 
-    /* Gen 3's snapshot is v1 at tick 8, count 10; v2 adds two per step. */
+    /* Gen 3's snapshot is v1 at tick 8, count 10, ahead of the live tick. */
+    CHECK(al_host_tick_count(h) == 6);
     r = call(h, "rollback", "{\"mode\":\"snapshot\",\"probation_ticks\":2}");
     EXPECT(r, ok(&r) && num(&r, "result.probation_ticks") == 2);
+    EXPECT(r, num(&r, "result.target_gen") == 3 && num(&r, "result.discarded_ticks") == 0);
     drop(&r);
     CHECK(state_i64(h, "count") == 12 && al_host_tick_count(h) == 10);
     r = call(h, "rollback", "{\"mode\":\"code\",\"probation_ticks\":2}");
@@ -2915,15 +2922,44 @@ static void test_park_spin_state(void)
  * raises a native signal: the guard's taint is process-wide. */
 static void test_forced_signals(void)
 {
-    /* A forced step timeout (the step never polls) taints the process. */
+    /* A forced migration timeout rejects the candidate before activation and taints the process. */
+    reset_recorder();
     al_host_config_t cfg;
     config(&cfg);
-    cfg.step_deadline_ms = 20;
-    live_host_t l = start(&cfg, "cell_counter_v1");
+    al_host_config_add_observer(&cfg, &recorder);
+    live_host_t l = start(&cfg, "cell_flock_v1");
     al_host_t *h = l.h;
+    ticks(h, 2);
+    char *before = state_text(h);
     reply_t r = inspect(h);
     EXPECT(r, !flag(&r, "result.tainted") && is_null(&r, "result.restart_advice"));
     drop(&r);
+    nevents = 0;
+    al_guard_set_grace(al_host_guard(h), 20);
+    r = patch(h, "cell_flock_migforced", IR_F4F, IR_F1, "\"deadline_ms\":20");
+    expect_error(&r, "E_MIGRATION_TIMEOUT");
+    EXPECT(r, !flag(&r, "error.details.rolled_back") && flag(&r, "error.details.fault.forced"));
+    EXPECT(r, is_str(&r, "error.details.fault.kind", "signal") &&
+              is_str(&r, "error.details.fault.trap", "TRAP_DEADLINE"));
+    EXPECT(r, is_str(&r, "error.details.fault.phase", "migrate") && is_null(&r, "error.details.fault.site"));
+    EXPECT(r, flag(&r, "error.details.fault.tainted") && num(&r, "error.details.fault.tick") == 2 &&
+              num(&r, "error.details.fault.gen") == 1);
+    drop(&r);
+    CHECK(rec_count("ev:activate") == 0 && rec_count("oncommit:patch") == 0);
+    EXPECT_LAST(h, "patch:rejected:null:E_MIGRATION_TIMEOUT");
+    expect_untouched(h, before, 1, 0);
+    free(before);
+    r = inspect(h);
+    EXPECT(r, is_str(&r, "result.ir_hash", IR_F1) && num(&r, "result.tick") == 2);
+    EXPECT(r, flag(&r, "result.tainted") && recommends_restart(&r));
+    drop(&r);
+    stop(&l);
+
+    /* A forced step timeout parks the cell. */
+    config(&cfg);
+    cfg.step_deadline_ms = 20;
+    l = start(&cfg, "cell_counter_v1");
+    h = l.h;
     patch_ok(h, "cell_counter_spin", IR_CS, IR_C1, "\"probation_ticks\":0");
     call_ok(h, "pause", NULL);
     al_guard_set_grace(al_host_guard(h), 20);
