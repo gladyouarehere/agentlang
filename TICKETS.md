@@ -101,6 +101,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-610494](.tickets/tk-610494.md) | done | high | bug | Compare enum and structured state correctly in the live conformance runner |  |
 | [tk-6a6f0b](.tickets/tk-6a6f0b.md) | done | high | bug | Update the measured-dt launcher test for the nominal first scheduled step |  |
 | [tk-4ab4ed](.tickets/tk-4ab4ed.md) | done | high | bug | Update live&#95;run&#95;measured&#95;dt&#95;reaches&#95;the&#95;cell for nominal first scheduled dt (tk-d6f45c) |  |
+| [tk-bd161d](.tickets/tk-bd161d.md) | done | high | bug | make test fails: bench/latency/Cargo.lock is stale after serde&#95;stacker/stacker were added to the compiler crates |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
