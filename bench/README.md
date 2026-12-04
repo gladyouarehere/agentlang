@@ -64,7 +64,7 @@ pairs are over the stated number of runs.
 |---|---|
 | `mode`, `elapsed_s`, `machine` | `quick` or `full`; wall time; CPU model, cores, OS, gcc / clang / rustc versions, commit |
 | `steady_state[]` | per workload × compiler: `result`, `result_matches_reference`, `ns_per_step` for `checked`, `no_overflow`, `no_bounds`, `no_backedge_safepoint`, `no_entry_check`, `unchecked`, `c_reference`; `ratio_vs_c`; `overhead_share` per check and `unattributed`; `budget_ratio`, `within_budget` |
-| `guard[]` | per compiler: `ns_per_call`, `budget_ns`, `within_budget` |
+| `guard[]` | per compiler: `ns_per_call` (thread CPU time), `wall_ns_per_call`, `budget_ns`, `within_budget`, `budget_basis`; with cpufreq also `cpu_mhz`, `cpu_max_mhz`, `cycles_per_call`, `ns_at_max_clock` |
 | `snapshot_clone[]` | per state size: `clone_ns_median`, `clone_ns_p95`, `clone_bytes` |
 | `patch_latency[]` | per kind (`code_only`, `migrating`) × state size: `phases_ms` for `verify`, `generate`, `compile`, `submit_to_commit`, `total`; `cli_patch_ms_median`; budget for code-only |
 | `pause[]` | per case (`code_only_full_p0`, `code_only_none_p0`, `code_only_full_p1`, `migrating_p0`, `migrating_p1`) × state size: `max_gap_ms`, `median_max_gap_ms`, `pause_ms` (= gap − tick period), budget up to 1 MiB |
@@ -82,6 +82,6 @@ document as the table again.
 | Item | Budget |
 |---|---|
 | Steady state | ≤ 1.5× the C reference on every workload |
-| Guard cost | ≤ 50 ns per guarded call |
+| Guard cost | ≤ 50 ns per guarded call at the CPU's maximum clock (cycles per call ÷ `cpuinfo_max_freq`; see [steady/NOTES.md](steady/NOTES.md#guard-cost)) |
 | Code-only patch | submit-to-commit ≤ 5 ms (the C compiler excluded) |
 | Pause | ≤ one tick period for states up to 1 MiB |
