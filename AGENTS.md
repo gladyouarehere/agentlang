@@ -82,7 +82,7 @@ This repository coordinates sequential and parallel work through `agenticket` (`
    ```
 4. Stay within the ticket's `## Owned Files`. Build files discover sources by wildcard, the host exposes an extension interface (methods, observers, flags), and command tables take one line per entry, so adding a file, a method, or a command should not require more than a one-line, declared touch in another ticket's files. If a shared touch is unavoidable, keep it minimal and document it in a ticket comment.
 5. Run all relevant verification commands before closing:
-   - Rust compiler/CLI: `cargo test --workspace` (inside `compiler/`)
+   - Rust compiler/CLI: `make test-compiler` from the repository root (builds the runtime host before running the Cargo workspace tests).
    - C17 runtime: `make -C runtime test asan check-compilers`
    - Everything, including conformance and E2E: `make test` and `make asan`
 6. Commit cleanly (never commit `target/`, `build/`, `.so`, `.o`, `.albundle/`, or temp sockets), then close the ticket with the commit hash:

@@ -263,7 +263,7 @@ Every `E_`, `W_` and `TRAP_` name of DESIGN.md (138 + 4 + 13) is emitted, and al
 | `guard.signals` | Partial | `test_guard.c:test_signals` (SEGV, BUS, FPE, ILL, ABRT twice each, real null and stack faults, mask restored, taint), `test_guard.c:test_unguarded_signal` | prior handler restored for every signal → `tk-ad9ea6` |
 | `guard.escalate` | Covered | `test_guard.c:test_signals` (poll-free loop → forced and tainted after deadline + grace) | — (best effort by design) |
 | `host.park` | Partial | `test_host.c:test_park` (state left mid-update, fault site, no further steps, resume refused then repaired, patch resumes) | parking by deadline and interrupt → `tk-395c9c` |
-| `host.tainted` | Partial | `test_host.c:test_tier2`, `test_host.c:test_invalid_state` | restart advice in `inspect` → `tk-395c9c` |
+| `host.tainted` | Covered | `test_host.c:test_basics`, `test_host.c:test_tier2`, `test_host.c:test_invalid_state` (no advice before taint; restart advice persists after rollback) | — |
 | `host.policy` | Partial | `test_host.c:test_park`, `test_host.c:test_on_fault` (`exit`; `restore` from snapshot) | no snapshot and no store parks → `tk-395c9c` |
 | `memory.domain` | Covered | `test_domain.c:alignments_and_destroy`, `test_domain.c:every_alignment`, `test_domain.c:quota_and_realloc`, `test_domain.c:overflow`, `test_domain.c:retain_only` | — |
 | `memory.arena-life` | Partial | `test_arena.c:test_model` (seeded ops vs slot model), `test_arena.c:test_retirement` (`0xfffffffd` → retired) | never-used/out-of-range probes; fixed 0,2 → 2,0 order → `tk-ad9ea6` |
