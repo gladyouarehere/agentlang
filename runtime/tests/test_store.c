@@ -556,6 +556,7 @@ typedef struct launch {
     const char *name; /* the stored cell's expected name (run <cell-name> --store); NULL: unchecked */
     bool restore, unit, restore_on_fault, grants_set;
     uint32_t keep, grant_count, checkpoint_every;
+    size_t mem_limit;
     const char *const *grants;
 } launch_t;
 
@@ -582,6 +583,7 @@ static bool try_open(session_t *se, const char *store, const launch_t *l, reply_
     cfg.tick_ms = 16;
     cfg.gen_dir = se->gen_dir.p;
     cfg.so_path = l->cell ? fx(l->cell) : NULL;
+    cfg.mem_limit = l->mem_limit;
     if (l->grants_set) {
         cfg.grants = l->grants;
         cfg.grant_count = l->grant_count;
@@ -2721,6 +2723,39 @@ static void test_committed_patch_grants(void)
     }
 }
 
+static void test_replay_oom(void)
+{
+    path_t store = new_dir("replay-oom");
+    session_t se;
+    open_ok(&se, store.p, &(launch_t){.cell = "cell_flock_empty"});
+    CHECK(patch_ok(se.h, "cell_flock_v2", IR_F2, IR_F1, 0) == 2);
+    reply_t c = commit_of(store.p, 2);
+    EXPECT(c, flag(&c, "migrated") && is_null(&c, "checkpoint"));
+    int64_t commit = num(&c, "seq");
+    drop(&c);
+    crash_session(&se);
+
+    size_t journal_len, anchor_len;
+    char *journal = slurp(journal_of(store.p), &journal_len);
+    char *anchor = slurp(ckpt(store.p, 2), &anchor_len);
+    /* With no arena buffers, 56 bytes fit the anchor but not the 64-byte migration root. */
+    reply_t r = open_fail(store.p, &(launch_t){.restore = true, .mem_limit = 56}, "E_OOM");
+    EXPECT(r, num(&r, "error.details.commit_id") == commit);
+    drop(&r);
+    expect_journal_bytes(store.p, journal, journal_len, "replay allocation failure");
+    CHECK(same_bytes(ckpt(store.p, 2), anchor, anchor_len));
+    expect_head(store.p, commit);
+    free(anchor);
+    free(journal);
+
+    open_ok(&se, store.p, &(launch_t){.restore = true, .mem_limit = 64});
+    r = report(&se);
+    EXPECT(r, num(&r, "store.checkpoint.seq") == 2 && num(&r, "store.replayed[0]") == commit);
+    drop(&r);
+    CHECK(al_host_generation(se.h) == 2 && state_i64(se.h, "total") == 0);
+    close_session(&se);
+}
+
 /* store.identity: (a) a damaged referenced object is neither replaced nor accepted;
  * an unreferenced leftover is replaced by a correct copy. (b) Two P -> P repairs under
  * one program hash are distinct artifacts. */
@@ -3345,6 +3380,7 @@ static void *cell_main(void *arg)
         {"default_dir", test_default_dir}, {"committed_patch_grants", test_committed_patch_grants},
         {"create_and_reopen", test_create_and_reopen}, {"result_anchors", test_result_anchors},
         {"replay", test_replay}, {"rollbacks", test_rollbacks}, {"snapshot_rollback", test_snapshot_rollback},
+        {"replay_oom", test_replay_oom},
         {"exec", test_exec}, {"exec_publication", test_exec_publication},
         {"history_summary", test_history_summary},
         {"publication_faults", test_publication_faults},

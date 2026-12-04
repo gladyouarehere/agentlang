@@ -1757,8 +1757,13 @@ static bool replay(al_store_t *s, al_host_t *host, size_t ci, loaded_t *cur, voi
             al_host_error_init(&merr);
             const char *why;
             if (!al_host_migrate(host, next.d, next.slots, *state, s->deadline_ms, &ns, &nd, &merr)) {
-                ok = lineage_broken(err, n, "migration", "replaying its migration failed: %s", merr.message);
-                if (merr.code) al_host_error_str(err, "migration_error", merr.code);
+                if (merr.code && strcmp(merr.code, "E_OOM") == 0) {
+                    ok = failf(err, merr.code, "%s", merr.message);
+                    al_host_error_u64(err, "commit_id", n->seq);
+                } else {
+                    ok = lineage_broken(err, n, "migration", "replaying its migration failed: %s", merr.message);
+                    if (merr.code) al_host_error_str(err, "migration_error", merr.code);
+                }
             } else if (!al_reflect_validate(next.d->types, next.d->state_type, ns, &why)) {
                 al_domain_destroy(nd);
                 ok = lineage_broken(err, n, "migration", "its replayed migration built an invalid state: %s", why);
