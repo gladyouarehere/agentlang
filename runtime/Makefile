@@ -52,6 +52,7 @@ objects += $(if $(SANITIZE),$(patsubst %.c,$(BUILD)/host/%.o,$(rt_sources)))
 all: $(archive) $(host) $(tools) $(profile)
 
 test: all $(tests) $(fixtures) $(fixture_host)
+	@awk 'sub(/^[[:space:]]*#[[:space:]]*include[[:space:]]*/, "") { sub(/>.*/, ">"); if ($$0 !~ /^<(float|stdatomic|stdbool|stddef|stdint)\.h>$$/) { print "abi_header_includes: unexpected " $$0; exit 1 } if (!seen[$$0]++) n++ } END { if (n != 5) { print "abi_header_includes: expected five headers"; exit 1 } }' include/agentlang_rt.h
 	@echo "standalone agentlang_rt.h ($(CC))"; \
 	printf '#include "agentlang_rt.h"\n' | $(CC) $(CPPFLAGS) -Iinclude $(CFLAGS) $(strict_cflags) -x c -c -o /dev/null -
 	@set -e; \
