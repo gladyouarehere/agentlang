@@ -9,10 +9,8 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
 | [tk-76f647](.tickets/tk-76f647.md) | open | high | task | &#91;v0.2 S6&#93; Prove the managed release boundary and recovery in real processes |  |
-| [tk-e8b7d7](.tickets/tk-e8b7d7.md) | in_progress | high | task | &#91;v0.2 S3&#93; Run the single-cell supervisor and commit ordinary source patches | claude-opus until 2026-12-04T23:33:25Z |
 | [tk-f2c1f7](.tickets/tk-f2c1f7.md) | open | high | task | &#91;v0.2 S7&#93; Qualify and document the integrated v0.2 release candidate |  |
-| [tk-cce88b](.tickets/tk-cce88b.md) | open | medium | task | &#91;v0.2 S5&#93; Ship a runnable two-principal demo and agent/operator runbook |  |
-| [tk-7bac92](.tickets/tk-7bac92.md) | open | medium | bug | managed&#95;host tests intermittently fail: ManagedHost::open returns Kind(WouldBlock) |  |
+| [tk-cce88b](.tickets/tk-cce88b.md) | in_progress | medium | task | &#91;v0.2 S5&#93; Ship a runnable two-principal demo and agent/operator runbook | claude until 2026-12-05T00:34:07Z |
 
 ## Closed tickets
 
@@ -102,6 +100,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-fe4fe6](.tickets/tk-fe4fe6.md) | done | high | task | &#91;v0.2 S0&#93; Run a managed host on an inherited stream without publishing a socket |  |
 | [tk-160b7e](.tickets/tk-160b7e.md) | done | high | task | &#91;v0.2 S5&#93; Reconcile interrupted submissions and restore acknowledged state without replay |  |
 | [tk-718612](.tickets/tk-718612.md) | done | high | task | &#91;v0.2 S4&#93; Enforce durable, proposal-scoped operator approval and denial |  |
+| [tk-e8b7d7](.tickets/tk-e8b7d7.md) | done | high | task | &#91;v0.2 S3&#93; Run the single-cell supervisor and commit ordinary source patches |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
@@ -172,6 +171,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-a3a566](.tickets/tk-a3a566.md) | done | medium | bug | Resolve an explicit socket path without scanning the runtime directory |  |
 | [tk-0ddeef](.tickets/tk-0ddeef.md) | done | medium | task | &#91;v0.2 S1&#93; Add explicit agent and operator clients with truthful JSON outcomes |  |
 | [tk-b416bf](.tickets/tk-b416bf.md) | done | medium | task | &#91;v0.2 S0&#93; Model approval, same-hash repairs and lost replies against durable outcomes |  |
+| [tk-7bac92](.tickets/tk-7bac92.md) | done | medium | bug | managed&#95;host tests intermittently fail: ManagedHost::open returns Kind(WouldBlock) |  |
 | [tk-0355a2](.tickets/tk-0355a2.md) | cancelled | low | idea | Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | cancelled | low | idea | Language: modules, generics &#38; second-class closures |  |
 | [tk-549aab](.tickets/tk-549aab.md) | cancelled | low | idea | Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |

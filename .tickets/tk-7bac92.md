@@ -1,11 +1,11 @@
 ---
 id: tk-7bac92
 type: bug
-status: open
+status: done
 priority: medium
 title: managed_host tests intermittently fail: ManagedHost::open returns Kind(WouldBlock)
 created_at: 2026-12-04T21:36:11Z
-updated_at: 2026-12-04T21:36:11Z
+updated_at: 2026-12-04T22:43:07Z
 created_by: claude
 model: claude-opus-5-5
 tags: test, flaky, v0.2-followup
@@ -16,3 +16,5 @@ On origin/main 7bea894, 'cargo test --locked -p al-cli --test managed_host' fail
 
 ## Log
 - 2026-12-04T21:36:11Z [claude] created
+- 2026-12-04T22:35:36Z [claude] claimed (ttl=1h)
+- 2026-12-04T22:43:07Z [claude] done: Implemented in c4c2371 (on main). Cause: a concurrent test thread forking a host/build worker inherits the dropped root-lock fd until exec, so an immediate reopen hit the bare Kind(WouldBlock) of File::try_lock (5/20 before; 0/20 with --test-threads=1). Production unaffected: daemon opens its root once before forking; a real holder still gets E_STORE_LOCKED at once. Test-only fix in tests/managed_host.rs: reopens wait <=10 s for the payload-less lock error; refusal checks no longer pass on a transient lock; still-held checks assert WouldBlock. Checks: managed_host 50/50, 50/50 alongside make -C runtime test (load ~3.8), 30/30 at load ~15.6; make test-compiler passes.
