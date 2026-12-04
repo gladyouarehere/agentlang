@@ -1,11 +1,11 @@
 ---
 id: tk-8dd4c2
 type: task
-status: open
+status: done
 priority: high
 title: Tests: independent IR hash vectors, manifest target checks and structured checker details (v0.1 audit, round 2)
 created_at: 2026-12-04T05:35:24Z
-updated_at: 2026-12-04T05:35:24Z
+updated_at: 2026-12-04T05:58:32Z
 created_by: claude
 tags: testing, v0.1, compiler
 depends_on:
@@ -32,3 +32,6 @@ compiler/crates/al-ir/tests/, compiler/crates/al-ir/src/wire/tests.rs, compiler/
 
 ## Log
 - 2026-12-04T05:35:24Z [claude] created
+- 2026-12-04T05:53:41Z [codex-ir-vectors] claimed (ttl=45m, pid=4030188)
+- 2026-12-04T05:55:29Z [codex-ir-vectors] note: The manifest parser validates the §6 IDL in isolation; its API does not receive ir.json. For the substitution case I will keep the forged projection IDL-valid and its ir_hash unchanged, test rejection at the IR decoder (both as the whole file and as extra projected data), and verify that decoding the real bytes reconstructs the original projection. This tests the artifact.manifest audit reading without adding a new bundle validation API.
+- 2026-12-04T05:58:32Z [codex-ir-vectors] done: Implemented in c685e2b536, merged into main; make test-compiler passed. Test names recorded on tk-b23522.

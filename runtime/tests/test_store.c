@@ -653,6 +653,49 @@ static reply_t report(const session_t *se)
 
 /* ---- 1. Layout, journal, restart from the store alone -------------------------------- */
 
+static void set_env(const char *key, const char *value)
+{
+    CHECK((value ? setenv(key, value, 1) : unsetenv(key)) == 0);
+}
+
+static void test_default_dir(void)
+{
+    path_t home = new_dir("home"), xdg = new_dir("xdg"), gen = new_dir("gen");
+    const char *home_env = getenv("HOME"), *xdg_env = getenv("XDG_STATE_HOME");
+    char *old_home = home_env ? strdup(home_env) : NULL, *old_xdg = xdg_env ? strdup(xdg_env) : NULL;
+    CHECK((!home_env || old_home) && (!xdg_env || old_xdg));
+    const struct { const char *xdg, *home, *dir; } cases[] = {
+        {xdg.p, home.p, P("%s/agentlang/cells/counter", xdg.p)},
+        {"relative", home.p, P("%s/.local/state/agentlang/cells/counter", home.p)},
+        {NULL, home.p, P("%s/.local/state/agentlang/cells/counter", home.p)},
+        {"relative", "relative", NULL}, {NULL, NULL, NULL},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        set_env("XDG_STATE_HOME", cases[i].xdg);
+        set_env("HOME", cases[i].home);
+        al_host_config_t cfg;
+        al_host_config_init(&cfg);
+        cfg.gen_dir = gen.p;
+        cfg.so_path = fx("cell_counter_v1");
+        al_host_error_t err;
+        al_host_error_init(&err);
+        al_store_t *s = al_store_open(&(al_store_options_t){0}, &cfg, &err);
+        if (cases[i].dir) {
+            CHECK(s && strcmp(al_store_dir(s), cases[i].dir) == 0);
+            CHECK(mode_of(cases[i].dir) == 0700 && mode_of(P("%s/artifacts", cases[i].dir)) == 0700 &&
+                  mode_of(P("%s/checkpoints", cases[i].dir)) == 0700);
+            al_store_close(s);
+        } else {
+            CHECK(!s && err.code && strcmp(err.code, "E_USAGE") == 0);
+        }
+    }
+    set_env("HOME", old_home);
+    set_env("XDG_STATE_HOME", old_xdg);
+    free(old_home);
+    free(old_xdg);
+    CHECK(rmdir(gen.p) == 0);
+}
+
 static void test_create_and_reopen(void)
 {
     path_t root = new_dir("create");
@@ -1608,6 +1651,15 @@ static void test_restore_twice(void)
 
 /* ---- 14. On-fault restore without a retained snapshot ---------------------------------- */
 
+static void expect_original_step_fault(al_host_t *h)
+{
+    reply_t r = call(h, "inspect", "{\"brief\":true}");
+    expect_ok(&r);
+    EXPECT(r, is_str(&r, "result.last_fault.trap", "TRAP_ASSERT") &&
+              is_str(&r, "result.last_fault.function", "unit_cell.step") && num(&r, "result.last_fault.tick") == 13);
+    drop(&r);
+}
+
 static void test_fault_restore(void)
 {
     path_t store = new_dir("fault-restore");
@@ -1620,8 +1672,10 @@ static void test_fault_restore(void)
     ticks(se.h, 1); /* the step traps at 17 */
     CHECK(al_host_status(se.h) == AL_HOST_RUNNING && state_i64(se.h, "amount") == 9);
     CHECK(al_host_tick_count(se.h) == 13);
+    expect_original_step_fault(se.h);
     reply_t r = journal_rec(store.p, -1);
     EXPECT(r, is_str(&r, "reason", "fault-restore") && num(&r, "tick") == 13 && num(&r, "seq") == 4);
+    EXPECT(r, num(&r, "commit") == commit_seq(store.p, 1));
     drop(&r);
     crash_session(&se);
     open_ok(&se, store.p, &(launch_t){.restore = true});
@@ -2253,6 +2307,7 @@ static void test_new_anchor_park(void)
         CHECK(al_host_status(se.h) == AL_HOST_PARKED);
         CHECK(state_i64(se.h, "amount") == 17 && al_host_tick_count(se.h) == 13);
         CHECK(journal_count(store.p) == records + 1);
+        expect_original_step_fault(se.h);
         reply_t r = journal_rec(store.p, -1);
         EXPECT(r, is_str(&r, "type", "fault") && num(&r, "tick") == 13);
         drop(&r);
@@ -2392,6 +2447,38 @@ static size_t granted_count(al_host_t *h, const char *want)
     if (want) EXPECT(r, n == 1 && is_str(&r, "result.caps.granted[0]", want));
     drop(&r);
     return n;
+}
+
+static void expect_clock_and_log(const reply_t *r, const char *path)
+{
+    const char *a = P("%s[0]", path), *b = P("%s[1]", path);
+    EXPECT(*r, count(r, path) == 2 && ((is_str(r, a, "clock") && is_str(r, b, "log")) ||
+                                       (is_str(r, a, "log") && is_str(r, b, "clock"))));
+}
+
+static void test_committed_patch_grants(void)
+{
+    path_t store = new_dir("patch-grants");
+    session_t se;
+    const char *const grants[] = {"log"};
+    open_ok(&se, store.p, &(launch_t){.cell = "cell_counter_v1", .grants = grants, .grant_count = 1, .grants_set = true});
+    granted_count(se.h, "log");
+    reply_t r = call(se.h, "patch", "{\"so_path\":\"%s\",\"ir_hash\":\"%s\",\"base_ir_hash\":\"%s\","
+                     "\"grant\":[\"clock\"],\"probation_ticks\":0}", fx("cell_counter_clock"), IR_CK, IR_C1);
+    expect_ok(&r);
+    drop(&r);
+    r = commit_of(store.p, 2);
+    expect_clock_and_log(&r, "grants");
+    drop(&r);
+    close_session(&se);
+    for (int restore = 1; restore >= 0; restore--) {
+        open_ok(&se, store.p, &(launch_t){.restore = restore != 0});
+        r = call(se.h, "inspect", NULL);
+        EXPECT(r, ok(&r) && is_str(&r, "result.ir_hash", IR_CK));
+        expect_clock_and_log(&r, "result.caps.granted");
+        drop(&r);
+        close_session(&se);
+    }
 }
 
 /* store.identity: (a) a damaged referenced object is neither replaced nor accepted;
@@ -2761,11 +2848,11 @@ static void test_store_torn_corrupt(void)
 }
 
 /* store.uncertain: an uncertain append of a record that is not a commit. */
-typedef enum { EV_EXEC, EV_FAULT, EV_CHECKPOINT } event_kind_t;
+typedef enum { EV_EXEC, EV_FAULT, EV_CHECKPOINT, EV_ATTEMPT } event_kind_t;
 
 static void uncertain_event(event_kind_t kind, const char *point, int mode, bool survives)
 {
-    static const char *const names[] = {"exec", "fault", "checkpoint"};
+    static const char *const names[] = {"exec", "fault", "checkpoint", "attempt"};
     path_t store = new_dir("uncertain-event");
     session_t se;
     bool unit = kind == EV_EXEC;
@@ -2787,6 +2874,11 @@ static void uncertain_event(event_kind_t kind, const char *point, int mode, bool
         arm(point, mode, 0);
         ticks(se.h, 1);
         CHECK(al_host_status(se.h) == AL_HOST_PARKED);
+    } else if (kind == EV_ATTEMPT) {
+        arm(point, mode, 0);
+        r = patch(se.h, "cell_counter_v3", IR_C3, IR_C2, 0); /* stale base, no reservation */
+        EXPECT(r, !ok(&r));
+        drop(&r);
     } else {
         ticks(se.h, 3);
         arm(point, mode, 0);
@@ -2816,11 +2908,15 @@ static void uncertain_event(event_kind_t kind, const char *point, int mode, bool
     reply_t last = journal_rec(store.p, -1);
     EXPECT(last, is_str(&last, "type", names[kind]) && num(&last, "seq") == 3);
     drop(&last);
-    if (!survives) drop_last_line(store.p);
+    if (!survives && kind == EV_ATTEMPT) {
+        const char *journal = journal_of(store.p);
+        CHECK(truncate(journal, size_of(journal) - 1) == 0); /* torn: no final newline */
+    } else if (!survives) drop_last_line(store.p);
 
     /* Reopen: the record exists iff its complete line survived. */
     open_ok(&se, store.p, &(launch_t){.restore = true, .unit = unit});
     r = report(&se);
+    if (kind == EV_ATTEMPT) EXPECT(r, has_warning(&r, "torn_tail") == !survives);
     if (kind == EV_EXEC) {
         EXPECT(r, count(&r, "store.skipped_exec") == (survives ? 1u : 0u) && num(&r, "store.checkpoint.seq") == 2);
     } else if (kind == EV_CHECKPOINT) {
@@ -2829,7 +2925,7 @@ static void uncertain_event(event_kind_t kind, const char *point, int mode, bool
     }
     drop(&r);
     if (kind == EV_CHECKPOINT) CHECK(state_i64(se.h, "count") == (survives ? 3 : 0));
-    if (kind == EV_EXEC) {
+    if (kind == EV_EXEC || kind == EV_ATTEMPT) {
         r = call(se.h, "history", NULL);
         EXPECT(r, count(&r, "result.entries") == (survives ? 2u : 1u));
         drop(&r);
@@ -2843,10 +2939,11 @@ static void uncertain_event(event_kind_t kind, const char *point, int mode, bool
 
 static void test_store_uncertain(void)
 {
-    for (event_kind_t kind = EV_EXEC; kind <= EV_CHECKPOINT; kind++) {
+    for (event_kind_t kind = EV_EXEC; kind <= EV_ATTEMPT; kind++) {
         uncertain_event(kind, "journal.append", AL_STORE_FAIL_AFTER, true);
         uncertain_event(kind, "journal.append", AL_STORE_FAIL_AFTER, false);
         uncertain_event(kind, "journal.sync", AL_STORE_FAIL, true);
+        uncertain_event(kind, "journal.sync", AL_STORE_FAIL_AFTER, true);
         uncertain_event(kind, "journal.sync", AL_STORE_FAIL_AFTER, false);
     }
 }
@@ -2914,6 +3011,7 @@ static void *cell_main(void *arg)
         const char *name;
         void (*fn)(void);
     } tests[] = {
+        {"default_dir", test_default_dir}, {"committed_patch_grants", test_committed_patch_grants},
         {"create_and_reopen", test_create_and_reopen}, {"result_anchors", test_result_anchors},
         {"replay", test_replay}, {"rollbacks", test_rollbacks}, {"snapshot_rollback", test_snapshot_rollback},
         {"exec", test_exec}, {"exec_publication", test_exec_publication},
