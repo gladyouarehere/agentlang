@@ -27,14 +27,14 @@ pub fn fetch_live(client: &mut Client) -> Result<Live, Failure> {
         let text = source["text"].as_str().unwrap_or_default();
         let ir = al_ir::parse(text.as_bytes())
             .map_err(|e| Failure::internal(format!("cannot decode the live program's ir.json: {e}")))?;
-        let local = pipeline::finalize(&ir)?.ir_hash;
-        if local != ir_hash {
+        let local = pipeline::finalize(&ir)?;
+        if local.ir_hash != ir_hash {
             return Err(Failure::internal("the live ir.json does not reproduce the live ir_hash")
-                .with_detail("live", json!(ir_hash)).with_detail("decoded", json!(local)));
+                .with_detail("live", json!(ir_hash)).with_detail("decoded", json!(local.ir_hash)));
         }
         let granted = inspect["caps"]["granted"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect())
             .unwrap_or_default();
-        return Ok(Live { ir, ir_hash, granted, generation: inspect["generation"].clone() });
+        return Ok(Live { cell_name: local.manifest.cell_name, ir, ir_hash, granted, generation: inspect["generation"].clone() });
     }
     Err(Failure::transport("the running program changed during every attempt to read it", json!({})))
 }

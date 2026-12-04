@@ -4,6 +4,7 @@ mod body;
 mod borrow;
 mod caps;
 mod consts;
+pub mod diff;
 mod migrate;
 mod own;
 mod patch;
@@ -400,6 +401,8 @@ codes![
     (E_INTERNAL, "Invalid compiler state", "The compiler could not encode or reconstruct the verified program.", "A live IR without a complete cell manifest.", "Report this with the base IR and patch; no update was produced."),
     (E_PATCH_CELL_MISMATCH, "Wrong patch target", "The patch must name the running cell.", "cell c { state: S; } / patch d base #12345678 {}", "Retarget the patch or select the correct process."),
     (E_PATCH_STALE_BASE, "Stale patch base", "Another program is running at this target.", "c@12345678 / patch c base #deadbeef {}", "Read the live source before updating the base anchor."),
+    (E_APPLY_BASE_REQUIRED, "Apply needs a base", "An edited program must identify the live source it was based on.", "apply counter edited.al", "Pass --base with the ir_hash returned by source --json when you fetched the program."),
+    (E_APPLY_MIGRATE_FILE, "Invalid apply migration file", "The migration file must be a patch against the same cell and base containing only migrate blocks.", "apply counter edited.al --migrate full-program.al", "Use the migration skeleton from the verifier and fill in the missing conversions."),
     (E_PATCH_REMOVE_UNKNOWN, "Unknown removal", "No definition with this name and kind exists at this point in the merge.", "fn keep() -> void {} / remove fn gone;", "Remove the directive or correct its name and kind."),
     (E_PATCH_INVARIANT_LIST, "Conflicting invariant edits", "A patch may clear invariants once or replace them, not both.", "invariant: true; / remove invariants; invariant: false;", "Keep just the clear or the replacement invariants."),
     (E_PATCH_NOOP, "Patch changes nothing", "The merged program is identical to its base and no migration was supplied.", "c@12345678 / patch c base #12345678 {}", "Change a definition or supply a state repair."),

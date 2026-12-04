@@ -1,0 +1,286 @@
+#!/bin/sh
+. "${E2E_LIB:-../lib}/common.sh"
+e2e_init
+
+live_fingerprint() {
+    al inspect "$1" --brief
+    assert_exit 0
+    for field in ir_hash generation tick; do
+        json_field "$AL_OUT" "result.$field" || return 1
+    done
+    al state "$1"
+    assert_exit 0
+    json_field "$AL_OUT" result.value || return 1
+    al history "$1"
+    assert_exit 0
+    json_field "$AL_OUT" result.entries
+}
+
+remember_live() {
+    before=$(live_fingerprint "$first") || e2e_fail 'reading live generation'
+}
+
+assert_unchanged() {
+    after=$(live_fingerprint "$first") || e2e_fail 'reading live generation'
+    [ "$after" = "$before" ] || e2e_fail "$1 changed the live generation, state or history"
+}
+
+source_to() {
+    "$AGENTLANG" source "$1" > "$2" || e2e_fail "reading source from $1"
+}
+
+checked_hash() {
+    al check "$1"
+    assert_exit 0
+    json_field "$AL_OUT" result.ir_hash
+}
+
+assert_state() {
+    al state "$1" --path "$2"
+    assert_exit 0
+    assert_field "$AL_OUT" result.value "$3"
+}
+
+migration_fix() {
+    printf '%s' "$AL_OUT" | python3 -c '
+import json, sys
+fixes = [f["replacement"] for d in json.load(sys.stdin)["diagnostics"]
+         if d["code"] == sys.argv[1] for f in d["fixes"]
+         if f["replacement"].lstrip().startswith("patch ")]
+if len(fixes) != 1:
+    sys.exit(f"expected one reusable migration patch, got {fixes!r}")
+sys.stdout.write(fixes[0])
+' "$1" > "$2" || e2e_fail "missing migration fix for $1: $AL_OUT"
+}
+
+assert_conversion() {
+    printf '%s' "$AL_OUT" | python3 -c '
+import json, sys
+plan = json.load(sys.stdin)["result"]["migration"]["plan"]
+if not any((s["from_type"], s["to_type"], s["kind"]) == (sys.argv[1], sys.argv[1], sys.argv[2])
+           for s in plan):
+    sys.exit(f"expected {sys.argv[2]} conversion of {sys.argv[1]} in {plan!r}")
+' "$1" "$2" || e2e_fail "missing migration conversion: $AL_OUT"
+}
+
+e2e_start counter.al --paused
+first=$E2E_ID
+base_source=$E2E_TMP/base.al
+al source counter
+assert_exit 0
+original=$(json_field "$AL_OUT" result.ir_hash)
+original_prefix=$(printf '%.8s' "$original")
+source_to counter "$base_source"
+[ "$(checked_hash "$base_source")" = "$original" ] || e2e_fail 'source does not reproduce base hash'
+
+# Two editors start at the same source. The first removes a helper and the last invariant,
+# changes step, and puts a new helper first; a patch merge instead appends the new helper.
+sed 's/s\.count + s\.step_size/s.count + 2 * s.step_size/' "$base_source" > "$E2E_TMP/second-edit.al"
+sed -e '/^[[:space:]]*invariant:/d' -e '/^fn legacy(/,$d' \
+    -e 's/s\.count + s\.step_size/s.count + increment(s.step_size)/' \
+    "$base_source" > "$E2E_TMP/edited-body.al"
+cat > "$E2E_TMP/helper.al" <<'AL'
+fn increment(step: i64) -> i64 {
+    return step * 3;
+}
+AL
+cat "$E2E_TMP/helper.al" "$E2E_TMP/edited-body.al" > "$E2E_TMP/edited.al"
+cat "$E2E_TMP/edited-body.al" "$E2E_TMP/helper.al" > "$E2E_TMP/merge-order.al"
+merge_hash=$(checked_hash "$E2E_TMP/merge-order.al") || exit 1
+edited_hash=$(checked_hash "$E2E_TMP/edited.al") || exit 1
+[ "$merge_hash" != "$edited_hash" ] || e2e_fail 'order must affect the edited hash'
+
+al tick counter 4
+assert_exit 0
+assert_state counter count 4
+remember_live
+al apply counter "$E2E_TMP/edited.al"
+assert_exit 2
+assert_field "$AL_OUT" error.code E_APPLY_BASE_REQUIRED
+assert_field "$AL_OUT" error.details.ir_hash "$original"
+
+# A pure reorder cannot be applied, even though its ir_hash differs.
+{
+    sed -n '/^fn legacy(/,$p' "$base_source"
+    sed '/^fn legacy(/,$d' "$base_source"
+} > "$E2E_TMP/reordered.al"
+al apply counter "$E2E_TMP/reordered.al" --base "#$original"
+assert_exit 1
+assert_field "$AL_OUT" error.code E_PATCH_NOOP
+
+emitted=$E2E_TMP/dry-run.patch.al
+al apply counter "$E2E_TMP/edited.al" --base "#$original" --dry-run --emit-patch "$emitted" --grant log
+assert_exit 0
+assert_field "$AL_OUT" result.changed '["counter.step"]'
+assert_field "$AL_OUT" result.added '["increment"]'
+assert_field "$AL_OUT" result.removed '["legacy"]'
+assert_field "$AL_OUT" result.reordered true
+assert_field "$AL_OUT" result.ir_hash "$merge_hash"
+assert_unchanged 'dry-run or rejected edit'
+al fmt "$emitted" --check
+assert_exit 0
+grep -Eq '^[[:space:]]*remove invariants;$' "$emitted" || e2e_fail 'emitted patch inherited the last invariant'
+
+al apply counter "$E2E_TMP/edited.al" --base "#$original_prefix" --grant log \
+    --probation-ticks 2 --deadline-ms 1000 --snapshot full --note 'edited step' \
+    --emit-patch "$E2E_TMP/committed.patch.al"
+assert_exit 0
+assert_field "$AL_OUT" result.ir_hash "$merge_hash"
+assert_field "$AL_OUT" result.probation_ticks 2
+cmp -s "$emitted" "$E2E_TMP/committed.patch.al" || e2e_fail 'dry-run and committed patches differ'
+assert_state counter count 10
+al tick counter 1
+assert_exit 0
+assert_state counter count 13
+al inspect counter --brief
+assert_exit 0
+assert_field "$AL_OUT" result.caps.granted '["log"]'
+al history counter
+assert_exit 0
+assert_field "$AL_OUT" result.entries.1.note 'edited step'
+
+remember_live
+al apply counter "$E2E_TMP/second-edit.al" --base "#$original_prefix"
+assert_exit 1
+assert_field "$AL_OUT" error.code E_PATCH_STALE_BASE
+assert_field "$AL_OUT" error.details.expected "$merge_hash"
+assert_field "$AL_OUT" error.details.actual "$original_prefix"
+# Staleness wins even if the edited source cannot be read.
+al apply counter "$E2E_TMP/nonexistent.al" --base "#$original" --dry-run
+assert_exit 1
+assert_field "$AL_OUT" error.code E_PATCH_STALE_BASE
+al apply counter "$E2E_TMP/second-edit.al"
+assert_exit 2
+assert_field "$AL_OUT" error.code E_APPLY_BASE_REQUIRED
+assert_field "$AL_OUT" error.details.ir_hash "$merge_hash"
+assert_unchanged 'stale or unanchored edit'
+
+# The emitted patch is a normal patch, replayed against a second process at the identical base.
+e2e_start counter.al --paused
+replay=$E2E_ID
+al patch "$replay" "$emitted" --grant log
+assert_exit 0
+assert_field "$AL_OUT" result.ir_hash "$merge_hash"
+source_to "$first" "$E2E_TMP/current.al"
+source_to "$replay" "$E2E_TMP/replayed.al"
+cmp -s "$E2E_TMP/current.al" "$E2E_TMP/replayed.al" || e2e_fail 'replayed source differs'
+[ "$(checked_hash "$E2E_TMP/current.al")" = "$merge_hash" ] || e2e_fail 'live source does not round-trip in merge order'
+e2e_stop "$replay"
+
+# A comment on an unchanged statement still produces a new generation (without migrating).
+sed '/^    s\.count =/i\    // Keep counting after the swap.' "$E2E_TMP/current.al" > "$E2E_TMP/comment.al"
+comment_hash=$(checked_hash "$E2E_TMP/comment.al") || exit 1
+[ "$comment_hash" != "$merge_hash" ] || e2e_fail 'comment edit must change the hash'
+al apply "$first" "$E2E_TMP/comment.al" --assume-current --snapshot none --probation-ticks 0
+assert_exit 0
+assert_field "$AL_OUT" result.changed '["counter.step"]'
+assert_field "$AL_OUT" result.reordered false
+assert_field "$AL_OUT" result.ir_hash "$comment_hash"
+assert_field "$AL_OUT" result.migrated false
+assert_state "$first" count 13
+source_to "$first" "$E2E_TMP/current.al"
+grep -Fq '// Keep counting after the swap.' "$E2E_TMP/current.al" || e2e_fail 'live source lost the comment'
+
+# Moving an active enum variant's discriminant needs a derived migration, not a file.
+al inspect "$first" --brief
+assert_exit 0
+before_enum=$(json_field "$AL_OUT" result.state_type_hash)
+sed '/^    Waiting,/i\    Paused,' "$E2E_TMP/current.al" > "$E2E_TMP/enum.al"
+al apply "$first" "$E2E_TMP/enum.al" --base "#$comment_hash" --probation-ticks 0
+assert_exit 0
+assert_field "$AL_OUT" result.migrated true
+assert_conversion Phase derived-enum
+migration_base=$(json_field "$AL_OUT" result.ir_hash)
+from_hash=$(json_field "$AL_OUT" result.state_type_hash)
+assert_state "$first" phase Running
+assert_state "$first" count 13
+source_to "$first" "$E2E_TMP/current.al"
+
+# A changed cell is not a patch. An incompatible root conversion generates a deliberately
+# incomplete migration file: the exact file fails until its missing values are supplied.
+sed -e 's/^cell counter /cell other /' -e 's/^fn counter\./fn other./' "$E2E_TMP/current.al" > "$E2E_TMP/other.al"
+al apply "$first" "$E2E_TMP/other.al" --base "#$migration_base"
+assert_exit 1
+assert_field "$AL_OUT" error.code E_PATCH_CELL_MISMATCH
+
+root_edit=$E2E_TMP/root-edit.al
+root_skeleton=$E2E_TMP/root-skeleton.al
+root_fix=$E2E_TMP/root-fix.al
+sed -e 's/^    step_size: i64,/    step_size: i32,\n    limit: i64,/' \
+    -e 's/step_size: 1,/step_size: 1, limit: 99,/' \
+    -e 's/increment(s\.step_size)/increment(cast<i64>(s.step_size))/' \
+    "$E2E_TMP/current.al" > "$root_edit"
+remember_live
+al apply "$first" "$root_edit" --base "#$migration_base"
+assert_exit 1
+assert_field "$AL_OUT" error.code E_PATCH_MISSING_MIGRATE
+migration_fix E_PATCH_MISSING_MIGRATE "$root_skeleton"
+grep -Fq "migrate CounterState#$from_hash -> CounterState (old)" "$root_skeleton" || e2e_fail 'migration fix did not anchor the old state layout'
+for field in step_size limit; do
+    grep -Eq "^[[:space:]]*//.*$field" "$root_skeleton" || e2e_fail "migration fix did not name $field"
+done
+grep -Fq '..old' "$root_skeleton" || e2e_fail 'migration fix omitted how to carry unchanged fields'
+al apply "$first" "$root_edit" --base "#$migration_base" --migrate "$root_skeleton"
+assert_exit 1
+assert_field "$AL_OUT" error.code E_MISSING_FIELD
+
+sed 's/return CounterState {/return CounterState { step_size: cast<i32>(old.step_size), limit: 50,/' \
+    "$root_skeleton" > "$root_fix"
+sed 's/^patch counter /patch other /' "$root_fix" > "$E2E_TMP/wrong-cell.al"
+sed "/^patch counter /s/#$migration_base/#$original/" "$root_fix" > "$E2E_TMP/wrong-base.al"
+sed '/^patch counter /a\    fn extra() -> i64 { return 1; }' "$root_fix" > "$E2E_TMP/mixed.al"
+for invalid in "$E2E_TMP/wrong-cell.al" "$E2E_TMP/wrong-base.al" "$E2E_TMP/mixed.al" "$base_source"; do
+    al apply "$first" "$root_edit" --base "#$migration_base" --migrate "$invalid"
+    assert_exit 1
+    assert_field "$AL_OUT" error.code E_APPLY_MIGRATE_FILE
+done
+sed "s/CounterState#$from_hash/CounterState#$before_enum/" "$root_fix" > "$E2E_TMP/wrong-type.al"
+al apply "$first" "$root_edit" --base "#$migration_base" --migrate "$E2E_TMP/wrong-type.al"
+assert_exit 1
+assert_field "$AL_OUT" error.code E_PATCH_HASH_MISMATCH
+assert_unchanged 'failed migration check'
+
+al apply "$first" "$root_edit" --base "#$migration_base" --migrate "$root_fix" --probation-ticks 0
+assert_exit 0
+assert_field "$AL_OUT" result.migrated true
+assert_conversion CounterState user
+nested_base=$(json_field "$AL_OUT" result.ir_hash)
+assert_state "$first" limit 50
+assert_state "$first" step_size 1
+assert_state "$first" count 13
+source_to "$first" "$E2E_TMP/current.al"
+
+# Both independently underivable nested conversions must be present in the generated fix.
+nested_edit=$E2E_TMP/nested-edit.al
+nested_skeleton=$E2E_TMP/nested-skeleton.al
+sed -e 's/^    reading: i64,/    reading: i32,/' -e 's/^    code: i64,/    code: u32,/' \
+    -e 's/reading: 41/reading: 141/' -e 's/code: 23/code: 123/' \
+    "$E2E_TMP/current.al" > "$nested_edit"
+remember_live
+al apply "$first" "$nested_edit" --base "#$nested_base"
+assert_exit 1
+assert_field "$AL_OUT" error.code E_MIGRATE_UNDERIVABLE
+migration_fix E_MIGRATE_UNDERIVABLE "$nested_skeleton"
+al apply "$first" "$nested_edit" --base "#$nested_base" --migrate "$nested_skeleton"
+assert_exit 1
+assert_field "$AL_OUT" error.code E_MISSING_FIELD
+assert_unchanged 'failed nested migration check'
+sed -e 's/return Meter {/return Meter { reading: cast<i32>(old.reading),/' \
+    -e 's/return Tag {/return Tag { code: cast<u32>(old.code),/' \
+    "$nested_skeleton" > "$E2E_TMP/nested-fix.al"
+al apply "$first" "$nested_edit" --base "#$nested_base" --migrate "$E2E_TMP/nested-fix.al" --probation-ticks 0
+assert_exit 0
+assert_field "$AL_OUT" result.migrated true
+assert_conversion CounterState derived-struct
+assert_conversion Meter user
+assert_conversion Tag user
+assert_state "$first" meter.reading 41
+assert_state "$first" meter.valid true
+assert_state "$first" tag.code 23
+assert_state "$first" tag.rank 7
+al tick "$first" 1
+assert_exit 0
+assert_state "$first" count 16
+
+e2e_stop "$first"
+e2e_assert_clean
