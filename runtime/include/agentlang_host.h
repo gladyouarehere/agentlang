@@ -110,6 +110,10 @@ typedef struct al_host_event {
     uint64_t gen;
     int status;
     const al_host_fault_t *fault;
+    /* HISTORY event of al_host_history_publish: an observer that journals the entry
+     * reports a failure here, and calls al_host_stop_service when the outcome is
+     * uncertain (DESIGN.md §7.8 "Publication"). NULL for every other event. */
+    al_host_error_t *publish;
 } al_host_event_t;
 
 typedef enum {
@@ -304,6 +308,18 @@ void al_host_snapshot_discard(al_host_t *host, al_host_snapshot_t *snapshot);
 bool al_host_replace_state(al_host_t *host, void *state, al_domain_t *domain, al_host_error_t *err);
 /* Copies the entry, assigns seq and timestamp, notifies observers; returns 0 on allocation failure. */
 uint64_t al_host_history_append(al_host_t *host, const al_host_history_entry_t *entry);
+/* Like al_host_history_append for an entry whose success reply must wait for its journal
+ * record (an applied exec): observers get event->publish = err and stop at the first one
+ * that fills it. COMMITTED: published (or nobody journals). VETO: definitely not published;
+ * the entry is removed again and err says why. INDETERMINATE: an observer stopped the
+ * service; err is set and no success or definite rollback may be replied. err must be
+ * initialized and empty. */
+al_host_store_outcome_t al_host_history_publish(al_host_t *host, const al_host_history_entry_t *entry,
+                                                al_host_error_t *err);
+/* An uncertain journal outcome (DESIGN.md §7.8): stop serving without further mutations.
+ * Later requests get E_SHUTTING_DOWN, no tick, shutdown checkpoint or destroy runs, and
+ * al_host_should_exit reports AL_HOST_EXIT_FAULT. Called on the cell thread. */
+void al_host_stop_service(al_host_t *host);
 const al_host_history_entry_t *al_host_history(const al_host_t *host, size_t *count);
 void al_host_mark_dirty(al_host_t *host);
 bool al_host_dirty_since_parent(const al_host_t *host);

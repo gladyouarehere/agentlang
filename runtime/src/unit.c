@@ -144,16 +144,16 @@ static bool write_result(al_host_reply_t *reply, const al_unit_descriptor_t *d,
     return false;
 }
 
-static void record_exec(al_host_t *host, const al_unit_descriptor_t *d, al_host_error_t *err)
+/* The success reply waits for the exec record (DESIGN.md §7.8 "Publication"). */
+static al_host_store_outcome_t record_exec(al_host_t *host, const al_unit_descriptor_t *d, al_host_error_t *err)
 {
     al_host_history_entry_t entry = {.kind = "exec", .status = "applied", .has_gen = true,
                                      .gen = al_host_generation(host), .source = (char *)d->source};
     snprintf(entry.ir_hash, sizeof(entry.ir_hash), "%s", d->base_ir_hash);
     snprintf(entry.state_type_hash, sizeof(entry.state_type_hash), "%s", d->state_type_hash);
-    if (al_host_history_append(host, &entry))
-        al_host_mark_dirty(host);
-    else
-        al_host_error_set(err, "E_OOM", "cannot record the exec in history");
+    al_host_store_outcome_t o = al_host_history_publish(host, &entry, err);
+    if (o != AL_HOST_STORE_VETO) al_host_mark_dirty(host);
+    return o;
 }
 
 static void m_unit(al_host_t *host, const al_host_req_t *req, al_host_reply_t *reply, void *user)
@@ -176,6 +176,7 @@ static void m_unit(al_host_t *host, const al_host_req_t *req, al_host_reply_t *r
     al_host_snapshot_t *snapshot = NULL;
     al_domain_t *scratch = NULL;
     al_fnptr_t *imports = NULL;
+    bool uncertain = false;
     al_host_image_t *image = al_host_image_load(host, path, AL_UNIT_DESCRIBE_SYMBOL, &err);
     if (!image) goto done;
     const al_unit_descriptor_t *d = al_host_image_descriptor(image);
@@ -218,14 +219,16 @@ static void m_unit(al_host_t *host, const al_host_req_t *req, al_host_reply_t *r
                               err.fault.invariant[0] ? err.fault.invariant : "invariant check trapped");
         goto done;
     }
-    if (write_result(reply, d, c.result, &err) && exec) record_exec(host, d, &err);
+    if (write_result(reply, d, c.result, &err) && exec)
+        uncertain = record_exec(host, d, &err) == AL_HOST_STORE_INDETERMINATE;
     goto done;
 
 oom:
     al_host_error_set(&err, "E_OOM", "cannot allocate unit resources");
 done:
     if (snapshot) {
-        if (err.code) {
+        /* An uncertain record allows no definite rollback: the service has stopped. */
+        if (err.code && !uncertain) {
             al_host_snapshot_restore(host, snapshot);
             al_host_error_bool(&err, "restored", true);
         } else {
