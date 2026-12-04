@@ -69,11 +69,21 @@ block "$skill" live-edit
 assert_counter 2 0 41
 block "$skill" park
 assert_field "$(cat "$work/fault.json")" error.code E_STEP_TRAP
+# A failed tick is not transactional (DESIGN.md §7.5): no step completed, the
+# trapped step did not advance the tick, and the cell is parked on that state.
+assert_field "$(cat "$work/fault.json")" error.details.ticks_run 0
+assert_field "$(cat "$work/fault.json")" error.details.fault.tick 1
 assert_field "$parked" result.status parked
 assert_field "$parked" result.tick 1
 assert_field "$parked" result.last_fault.trap TRAP_INT_OVERFLOW
 assert_field "$parked" result.last_fault.function counter.step
 assert_field "$parked" result.last_fault.expr 's.count + 2'
+al state counter --path count; assert_exit 0
+assert_field "$AL_OUT" result.value 9223372036854775807
+assert_field "$parked" result.generation 2
+al history counter; assert_exit 0 # the block's exec is still the newest entry: no fault entry, no rollback
+assert_field "$AL_OUT" result.entries.-1.kind exec
+assert_field "$AL_OUT" result.entries.-1.gen 2
 block "$skill" repair
 assert_field "$resumed" result.status running
 block README.md cleanup
