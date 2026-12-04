@@ -977,6 +977,8 @@ static void ring_push(al_host_t *host, gen_rec_t rec, bool notify)
     }
 }
 
+/* --snapshots N counts retained snapshots, newest first; a generation without one is a gap that
+ * evicts nothing (DESIGN.md §7.6, A41). */
 static void apply_snapshot_budget(al_host_t *host)
 {
     uint32_t kept = 0;

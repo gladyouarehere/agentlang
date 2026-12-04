@@ -636,6 +636,81 @@ fn arena_elements_are_migrated_even_when_the_root_hash_is_unchanged() {
 }
 
 #[test]
+fn handles_retarget_through_derived_composite_element_conversions() {
+    use MigrationKind::*;
+    // §4.9 rule 3: `M(Option<Particle>, Option<Grain>)` is derived from the `Particle -> Grain` block,
+    // so handles to the optional elements are retargeted with the arena (and copy their bits).
+    let case = Case::load("arena_retargets_optional_handles");
+    let outcome = case.verify();
+    root(&outcome, &case.live, DerivedStruct);
+    let plan = outcome.plan.as_ref().unwrap();
+    assert_eq!(ordered_steps(plan), [
+        ("Particle", "Grain", User),
+        ("Option<Particle>", "Option<Grain>", Option),
+        ("Arena<Option<Particle>>", "Arena<Option<Grain>>", Arena),
+        ("Handle<Option<Particle>>", "Handle<Option<Grain>>", Handle),
+        ("i64", "i64", Identity),
+        ("bool", "bool", Identity),
+        ("ArenaState", "ArenaState", DerivedStruct),
+    ]);
+    assert_eq!(outcome.migrations.iter().map(|m| m.plan_index).collect::<Vec<_>>(), [0]);
+
+    // Without the block the element map is not defined; the handle failure names the element's cause.
+    let patch = format!("{}}}", case.source.split_once("    migrate Particle#").unwrap().0);
+    let outcome = case.live.verify(&patch, &case.file, &[]);
+    let details = &rejected(&outcome, "E_MIGRATE_UNDERIVABLE").details;
+    let causes = details["causes"].as_array().unwrap();
+    assert!(causes.contains(&json!({"from_type":"Handle<Option<Particle>>", "to_type":"Handle<Option<Grain>>"})), "{details}");
+    assert!(causes.contains(&json!({"from_type":"Particle", "to_type":"Grain",
+        "added_fields":["weight"], "removed_fields":["mass"], "retyped_fields":[]})), "{details}");
+
+    // A handle inside its own renamed element: the element conversion reaches the pair that is still
+    // being derived, which counts as defined because the handle conversion never runs it.
+    let live = Live::new(r#"
+struct Node { mass: i64, next: Handle<Option<Node>> }
+struct State { nodes: Arena<Option<Node>>, head: Option<Handle<Option<Node>>> }
+cell c { state: State; caps: []; }
+fn c.init() -> State { return State { nodes: arena_new(), head: None }; }
+fn c.step(inout s: State, dt: f64) -> void {}
+"#, "linked.al");
+    let renamed = r#"patch c base #{{ir_hash}} {
+        struct Link { weight: i64, next: Handle<Option<Link>> }
+        struct State { nodes: Arena<Option<Link>>, head: Option<Handle<Option<Link>>> }
+        fn c.init() -> State { return State { nodes: arena_new(), head: None }; }
+        MIGRATE
+    }"#;
+    for body in ["return Link { weight: old.mass, next: migrate(in old.next) };",
+        "return Link { weight: old.mass, next: old.next };"] {
+        let migrate = format!("migrate Node#{{{{type_hash:Node}}}} -> Link (old) {{ {body} }}");
+        let patch = live.template(&renamed.replace("MIGRATE", &migrate));
+        let outcome = live.verify(&patch, "linked_patch.al", &[]);
+        if body.contains("migrate(") {
+            root(&outcome, &live, DerivedStruct);
+            let plan = outcome.plan.as_ref().unwrap();
+            assert_eq!(ordered_steps(plan), [
+                ("Handle<Option<Node>>", "Handle<Option<Link>>", Handle),
+                ("Node", "Link", User),
+                ("Option<Node>", "Option<Link>", Option),
+                ("Arena<Option<Node>>", "Arena<Option<Link>>", Arena),
+                ("Option<Handle<Option<Node>>>", "Option<Handle<Option<Link>>>", Option),
+                ("State", "State", DerivedStruct),
+            ]);
+            let [user] = outcome.migrations.as_slice() else { panic!("{:?}", outcome.migrations) };
+            assert_eq!(user.plan_index, 1);
+            assert_eq!(user.body.conversions.values().copied().collect::<Vec<_>>(), [0], "the body converts the handle");
+        } else {
+            // A handle of the old element type is not a value of the new type without `migrate`.
+            assert_eq!(errors(&outcome.diagnostics), ["E_TYPE_MISMATCH"], "{:?}", outcome.diagnostics);
+        }
+    }
+    let patch = live.template(&renamed.replace("MIGRATE", ""));
+    let outcome = live.verify(&patch, "linked_patch.al", &[]);
+    let details = &rejected(&outcome, "E_MIGRATE_UNDERIVABLE").details;
+    assert!(details["causes"].as_array().unwrap().contains(
+        &json!({"from_type":"Handle<Option<Node>>", "to_type":"Handle<Option<Link>>"})), "{details}");
+}
+
+#[test]
 fn unused_migration_warns_only_when_warnings_are_enabled() {
     let case = Case::load("unused_migrate");
     let outcome = case.verify();
