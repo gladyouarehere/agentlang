@@ -1470,6 +1470,24 @@ static void test_fault_restore(void)
     drop(&r);
     CHECK(state_i64(se.h, "amount") == 9);
     close_session(&se);
+
+    /* Parking on a fault journals it (not as history), and the parked state is anchored at
+     * shutdown. */
+    path_t parked = new_dir("fault-park");
+    open_ok(&se, parked.p, &(launch_t){.cell = "unit_cell"});
+    ticks(se.h, 14);
+    CHECK(al_host_status(se.h) == AL_HOST_PARKED && al_host_tick_count(se.h) == 13);
+    r = journal_rec(parked.p, -1);
+    EXPECT(r, is_str(&r, "type", "fault") && num(&r, "seq") == 3 && num(&r, "gen") == 1 && num(&r, "tick") == 13);
+    EXPECT(r, al_json_kind(at(&r, "fault")) == AL_JSON_OBJECT);
+    drop(&r);
+    r = call(se.h, "history", NULL);
+    EXPECT(r, count(&r, "result.entries") == 1);
+    drop(&r);
+    close_session(&se);
+    r = journal_rec(parked.p, -1);
+    EXPECT(r, is_str(&r, "reason", "shutdown") && num(&r, "tick") == 13 && num(&r, "seq") == 4);
+    drop(&r);
 }
 
 /* ---- 15. The agentlang-host extension (last: its options are process-wide) -------------- */
