@@ -779,7 +779,7 @@ fn live_foreground_run_stops_cleanly_on_ctrl_c() {
     if start(&t, "counter.al", &[]).is_none() { return skip_note(); }
     t.json(&["stop", "counter"], 0);
     // A terminal's Ctrl-C reaches the whole foreground process group: the CLI and the host.
-    let mut child = Command::new(BIN).args(["--json", "run"]).arg(fixture("counter.al"))
+    let child = Command::new(BIN).args(["--json", "run"]).arg(fixture("counter.al"))
         .env("AGENTLANG_RUNTIME_DIR", t.rt()).current_dir(&t.dir).stdin(Stdio::null())
         .stdout(Stdio::piped()).stderr(Stdio::piped())
         .process_group(0).spawn().unwrap();
