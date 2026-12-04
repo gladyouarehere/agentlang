@@ -19,8 +19,8 @@ SysV AMD64 Linux, glibc 2.44 (Arch), `-std=c17 -O2 -pthread -Wl,-z,now -Wl,--bui
 
 | Profile | Host build ID (reproducible) | Largest service | `dispatch` (≤ F) |
 |---|---|---:|---:|
-| GCC 16.2.1 release | `47c3a943853867bfc9a63264ca2dac2f1c5ccced` | `dispatch_trap` 656 B | 560 B |
-| Clang 23.1.3 release | `1adb715b924145903c4783f2640891a688921819` | `dispatch_trap` 592 B | 496 B |
+| GCC 16.2.1 release | `3e577ee5b091d0d095311dcc43555126acb9ae72` | `dispatch_trap` 656 B | 560 B |
+| Clang 23.1.3 release | `5a911d88f6775634d456bbc5182917647fb5fce2` | `dispatch_trap` 592 B | 496 B |
 
 Loaded objects pinned by both records: libc `d320029ad1a23be2f4bce117fd321cbd23a2014b`, libm `0bfcc0196d8a6c5c136f692de4532583239a5dae`, loader `c609e8ec75de304410d3c69f79d96c7bd4d4fdf8`. These IDs pin the evidence; they are not an allow-list. A rebuild with other code or flags, or an upgraded shared object, has another build ID, so it is refused until `make` requalifies it.
 
@@ -29,7 +29,7 @@ ASan+UBSan (`make asan`: the flags above plus `-fsanitize=address,undefined -fno
 | Profile | Host build ID | Largest service | `dispatch` (≤ F) |
 |---|---|---:|---:|
 | GCC 16.2.1 ASan+UBSan | per checkout | `dispatch_trap` 560 B | 576 B |
-| Clang 23.1.3 ASan+UBSan | per checkout | `dispatch_trap` 528 B | 544 B |
+| Clang 23.1.3 ASan+UBSan | per checkout | `dispatch_trap` 512 B | 528 B |
 
 The debug information of a sanitizer build carries the absolute source directory, so its build ID differs per checkout; `make asan` qualifies the build it made. The GCC record also pins `libasan.so.8` `b8a42410…`, `libubsan.so.1` `92c7a5e3…`, `libstdc++.so.6` `5b8d3de4…` and `libgcc_s.so.1` `af196b6b…`; Clang links its sanitizer runtime into the executable and loads `libresolv.so.2` and `libgcc_s.so.1`. A sanitizer record never admits a release binary, nor the reverse: each names its own host build.
 
@@ -62,7 +62,8 @@ The roots are:
 - It models `push`/`pop`, `call`/`ret`, `leave`, `sub|add $imm,%rsp`, `lea d(%rsp|%rbp),%rsp` and `mov %rbp,%rsp`. A call costs its return address plus the callee's bound.
 - A direct jump continues at the same depth, including tail calls and `.cold` parts. A jump into another object is a tail call and must happen at depth 0.
 - PLT calls are resolved the way the dynamic linker resolves them: the executable first, then the libraries in load order; in each object the requested symbol version or a definition without a version. The latter is how an interposer binds, for example a sanitizer runtime's `mmap`.
-- Every function is charged the full 128 B red zone below its deepest `%rsp`. An access more than 128 B below `%rsp` is rejected.
+- Every function is charged the full 128 B red zone below its deepest `%rsp`. Every memory operand addressed from the stack counts against that same physical bound, whichever register it names: a `d(%rsp)` operand starts `-d` bytes below `%rsp`, and a `d(%rbp)` operand, while `%rbp` is a frame pointer at a known depth, starts at that depth minus `d`. An operand that starts more than 128 B below the current `%rsp` is rejected, for example a local read through `%rbp` after its frame was released. This includes `lea`, whose address the code may use later.
+- `%rbp` is a frame pointer at a known depth after `mov %rsp,%rbp`, `lea d(%rsp),%rbp`, `lea d(%rbp),%rbp` or `add|sub $imm,%rbp` on a known depth. After `pop %rbp`, or a load or copy from another register, it holds no stack address of this function (the caller's value or data) and its operands are not stack accesses.
 
 No bound (`null`, never zero) results from any of the following:
 
@@ -71,6 +72,7 @@ No bound (`null`, never zero) results from any of the following:
 - a cycle, or a depth that does not converge;
 - any other write to `%rsp`, or an unmodelled implicit stack instruction (`enter`, `int`, …);
 - a `ret` with bytes left on the stack;
+- a stack address whose lowest byte cannot be proven: an index register with a `%rsp` or frame-pointer base, a frame pointer used as an index, a partial-width `%esp`/`%ebp` base, or a frame pointer derived from the stack by any other computation (`and $-32,%rbp`, `lea (%rsp,%rax),%rbp`, …), which also cannot restore `%rsp`;
 - an unresolved import, or code that falls off the end of a section.
 
 Compiler `.su` files are not used.
@@ -110,5 +112,6 @@ A release build expands every one of these macros to the plain libc spelling, so
 ### What the record does not cover
 
 - **Identity, not integrity.** A build ID identifies a build; it does not detect tampering. The executable, its record and the system libraries are trusted like any installed binary.
+- **Stack addresses in other registers.** Only `%rsp` and the frame pointer are tracked. A stack address that the code puts in another register (`mov %rsp,%rdi`, or `lea d(%rsp),%rdi` to pass a local to a callee) is checked only where a `lea` computes it. Accesses through that register are not checked.
 - **Signals on the cell thread.** Every signal with a handler is either blocked (`SIGINT`/`SIGTERM`) or delivered on the alternate stack (`SA_ONSTACK`, the guard's tier-2 backstop), so no signal frame lands on the cell stack. A new handler must keep that property.
 - **Other platforms and other instrumentation.** These need their own proof. The fixture executable `build/tests/fixture-host` skips admission. It is a native test harness only, used by `make test` where no profile is admitted; never point the CLI or E2E acceptance at it.
