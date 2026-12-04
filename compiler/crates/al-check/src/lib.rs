@@ -11,6 +11,7 @@ mod patch;
 mod platform;
 mod structure;
 mod types;
+mod unit;
 
 use std::collections::HashMap;
 
@@ -27,6 +28,7 @@ pub use patch::{PatchOutcome, verify_patch};
 pub use platform::Platform;
 pub use structure::check_structure;
 use types::{Model, Ty};
+pub use unit::{CheckedUnit, UnitKind, check_call_eval, check_eval, check_exec};
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -164,6 +166,17 @@ pub fn check_body(ir: &ProgramIr, name: &str, params: &[Param], ret: Option<&str
 fn check_body_with(ir: &ProgramIr, name: &str, params: &[Param], ret: Option<&str>, body: &Block,
     scope: &Scope, conversion: Option<&body::Conversion<'_>>) -> UnitCheck
 {
+    check_body_return(ir, name, params, Return::Spelling(ret), body, scope, conversion)
+}
+
+enum Return<'a> {
+    Spelling(Option<&'a str>),
+    Copy(&'a Type),
+}
+
+fn check_body_return(ir: &ProgramIr, name: &str, params: &[Param], ret: Return<'_>, body: &Block,
+    scope: &Scope, conversion: Option<&body::Conversion<'_>>) -> UnitCheck
+{
     let mut slot_of = HashMap::new();
     visit_block_exprs(body, |e| { let n = slot_of.len(); slot_of.insert(e as *const Expr as usize, n); });
     let Setup { model, old, mut types, mut slots } = Setup::new(ir, slot_of.len(), scope);
@@ -171,17 +184,34 @@ fn check_body_with(ir: &ProgramIr, name: &str, params: &[Param], ret: Option<&st
     let mut b = Body::new(&model, old.as_ref(), &mut types, &slot_of, &mut slots, true);
     b.conversion = conversion;
     let extras = extras(&mut b, scope, old.as_ref());
-    let ret_ty = ret.map_or(Ty::Void, |r| b.spelled(r));
+    let (ret_ty, ty) = match ret {
+        Return::Spelling(ret) => (ret.map(|r| b.spelled(r)), None),
+        Return::Copy(annotation) => {
+            b.unit = true;
+            let ty = b.copy_result(annotation);
+            if ty.is_error() {
+                let (diagnostics, drops) = b.finish();
+                return UnitCheck::new(ir, diagnostics, slots, None, drops, types);
+            }
+            let spelling = ty.spelling();
+            (Some(ty), Some(spelling))
+        }
+    };
+    let requires_value = ret_ty.is_some();
     b.unit = true;
-    let size = b.function(&extras, &params, ret_ty, body);
+    let size = b.function(&extras, &params, ret_ty.unwrap_or(Ty::Void), body);
     let (mut diagnostics, drops) = b.finish();
-    structure::check_flow(name, body, ret.is_some(), &body.span, &mut diagnostics);
+    structure::check_flow(name, body, requires_value, &body.span, &mut diagnostics);
     caps::check_unit(program_items(ir), |f| visit_block_exprs(body, f), &scope.effects, &mut diagnostics);
+    check_frame(name, &body.span, size, &mut diagnostics);
+    UnitCheck::new(ir, diagnostics, slots, ty, drops, types)
+}
+
+fn check_frame(name: &str, span: &Span, size: u64, diagnostics: &mut Vec<Diagnostic>) {
     if size > FRAME_LIMIT {
-        diagnostics.push(error("E_FRAME_TOO_LARGE", &body.span, format!("{name} needs {size} bytes of parameters, locals and temporaries"),
+        diagnostics.push(error("E_FRAME_TOO_LARGE", span, format!("{name} needs {size} bytes of parameters, locals and temporaries"),
             json!({"function": name, "size": size, "limit": FRAME_LIMIT})));
     }
-    UnitCheck::new(ir, diagnostics, slots, None, drops, types)
 }
 
 /// Check one expression against an already checked program, such as an invariant or an `eval`.
@@ -194,9 +224,12 @@ pub fn check_expr(ir: &ProgramIr, expr: &Expr, expected: Option<&str>, scope: &S
     let extras = extras(&mut b, scope, old.as_ref());
     let expected = expected.map(|t| b.spelled(t));
     b.unit = true;
-    let ty = b.expression(&extras, expr, expected.as_ref());
+    let eval = scope.effects == Effects::Pure(Purity::Eval);
+    let ty = b.expression(&extras, expr, expected.as_ref(), eval);
     let ty = (!ty.is_error() && ty != Ty::Void).then(|| ty.spelling());
+    let size = if eval { b.frame_size() } else { 0 };
     let (mut diagnostics, drops) = b.finish();
+    if eval { check_frame("eval", &expr.span, size, &mut diagnostics); }
     caps::check_unit(program_items(ir), |f| visit_exprs(expr, f), &scope.effects, &mut diagnostics);
     UnitCheck::new(ir, diagnostics, slots, ty, drops, types)
 }
@@ -270,7 +303,7 @@ fn elaborate(ir: &mut ProgramIr, warnings: bool) -> Vec<Diagnostic> {
                 let CellMemberKind::Invariant(e) = &member.kind else { continue };
                 let state = Extra { name: "state".into(), ty: model.state.clone().unwrap_or(Ty::Error), mutable: false };
                 let mut b = Body::new(&model, None, types, &slot_of, expression_types, warnings);
-                b.expression(&[state], e, Some(&Ty::BOOL));
+                b.expression(&[state], e, Some(&Ty::BOOL), false);
                 out.extend(b.finish().0);
             },
             _ => {}
@@ -347,7 +380,8 @@ codes![
     (E_CAP_MISSING, "Missing caller capability", "Every effect of a called function must be declared by its caller.", "fn now() -> u64 { return al_clock_now_ns(); }", "Declare the required capability on the caller or remove the effect."),
     (E_CELL_CAP_EXCEEDED, "Cell capability ceiling exceeded", "A hook or entry cannot declare a capability outside the cell's requested set.", "cell c { caps: []; } fn c.init() caps [clock] -> S { ... }", "Remove the effect or explicitly request it for the cell."),
     (E_IMPURE_MIGRATE, "Impure migration", "A migrate body may call only pure functions; it runs once at the update point and must be deterministic.", "return S { n: cast<i64>(al_clock_now_ns()) };", "Compute the new state from old alone."),
-    (E_IMPURE_EVAL, "Impure eval unit", "An eval expression may call only pure functions; use exec for effects.", "agentlang eval 'now(in state)'", "Remove the effectful call, or run the statements with exec."),
+    (E_IMPURE_EVAL, "Impure eval unit", "An eval expression can read state and call pure functions, but cannot mutate live state or use capabilities.", "arena_alloc(inout state.pool, 1)", "Remove the effect or run the statements with exec."),
+    (E_EVAL_RESULT_NOT_COPY, "Eval result is not Copy", "An eval can only return a Copy value; owned state and arenas cannot be returned.", "state.pool", "Select a Copy field or use state --path to inspect owned state."),
     (E_IMPURE_INVARIANT, "Impure invariant", "An invariant may call only pure functions.", "invariant: al_clock_now_ns() > 0;", "Test stored state without an effectful call."),
     (W_CAP_UNUSED, "Unused function capability", "No call in the function body requires this declared capability.", "fn idle() caps [log] -> void {}", "Remove the unused capability."),
     (E_TYPE_MISMATCH, "Type mismatch", "A value does not have the type its context requires, or an operator is not defined for its operand type. There are no implicit conversions; move applies only to owned values.", "fn f(x: u8, y: i8) -> u8 { return x + y; }", "Use a value of the expected type or convert it with the suggested cast<T>(…)."),

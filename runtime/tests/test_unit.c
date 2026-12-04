@@ -1,0 +1,481 @@
+#define _GNU_SOURCE
+#include "agentlang_platform.h"
+#include "agentlang_unit.h"
+#include "fixtures/unit_fixture.h"
+
+#include <dirent.h>
+#include <link.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define CHECK(cond) do { if (!(cond)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #cond); abort(); \
+} } while (0)
+#define EXPECT(r, cond) do { if (!(cond)) { \
+    fprintf(stderr, "%s:%d: %s\n%s\n", __FILE__, __LINE__, #cond, al_json_data(&(r)->json)); abort(); \
+} } while (0)
+
+static const char *build;
+
+static const char *fixture(const char *name)
+{
+    static char path[1024];
+    int n = snprintf(path, sizeof(path), "%s/tests/fixtures/%s.so", build, name);
+    CHECK(n > 0 && (size_t)n < sizeof(path));
+    return path;
+}
+
+typedef struct {
+    al_json_t json;
+    al_json_doc_t doc;
+} reply_t;
+
+static reply_t call(al_host_t *h, const char *method, const char *params)
+{
+    char req[2048];
+    int n = snprintf(req, sizeof(req), "{\"v\":1,\"id\":\"test\",\"method\":\"%s\",\"params\":%s}", method, params);
+    al_json_doc_t doc = {0};
+    CHECK(n > 0 && (size_t)n < sizeof(req) && al_json_parse(&doc, req, (size_t)n, NULL));
+    reply_t r = {0};
+    al_host_request(h, &doc, al_json_root(&doc), &r.json);
+    al_json_doc_destroy(&doc);
+    CHECK(al_json_data(&r.json));
+    CHECK(al_json_parse(&r.doc, al_json_data(&r.json), al_json_size(&r.json), NULL));
+    return r;
+}
+
+static void drop(reply_t *r)
+{
+    al_json_doc_destroy(&r->doc);
+    al_json_destroy(&r->json);
+}
+
+static const al_json_value_t *at(const reply_t *r, const char *path)
+{
+    const al_json_value_t *v = al_json_root(&r->doc);
+    for (const char *p = path; v && *p;) {
+        size_t n = strcspn(p, ".");
+        if (al_json_kind(v) == AL_JSON_ARRAY) {
+            size_t index = strtoul(p, NULL, 10);
+            const al_json_value_t *child = al_json_first(v);
+            while (child && index--) child = al_json_next(v, child);
+            v = child;
+        } else {
+            v = al_json_get_n(&r->doc, v, p, n);
+        }
+        p += n + (p[n] == '.');
+    }
+    return v;
+}
+
+static bool text_is(const reply_t *r, const char *path, const char *want)
+{
+    const char *s = al_json_get_string(&r->doc, at(r, path), NULL);
+    return s && strcmp(s, want) == 0;
+}
+
+static bool flag(const reply_t *r, const char *path)
+{
+    bool result;
+    EXPECT(r, al_json_get_bool(at(r, path), &result));
+    return result;
+}
+
+static uint64_t unum(const reply_t *r, const char *path)
+{
+    uint64_t result;
+    EXPECT(r, al_json_get_u64(at(r, path), &result));
+    return result;
+}
+
+static int64_t sint(const reply_t *r, const char *path)
+{
+    int64_t result;
+    EXPECT(r, al_json_get_i64(at(r, path), &result));
+    return result;
+}
+
+static double real(const reply_t *r, const char *path)
+{
+    double result;
+    EXPECT(r, al_json_get_f64(at(r, path), &result));
+    return result;
+}
+
+static void error_is(const reply_t *r, const char *code)
+{
+    EXPECT(r, !flag(r, "ok") && text_is(r, "error.code", code));
+}
+
+typedef struct {
+    al_host_t *host;
+    char dir[64];
+    unsigned logs, exec_entries;
+} test_host_t;
+
+typedef struct { const char *dir; size_t len, count; } mappings_t;
+
+static int count_mapping(struct dl_phdr_info *info, size_t size, void *arg)
+{
+    (void)size;
+    mappings_t *m = arg;
+    if (strncmp(info->dlpi_name, m->dir, m->len) == 0 && info->dlpi_name[m->len] == '/')
+        m->count++;
+    return 0;
+}
+
+static void images(const test_host_t *t, size_t expected)
+{
+    if (t->host) CHECK(al_host_images_loaded(t->host) == expected);
+    DIR *dir = opendir(t->dir);
+    CHECK(dir);
+    size_t files = 0;
+    for (const struct dirent *entry; (entry = readdir(dir));)
+        if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) files++;
+    CHECK(closedir(dir) == 0);
+    mappings_t m = {t->dir, strlen(t->dir), 0};
+    dl_iterate_phdr(count_mapping, &m);
+    CHECK(files == expected && m.count == expected);
+}
+
+static reply_t unit(test_host_t *t, const char *method, const char *name, const char *base, const char *extras)
+{
+    char params[1536];
+    int n = snprintf(params, sizeof(params), "{\"so_path\":\"%s\",\"base_ir_hash\":\"%s\"%s}",
+                     fixture(name), base, extras);
+    CHECK(n > 0 && (size_t)n < sizeof(params));
+    size_t before = al_host_images_loaded(t->host);
+    reply_t r = call(t->host, method, params);
+    images(t, before);
+    return r;
+}
+
+static void log_message(void *user, const char *bytes, size_t len)
+{
+    test_host_t *t = user;
+    CHECK(len == 9 && memcmp(bytes, "unit-exec", len) == 0);
+    t->logs++;
+}
+
+static void notify(void *user, al_host_t *host, const al_host_event_t *event)
+{
+    test_host_t *t = user;
+    if (event->kind != AL_HOST_EV_HISTORY || strcmp(event->entry->kind, "exec")) return;
+    CHECK(event->entry->has_gen && event->entry->gen == al_host_generation(host));
+    CHECK(strcmp(event->entry->status, "applied") == 0 && event->entry->source);
+    CHECK(strcmp(event->entry->source, UNIT_EXEC_SOURCE) == 0 ||
+          strcmp(event->entry->source, UNIT_REPAIR_SOURCE) == 0);
+    t->exec_entries++;
+}
+
+static void start(test_host_t *t, const char *name, size_t quota)
+{
+    strcpy(t->dir, "/tmp/al-unit-XXXXXX");
+    CHECK(mkdtemp(t->dir));
+    al_host_config_t cfg;
+    al_host_config_init(&cfg);
+    cfg.gen_dir = t->dir;
+    cfg.so_path = fixture(name);
+    cfg.mem_limit = quota;
+    const al_host_observer_t observer = {.on_event = notify, .user = t};
+    CHECK(al_host_config_add_observer(&cfg, &observer));
+    al_platform_set_log_sink(log_message, t);
+    al_json_t json = {0};
+    t->host = al_host_create(&cfg, &json);
+    if (!t->host) fprintf(stderr, "host creation failed: %s\n", al_json_data(&json));
+    CHECK(t->host);
+    al_json_destroy(&json);
+    al_host_error_t err;
+    al_host_error_init(&err);
+    CHECK(al_ext_unit.post_create(t->host, &err));
+    images(t, 1);
+}
+
+static void stop(test_host_t *t)
+{
+    al_host_destroy(t->host);
+    t->host = NULL;
+    al_platform_set_log_sink(NULL, NULL);
+    images(t, 0);
+    CHECK(rmdir(t->dir) == 0);
+}
+
+static void patch(test_host_t *t, const char *name, const char *ir, const char *base)
+{
+    char params[1536];
+    int n = snprintf(params, sizeof(params),
+                     "{\"so_path\":\"%s\",\"ir_hash\":\"%s\",\"base_ir_hash\":\"%s\",\"probation_ticks\":0}",
+                     fixture(name), ir, base);
+    CHECK(n > 0 && (size_t)n < sizeof(params));
+    reply_t r = call(t->host, "patch", params);
+    EXPECT(&r, flag(&r, "ok") && unum(&r, "result.new_gen") == 2);
+    drop(&r);
+    images(t, 2);
+}
+
+static const unit_state_t *live(const test_host_t *t)
+{
+    return al_host_live_state(t->host);
+}
+
+static void step(test_host_t *t, int64_t want)
+{
+    uint64_t tick = al_host_tick_count(t->host);
+    al_host_tick(t->host);
+    CHECK(al_host_status(t->host) == AL_HOST_RUNNING && live(t)->amount == want);
+    CHECK(al_host_tick_count(t->host) == tick + 1);
+}
+
+typedef struct {
+    unit_state_t root;
+    int64_t slots[16];
+    uint32_t gens[16];
+    size_t bytes, blocks, history;
+    uint64_t tick;
+    int status;
+    bool dirty;
+} state_copy_t;
+
+static state_copy_t save(const test_host_t *t)
+{
+    const unit_state_t *s = live(t);
+    state_copy_t c = {0};
+    memcpy(&c.root, s, sizeof(c.root));
+    CHECK(s->items.cap <= 16 && s->items.stride == sizeof(c.slots[0]));
+    memcpy(c.slots, s->items.slots, s->items.cap * sizeof(c.slots[0]));
+    memcpy(c.gens, s->items.gens, s->items.cap * sizeof(c.gens[0]));
+    c.bytes = al_domain_bytes(al_host_live_domain(t->host));
+    c.blocks = al_domain_count(al_host_live_domain(t->host));
+    (void)al_host_history(t->host, &c.history);
+    c.tick = al_host_tick_count(t->host);
+    c.status = al_host_status(t->host);
+    c.dirty = al_host_dirty_since_parent(t->host);
+    return c;
+}
+
+static void unchanged(const test_host_t *t, state_copy_t c)
+{
+    const unit_state_t *s = live(t);
+    /* The clone relocates the two buffers; all other bytes must round trip unchanged. */
+    c.root.items.slots = s->items.slots;
+    c.root.items.gens = s->items.gens;
+    CHECK(memcmp(&c.root, s, sizeof(*s)) == 0);
+    CHECK(memcmp(c.slots, s->items.slots, s->items.cap * sizeof(c.slots[0])) == 0);
+    CHECK(memcmp(c.gens, s->items.gens, s->items.cap * sizeof(c.gens[0])) == 0);
+    CHECK(al_domain_bytes(al_host_live_domain(t->host)) == c.bytes);
+    CHECK(al_domain_count(al_host_live_domain(t->host)) == c.blocks);
+    CHECK(al_host_tick_count(t->host) == c.tick && al_host_status(t->host) == c.status);
+    CHECK(al_host_dirty_since_parent(t->host) == c.dirty && al_host_generation(t->host) == 2);
+    size_t history;
+    (void)al_host_history(t->host, &history);
+    CHECK(history == c.history);
+}
+
+static void typed_eval(test_host_t *t, int64_t amount)
+{
+    state_copy_t before = save(t);
+    const unit_state_t *root = live(t);
+    reply_t r = unit(t, "eval", "unit_eval", UNIT_IR2, "");
+    CHECK(live(t) == root);
+    EXPECT(&r, flag(&r, "ok") && !flag(&r, "result.truncated"));
+    EXPECT(&r, text_is(&r, "result.type", "UnitResult") && text_is(&r, "result.type_hash", UNIT_RESULT));
+    EXPECT(&r, flag(&r, "result.value.flag") && text_is(&r, "result.value.choice", "High"));
+    EXPECT(&r, sint(&r, "result.value.i8") == INT8_MIN && sint(&r, "result.value.i16") == INT16_MIN);
+    EXPECT(&r, sint(&r, "result.value.i32") == INT32_MIN && sint(&r, "result.value.i64") == INT64_MIN);
+    EXPECT(&r, unum(&r, "result.value.u8") == UINT8_MAX && unum(&r, "result.value.u16") == UINT16_MAX);
+    EXPECT(&r, unum(&r, "result.value.u32") == UINT32_MAX && unum(&r, "result.value.u64") == UINT64_MAX);
+    EXPECT(&r, unum(&r, "result.value.usize") == 65537);
+    EXPECT(&r, real(&r, "result.value.f32") == 0.125 && real(&r, "result.value.f64") == 3.0);
+    EXPECT(&r, unum(&r, "result.value.a.64") == 45 && unum(&r, "result.value.b.64") == 67);
+    EXPECT(&r, !at(&r, "result.value.a.65") && !at(&r, "result.value.b.65"));
+    EXPECT(&r, sint(&r, "result.value.some.some") == amount);
+    EXPECT(&r, al_json_kind(at(&r, "result.value.none")) == AL_JSON_NULL);
+    EXPECT(&r, unum(&r, "result.value.handle.index") == 0 && unum(&r, "result.value.handle.gen") == 1);
+    drop(&r);
+    unchanged(t, before);
+}
+
+static void fault(test_host_t *t, bool exec, const char *code, const char *trap, bool short_deadline)
+{
+    state_copy_t before = save(t);
+    const unit_state_t *root = live(t);
+    unsigned logs = t->logs;
+    const char *method = exec ? "exec" : "eval";
+    reply_t r = unit(t, method, exec ? "unit_exec" : "unit_eval", UNIT_IR2,
+                     short_deadline ? ",\"deadline_ms\":25" : "");
+    error_is(&r, code);
+    if (exec) {
+        EXPECT(&r, flag(&r, "error.details.restored"));
+    } else {
+        EXPECT(&r, !at(&r, "error.details.restored"));
+        CHECK(live(t) == root);
+    }
+    if (trap) {
+        EXPECT(&r, text_is(&r, "error.details.fault.trap", trap));
+        EXPECT(&r, text_is(&r, "error.details.fault.phase", method));
+        if (!strcmp(trap, "TRAP_ASSERT")) {
+            EXPECT(&r, unum(&r, "error.details.fault.line") == 2 && unum(&r, "error.details.fault.column") == 3);
+            EXPECT(&r, text_is(&r, "error.details.fault.function", exec ? "<exec>" : "<eval>"));
+            EXPECT(&r, text_is(&r, "error.details.fault.expr", "assert false"));
+        }
+    } else {
+        EXPECT(&r, text_is(&r, "error.details.fault.invariant", UNIT_INVARIANT));
+        EXPECT(&r, unum(&r, "error.details.fault.invariant_index") == 0);
+    }
+    drop(&r);
+    CHECK(t->logs == logs + (unsigned)exec);
+    unchanged(t, before);
+}
+
+static void gates(test_host_t *t)
+{
+    static const struct { const char *unit, *base, *extra, *code; } cases[] = {
+        {"unit_eval", UNIT_IR1, "", "E_UNIT_STALE_BASE"},
+        {"unit_stale", UNIT_IR2, "", "E_UNIT_STALE_BASE"},
+        {"unit_wrong_state", UNIT_IR2, "", "E_STATE_HASH_MISMATCH"},
+        {"unit_wrong_cell", UNIT_IR2, "", "E_CELL_MISMATCH"},
+        {"unit_badabi", UNIT_IR2, "", "E_ABI_MISMATCH"},
+        {"unit_badsize", UNIT_IR2, "", "E_ABI_MISMATCH"},
+        {"unit_unknown_import", UNIT_IR2, "", "E_IMPORT_UNAVAILABLE"},
+        {"unit_clock", UNIT_IR2, "", "E_CAP_NOT_GRANTED"},
+        {"unit_eval", UNIT_IR2, "", "E_LOAD_FAILED"}, /* wrong kind */
+        {"unit_cell", UNIT_IR2, "", "E_LOAD_FAILED"}, /* no unit symbol */
+        {"unit_missing", UNIT_IR2, "", "E_LOAD_FAILED"},
+        {"unit_repair", UNIT_IR2, ",\"deadline_ms\":4294967296", "E_BAD_REQUEST"},
+    };
+    state_copy_t before = save(t);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        reply_t r = unit(t, "exec", cases[i].unit, cases[i].base, cases[i].extra);
+        error_is(&r, cases[i].code);
+        EXPECT(&r, !at(&r, "error.details.restored") && !at(&r, "error.details.fault"));
+        drop(&r);
+        unchanged(t, before);
+    }
+}
+
+static void test_units(void)
+{
+    test_host_t t = {0};
+    start(&t, "unit_cell", 0);
+    patch(&t, "unit_cell_next", UNIT_IR2, UNIT_IR1);
+    CHECK(!al_host_dirty_since_parent(t.host));
+    size_t snapshot_bytes = al_domain_bytes(al_host_live_domain(t.host));
+    gates(&t);
+
+    /* Each unit uses a different import table from the ordinary step/invariant code. */
+    typed_eval(&t, 4);
+    step(&t, 5);
+    fault(&t, true, "E_EXEC_TRAP", "TRAP_ASSERT", false);
+    step(&t, 6);
+    fault(&t, false, "E_EVAL_TIMEOUT", "TRAP_DEADLINE", false);
+    step(&t, 7);
+    fault(&t, true, "E_INVARIANT_VIOLATION", NULL, false);
+    step(&t, 8);
+    typed_eval(&t, 8);
+    step(&t, 9);
+    fault(&t, false, "E_EVAL_TRAP", "TRAP_ASSERT", false);
+    step(&t, 10);
+    fault(&t, true, "E_EXEC_TIMEOUT", "TRAP_DEADLINE", true);
+    step(&t, 11);
+    typed_eval(&t, 11);
+    step(&t, 12);
+    CHECK(t.logs == 3 && t.exec_entries == 0);
+
+    reply_t r = unit(&t, "exec", "unit_exec", UNIT_IR2, "");
+    EXPECT(&r, flag(&r, "ok") && unum(&r, "result.value") == 9 && !flag(&r, "result.truncated"));
+    EXPECT(&r, text_is(&r, "result.type", "usize") && text_is(&r, "result.type_hash", H64("bd000019")));
+    drop(&r);
+    CHECK(t.logs == 4 && t.exec_entries == 1 && live(&t)->amount == 16);
+    const al_arena_t *a = &live(&t)->items;
+    CHECK(a->cap == 16 && a->len == 9 && a->free_head == AL_ARENA_NIL);
+    CHECK(a->gens[1] == 3 && a->gens[2] == 3 && *(const int64_t *)al_arena_slot(a, 0) == 77);
+    CHECK(al_domain_count(al_host_live_domain(t.host)) == 3);
+    CHECK(al_domain_bytes(al_host_live_domain(t.host)) == sizeof(unit_state_t) + 16 * (8 + 4));
+    step(&t, 17);
+    al_host_tick(t.host);
+    CHECK(al_host_status(t.host) == AL_HOST_PARKED);
+
+    fault(&t, false, "E_EVAL_TRAP", "TRAP_ASSERT", false);
+    fault(&t, true, "E_EXEC_TRAP", "TRAP_ASSERT", false);
+    r = unit(&t, "exec", "unit_repair", UNIT_IR2, "");
+    EXPECT(&r, flag(&r, "ok") && al_json_kind(at(&r, "result")) == AL_JSON_OBJECT && !al_json_first(at(&r, "result")));
+    drop(&r);
+    CHECK(t.logs == 5 && t.exec_entries == 2 && al_host_status(t.host) == AL_HOST_PARKED);
+    typed_eval(&t, 3);
+    r = call(t.host, "inspect", "{\"brief\":true}");
+    EXPECT(&r, text_is(&r, "result.last_fault.function", "unit_cell.step"));
+    EXPECT(&r, unum(&r, "result.memory.snapshots.0.gen") == 1);
+    EXPECT(&r, unum(&r, "result.memory.snapshots.0.bytes") == snapshot_bytes);
+    EXPECT(&r, unum(&r, "result.memory.snapshots.0.blocks") == 3);
+    drop(&r);
+
+    r = call(t.host, "history", "{}");
+    EXPECT(&r, text_is(&r, "result.entries.2.source", UNIT_EXEC_SOURCE));
+    EXPECT(&r, text_is(&r, "result.entries.3.source", UNIT_REPAIR_SOURCE));
+    EXPECT(&r, text_is(&r, "result.entries.2.kind", "exec") && text_is(&r, "result.entries.2.status", "applied"));
+    EXPECT(&r, unum(&r, "result.entries.2.gen") == 2 && !at(&r, "result.entries.4"));
+    drop(&r);
+    r = call(t.host, "resume", "{}");
+    EXPECT(&r, flag(&r, "ok"));
+    drop(&r);
+    step(&t, 4);
+    r = call(t.host, "rollback", "{\"generation\":1,\"mode\":\"snapshot\",\"probation_ticks\":0}");
+    EXPECT(&r, flag(&r, "ok") && unum(&r, "result.new_gen") == 3);
+    drop(&r);
+    CHECK(al_host_tick_count(t.host) == 0 && live(&t)->amount == 4 && live(&t)->items.len == 2);
+    CHECK(live(&t)->items.gens[1] == 2 && *(const int64_t *)al_arena_slot(&live(&t)->items, 0) == 11);
+    images(&t, 2);
+    stop(&t);
+}
+
+static void test_quota(void)
+{
+    test_host_t t = {0};
+    start(&t, "unit_cell", sizeof(unit_result_t) + 112);
+    step(&t, 5);
+    patch(&t, "unit_cell_next", UNIT_IR2, UNIT_IR1);
+    CHECK(!al_host_dirty_since_parent(t.host));
+    fault(&t, true, "E_EXEC_TRAP", "TRAP_ASSERT", false);
+    fault(&t, false, "E_EVAL_TRAP", "TRAP_OOM", false);
+    reply_t r = unit(&t, "exec", "unit_repair", UNIT_IR2, "");
+    EXPECT(&r, flag(&r, "ok"));
+    drop(&r);
+    CHECK(al_host_dirty_since_parent(t.host) && t.exec_entries == 1);
+    step(&t, 4);
+    stop(&t);
+}
+
+static void test_invalid_state(void)
+{
+    test_host_t t = {0};
+    start(&t, "cell_flock_v1", 0);
+    patch(&t, "cell_flock_invalid", IR_FD, IR_F1);
+    al_host_tick(t.host);
+    CHECK(al_host_status(t.host) == AL_HOST_PARKED);
+    reply_t r = unit(&t, "eval", "unit_eval", UNIT_IR2, "");
+    error_is(&r, "E_STATE_INVALID");
+    drop(&r);
+    r = unit(&t, "exec", "unit_repair", UNIT_IR2, "");
+    error_is(&r, "E_STATE_INVALID");
+    drop(&r);
+    stop(&t);
+}
+
+static void *run(void *arg)
+{
+    (void)arg;
+    test_units();
+    test_quota();
+    test_invalid_state();
+    return NULL;
+}
+
+int main(void)
+{
+    build = getenv("AGENTLANG_BUILD_DIR");
+    if (!build) build = "build";
+    CHECK(al_host_run_cell_thread(0, run, NULL, NULL) == 0);
+    return 0;
+}

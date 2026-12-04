@@ -852,27 +852,35 @@ static char *dup_or_null(const char *s)
 
 static size_t history_push(al_host_t *host, const al_host_history_entry_t *e, bool notify)
 {
+    al_host_history_entry_t n = *e;
+    n.note = dup_or_null(e->note);
+    n.source = dup_or_null(e->source);
+    n.grant = dup_or_null(e->grant);
+    if ((e->note && !n.note) || (e->source && !n.source) || (e->grant && !n.grant))
+        goto fail;
     if (host->hist_len == host->hist_cap) {
         size_t cap = host->hist_cap ? 2 * host->hist_cap : 32;
         al_host_history_entry_t *h = realloc(host->hist, cap * sizeof(*h));
-        if (!h) return SIZE_MAX;
+        if (!h) goto fail;
         host->hist = h;
         host->hist_cap = cap;
     }
-    al_host_history_entry_t *n = &host->hist[host->hist_len];
-    *n = *e;
-    n->note = dup_or_null(e->note);
-    n->source = dup_or_null(e->source);
-    n->grant = dup_or_null(e->grant);
-    if (!n->seq) n->seq = host->next_seq++;
-    else if (n->seq >= host->next_seq) host->next_seq = n->seq + 1;
-    if (!n->timestamp_ms) n->timestamp_ms = wall_ms();
+    if (!n.seq) n.seq = host->next_seq++;
+    else if (n.seq >= host->next_seq) host->next_seq = n.seq + 1;
+    if (!n.timestamp_ms) n.timestamp_ms = wall_ms();
     size_t index = host->hist_len++;
+    host->hist[index] = n;
     if (notify) {
-        al_host_event_t ev = {.kind = AL_HOST_EV_HISTORY, .entry = n, .gen = n->gen};
+        al_host_event_t ev = {.kind = AL_HOST_EV_HISTORY, .entry = &host->hist[index], .gen = n.gen};
         emit(host, &ev);
     }
     return index;
+
+fail:
+    free(n.note);
+    free(n.source);
+    free(n.grant);
+    return SIZE_MAX;
 }
 
 uint64_t al_host_history_append(al_host_t *host, const al_host_history_entry_t *e)
@@ -1185,8 +1193,7 @@ static bool run_trial(al_host_t *host, trial_t *t, al_host_error_t *err, uint64_
     e.migrated = t->migrated;
     bool notify = vote == VOTE_COMMIT;
     ring_push(host, prev, notify);
-    size_t index = history_push(host, &e, notify);
-    host->active.entry = index == SIZE_MAX ? host->hist_len : index;
+    host->active.entry = history_push(host, &e, notify);
     apply_snapshot_budget(host);
     host->dirty = false;
     t->code = NULL; /* the reference now belongs to the active generation */
@@ -2308,8 +2315,7 @@ static bool start_fresh(al_host_t *host, code_t *code, al_host_error_t *err)
     e.gen = gen;
     copy_text(e.ir_hash, sizeof(e.ir_hash), code->ir_hash);
     copy_text(e.state_type_hash, sizeof(e.state_type_hash), code->state_hash);
-    size_t index = history_push(host, &e, true);
-    host->active.entry = index == SIZE_MAX ? host->hist_len : index;
+    host->active.entry = history_push(host, &e, true);
     return true;
 }
 
@@ -2352,8 +2358,7 @@ static bool start_recovered(al_host_t *host, code_t *code, al_host_error_t *err)
         e.note = "recovered";
         copy_text(e.ir_hash, sizeof(e.ir_hash), code->ir_hash);
         copy_text(e.state_type_hash, sizeof(e.state_type_hash), code->state_hash);
-        size_t index = history_push(host, &e, false);
-        host->active.entry = index == SIZE_MAX ? host->hist_len : index;
+        host->active.entry = history_push(host, &e, false);
         return true;
     }
     inst_free(&live);

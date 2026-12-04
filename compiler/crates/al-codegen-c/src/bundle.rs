@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -104,7 +105,7 @@ pub struct BundleReport {
     pub symbols: SymbolReport,
 }
 
-fn cc_failed(message: impl Into<String>, details: serde_json::Value) -> CodegenError {
+pub(crate) fn cc_failed(message: impl Into<String>, details: serde_json::Value) -> CodegenError {
     CodegenError::new("E_CC_FAILED", message, details)
 }
 
@@ -120,11 +121,13 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Result<Self, CodegenError> {
         let base = std::env::temp_dir();
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
         for _ in 0..100 {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
             let dir = base.join(format!("al-codegen-{}-{nanos}-{n}", std::process::id()));
-            if fs::create_dir(&dir).is_ok() { return Ok(Scratch(dir)); }
+            if builder.create(&dir).is_ok() { return Ok(Scratch(dir)); }
         }
         Err(cc_failed("cannot create a private build directory", json!({"dir": base})))
     }
@@ -234,7 +237,7 @@ pub fn check_symbols(so: &Path, export: &str, check_undefined: bool) -> Result<S
     Ok(SymbolReport { checked: true, exported, undefined: undefined_syms.into_iter().map(|(_, n)| n).collect() })
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -250,47 +253,16 @@ pub fn build_bundle(ir: &ProgramIr, platform: &Platform, out_dir: &Path, opts: &
 pub(crate) fn build_with(out_dir: &Path, opts: &BuildOptions, generator: impl FnOnce(&str) -> Result<Generated, CodegenError>)
     -> Result<BundleReport, CodegenError>
 {
-    let cc = cc_command(opts);
-    let profile = detect_profile(&cc)?;
-    let qualify = opts.stack == StackPolicy::Qualify;
-    if qualify && !opts.extra_cflags.is_empty() {
-        return Err(unsupported("extra C flags select a build profile without a stack qualification",
-            json!({"extra_cflags": opts.extra_cflags})));
-    }
-    if qualify && !matches!(opts.opt.as_str(), "-O0" | "-O1" | "-O2" | "-O3" | "-Os") {
-        return Err(unsupported(format!("optimization flag {} has no qualified profile", opts.opt), json!({"opt": opts.opt})));
-    }
+    let profile = build_profile(opts)?;
     let generated = generator(&profile.target.triple)?;
     let bundle_hash = sha256_hex(generated.c_source.as_bytes());
     let binary_name = format!("cell-{}.so", &bundle_hash[..16]);
-
-    let scratch = Scratch::new()?;
-    let io = |e: std::io::Error| cc_failed(format!("cannot write the build directory: {e}"), json!({}));
-    fs::write(scratch.0.join("generated.c"), &generated.c_source).map_err(io)?;
-    fs::write(scratch.0.join("agentlang_rt.h"), RT_HEADER).map_err(io)?;
-    let mut flags: Vec<String> = BASE_FLAGS.iter().map(|s| s.to_string()).collect();
-    flags.insert(1, opts.opt.clone());
-    if qualify { flags.push("-fstack-usage".into()); }
-    flags.extend(opts.extra_cflags.iter().cloned());
-    let (program, args) = cc.split_first().expect("detect_profile checked the command");
-    let output = Command::new(program).args(args).args(&flags).args(["-I.", "generated.c", "-o", "cell.so"])
-        .current_dir(&scratch.0).output()
-        .map_err(|e| cc_failed(format!("cannot run the C compiler: {e}"), json!({"cc": cc})))?;
-    let compiler_output = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    if !output.status.success() {
-        return Err(cc_failed("the C compiler rejected the generated code (a code-generator bug)",
-            json!({"cc": profile.identity(), "flags": flags.join(" "), "status": output.status.code(), "output": compiler_output})));
-    }
-    let so = scratch.0.join("cell.so");
-    let stack = if qualify {
-        Some(qualify_stack(&scratch.0, &so, &generated.checked_functions, &format!("{} {} {}", profile.target.triple, profile.identity(), opts.opt))?)
-    } else { None };
-    let symbols = check_symbols(&so, "al_cell_describe", qualify)?;
+    let native = compile(&generated.c_source, &generated.checked_functions, "al_cell_describe", profile, opts)?;
 
     let mut manifest = generated.manifest.clone();
     manifest.bundle_hash = Some(bundle_hash.clone());
     manifest.binary = Some(binary_name.clone());
-    manifest.build = Some(ManifestBuild { cc: profile.identity(), flags: flags.join(" ") });
+    manifest.build = Some(ManifestBuild { cc: native.profile.identity(), flags: native.flags.join(" ") });
     let manifest_json = al_ir::emit_manifest(&manifest).map_err(|e| CodegenError::new("E_INTERNAL", format!("manifest: {e}"), json!({})))?;
 
     let out_io = |e: std::io::Error| cc_failed(format!("cannot write the bundle: {e}"), json!({"dir": out_dir}));
@@ -300,10 +272,71 @@ pub(crate) fn build_with(out_dir: &Path, opts: &BuildOptions, generator: impl Fn
     write_atomic(&out_dir.join("ir.json"), &generated.ir_json).map_err(out_io)?;
     write_atomic(&out_dir.join("source.al"), generated.source.as_bytes()).map_err(out_io)?;
     let binary = out_dir.join(&binary_name);
-    copy_atomic(&so, &binary).map_err(out_io)?;
+    native.publish(&binary).map_err(out_io)?;
     // The manifest names the binary, so it is published last.
     write_atomic(&out_dir.join("manifest.json"), &manifest_json).map_err(out_io)?;
 
-    Ok(BundleReport { dir: out_dir.to_path_buf(), bundle_hash, binary, manifest, generated, profile, flags,
-        cc_output: compiler_output, stack, symbols })
+    Ok(BundleReport { dir: out_dir.to_path_buf(), bundle_hash, binary, manifest, generated, profile: native.profile,
+        flags: native.flags, cc_output: native.cc_output, stack: native.stack, symbols: native.symbols })
+}
+
+pub(crate) fn build_profile(opts: &BuildOptions) -> Result<CompilerProfile, CodegenError> {
+    let profile = detect_profile(&cc_command(opts))?;
+    if opts.stack == StackPolicy::Qualify {
+        if !opts.extra_cflags.is_empty() {
+            return Err(unsupported("extra C flags select a build profile without a stack qualification",
+                json!({"extra_cflags": opts.extra_cflags})));
+        }
+        if !matches!(opts.opt.as_str(), "-O0" | "-O1" | "-O2" | "-O3" | "-Os") {
+            return Err(unsupported(format!("optimization flag {} has no qualified profile", opts.opt), json!({"opt": opts.opt})));
+        }
+    }
+    Ok(profile)
+}
+
+pub(crate) struct NativeBuild {
+    scratch: Scratch,
+    pub profile: CompilerProfile,
+    pub flags: Vec<String>,
+    pub cc_output: String,
+    pub stack: Option<StackReport>,
+    pub symbols: SymbolReport,
+}
+
+const OBJECT: &str = "generated.so";
+
+impl NativeBuild {
+    pub fn publish(&self, path: &Path) -> std::io::Result<()> {
+        copy_atomic(&self.scratch.0.join(OBJECT), path)
+    }
+}
+
+/// Compile and admit the same native object contract for cells, patches and REPL units.
+pub(crate) fn compile(source: &str, checked: &[String], export: &str, profile: CompilerProfile, opts: &BuildOptions)
+    -> Result<NativeBuild, CodegenError>
+{
+    let qualify = opts.stack == StackPolicy::Qualify;
+    let scratch = Scratch::new()?;
+    let io = |e: std::io::Error| cc_failed(format!("cannot write the build directory: {e}"), json!({}));
+    fs::write(scratch.0.join("generated.c"), source).map_err(io)?;
+    fs::write(scratch.0.join("agentlang_rt.h"), RT_HEADER).map_err(io)?;
+    let mut flags: Vec<String> = BASE_FLAGS.iter().map(|s| s.to_string()).collect();
+    flags.insert(1, opts.opt.clone());
+    if qualify { flags.push("-fstack-usage".into()); }
+    flags.extend(opts.extra_cflags.iter().cloned());
+    let (program, args) = profile.cc.split_first().expect("detect_profile checked the command");
+    let output = Command::new(program).args(args).args(&flags).args(["-I.", "generated.c", "-o", OBJECT])
+        .current_dir(&scratch.0).output()
+        .map_err(|e| cc_failed(format!("cannot run the C compiler: {e}"), json!({"cc": profile.cc})))?;
+    let cc_output = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    if !output.status.success() {
+        return Err(cc_failed("the C compiler rejected the generated code (a code-generator bug)",
+            json!({"cc": profile.identity(), "flags": flags.join(" "), "status": output.status.code(), "output": cc_output})));
+    }
+    let so = scratch.0.join(OBJECT);
+    let stack = if qualify {
+        Some(qualify_stack(&scratch.0, &so, checked, &format!("{} {} {}", profile.target.triple, profile.identity(), opts.opt))?)
+    } else { None };
+    let symbols = check_symbols(&so, export, qualify)?;
+    Ok(NativeBuild { scratch, profile, flags, cc_output, stack, symbols })
 }

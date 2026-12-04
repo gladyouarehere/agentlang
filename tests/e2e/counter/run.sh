@@ -19,6 +19,7 @@
 e2e_init
 
 fixtures=$(pwd)/fixtures
+example=$(pwd)/../../../examples/counter
 
 # assert_json JSON PATH EXPECTED_JSON: compares the value at PATH (`.` for the whole value) with
 # EXPECTED_JSON as JSON values (object key order is irrelevant; 41 and "41" differ).
@@ -64,7 +65,7 @@ print(json.dumps(out, sort_keys=True))
 instantiate() {
     out=$E2E_TMP/$2.al
     [ ! -e "$out" ] || e2e_fail "instantiated twice: $out"
-    e2e_template "$fixtures/$1" "$out" "$E2E_ID"
+    e2e_template "$1" "$out" "$E2E_ID"
     echo "$out"
 }
 
@@ -87,7 +88,7 @@ tick1() {
 }
 
 start_counter() {
-    e2e_start "$fixtures/counter.al" --paused
+    e2e_start "$example/counter.al" --paused
     inspect_brief
     assert_field "$INSPECT" result.status paused
     assert_field "$INSPECT" result.generation 1
@@ -100,6 +101,15 @@ start_counter
 tick1
 assert_json "$(state_value)" . '{"count": 42, "step_size": 1}'
 result baseline "count=42"
+
+# The published §4.6 migration copies the live fields, not the initializer.
+al patch "$E2E_ID" "$(instantiate "$example/patch_v2_migrate.al" v2)" --probation-ticks 0
+assert_exit 0
+assert_field "$AL_OUT" result.migrated true
+assert_json "$(state_value)" . '{"count": 42, "step_size": 1, "multiplier": 2}'
+tick1
+assert_json "$(state_value)" . '{"count": 44, "step_size": 1, "multiplier": 2}'
+result example_migration "count_after_migration=42" "count=44"
 e2e_stop "$E2E_ID"
 
 # ---- code_patch: +2 with zero probation ticks on a fresh host ----------------------------------
@@ -108,7 +118,7 @@ pid0=$E2E_PID
 hash1=$(json_field "$INSPECT" result.ir_hash)
 state_hash=$(json_field "$INSPECT" result.state_type_hash)
 
-al patch "$E2E_ID" "$(instantiate patch_add2.al add2)" --probation-ticks 0 --note add2
+al patch "$E2E_ID" "$(instantiate "$example/patch_code_only.al" add2)" --probation-ticks 0 --note add2
 assert_exit 0
 assert_field "$AL_OUT" result.old_gen 1
 assert_field "$AL_OUT" result.new_gen 2
@@ -139,7 +149,7 @@ result code_patch "pid=$pid0" "old_hash=\"$hash1\"" "new_hash=\"$hash2\"" "count
 # ---- probation_rollback: write 999, trap, restore the full snapshot ----------------------------
 inspect_brief
 images=$(json_field "$INSPECT" result.images_loaded)
-al patch "$E2E_ID" "$(instantiate patch_write999_trap.al write999)" --snapshot full --probation-ticks 1 --note write999
+al patch "$E2E_ID" "$(instantiate "$fixtures/patch_write999_trap.al" write999)" --snapshot full --probation-ticks 1 --note write999
 assert_exit 4
 assert_field "$AL_OUT" ok false
 assert_field "$AL_OUT" error.code E_PROBATION_TRAP
@@ -183,7 +193,7 @@ result probation_rollback "error=\"E_PROBATION_TRAP\"" "rolled_back=true" "activ
     "count_after_rollback=43" "count=45"
 
 # ---- migration: multiplier = 3, zero probation ticks -------------------------------------------
-al patch "$E2E_ID" "$(instantiate patch_multiplier.al multiplier)" --probation-ticks 0 --note multiplier
+al patch "$E2E_ID" "$(instantiate "$fixtures/patch_multiplier.al" multiplier)" --probation-ticks 0 --note multiplier
 assert_exit 0
 assert_field "$AL_OUT" result.old_gen 2
 assert_field "$AL_OUT" result.new_gen 4
@@ -207,7 +217,7 @@ e2e_stop "$E2E_ID"
 # ---- migration_trap: a trapping migration leaves the old program running -----------------------
 start_counter
 hash1=$(json_field "$INSPECT" result.ir_hash)
-al patch "$E2E_ID" "$(instantiate patch_migrate_trap.al migrate_trap)" --probation-ticks 0 --note migrate_trap
+al patch "$E2E_ID" "$(instantiate "$fixtures/patch_migrate_trap.al" migrate_trap)" --probation-ticks 0 --note migrate_trap
 assert_exit 4
 assert_field "$AL_OUT" error.code E_MIGRATION_TRAP
 assert_json "$AL_OUT" error.details.rolled_back false
@@ -241,7 +251,7 @@ record=$E2E_TMP/failing.record
     unset AGENTLANG_RUNTIME_DIR E2E_TMP
     . "$E2E_LIB/common.sh"
     e2e_init
-    e2e_start "$fixtures/counter.al" --paused
+    e2e_start "$example/counter.al" --paused
     echo "$E2E_PID $E2E_TMP" >"$record"
     e2e_fail "deliberate failure"
 ) >/dev/null 2>&1

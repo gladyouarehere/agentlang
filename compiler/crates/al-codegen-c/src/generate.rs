@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
 use al_check::{Options, Platform, check_program};
-use al_ir::{DropPlan, FinalIr, Lineage, Manifest, ManifestTarget, ProgramIr, qname};
-use al_syntax::{CellMemberKind, Expr, FileKind, ItemKind, diag::Severity};
+use al_ir::{DropPlan, FinalIr, Lineage, Manifest, ManifestImport, ManifestTarget, ProgramIr, qname};
+use al_syntax::{CellMemberKind, Expr, FileKind, Item, ItemKind, Signature, diag::Severity};
 use serde_json::json;
 
 use crate::lower::{Callee, FnLower, Param, Program, TrapSite};
@@ -58,7 +58,7 @@ pub struct GenOptions<'a> {
     pub triple: &'a str,
 }
 
-fn internal(message: impl Into<String>) -> CodegenError {
+pub(crate) fn internal(message: impl Into<String>) -> CodegenError {
     CodegenError::new("E_INTERNAL", message, json!({}))
 }
 
@@ -104,17 +104,7 @@ pub(crate) fn generate_unit(ir: &ProgramIr, opts: &GenOptions, patch: Option<&Pa
 
     let space = patch.map(|p| TypeSpace::new(p, &canon.types)).transpose()?;
     let ct = match &space { Some(s) => CTypes::with_extra(&canon.types, &s.extra), None => CTypes::new(&canon.types) };
-    let mut slots = HashMap::new();
-    for item in items {
-        let mut add = |e: &Expr| { let n = slots.len(); slots.insert(e as *const Expr as usize, n); };
-        match &item.kind {
-            ItemKind::Function(f) => al_ir::visit_block_exprs(&f.body, &mut add),
-            ItemKind::Cell { members, .. } => for m in members {
-                if let CellMemberKind::Invariant(e) = &m.kind { al_ir::visit_exprs(e, &mut add); }
-            },
-            _ => {}
-        }
-    }
+    let slots = expression_slots(items);
     let import_slot: BTreeMap<&str, usize> = fin.manifest.imports.iter().enumerate().map(|(i, m)| (m.name.as_str(), i)).collect();
     let mut callees = BTreeMap::new();
     for item in items {
@@ -124,12 +114,7 @@ pub(crate) fn generate_unit(ir: &ProgramIr, opts: &GenOptions, patch: Option<&Pa
             _ => continue,
         };
         let name = qname(&sig.name);
-        callees.insert(name.clone(), Callee {
-            c_name: names::fn_name(&name),
-            params: sig.params.iter().map(|p| (p.mode, al_ir::type_name(&p.ty))).collect(),
-            ret: sig.ret.as_ref().map(al_ir::type_name),
-            import,
-        });
+        callees.insert(name.clone(), callee(&name, sig, import));
     }
 
     let mut prog = Program { ct: &ct, source: &source, slots, expr_types: &canon.expression_types, callees,
@@ -235,20 +220,8 @@ pub(crate) fn generate_unit(ir: &ProgramIr, opts: &GenOptions, patch: Option<&Pa
     c.push_str(&hooks);
     c.push_str(&ct.reflection());
     c.push('\n');
-    c.push_str("static const al_trap_site_t al_g_sites[] = {\n");
-    for s in &sites {
-        writeln!(c, "    {{{}, {}u, {}u, {}}},", names::c_string(&s.func), s.line, s.col, names::c_string(&s.what)).unwrap();
-    }
-    c.push_str("};\n");
-    let imports = if manifest.imports.is_empty() { "NULL" } else {
-        c.push_str("static const al_import_t al_g_imports[] = {\n");
-        for m in &manifest.imports {
-            let cap = m.cap.as_deref().map_or("NULL".to_string(), names::c_string);
-            writeln!(c, "    {{{}, {}, {cap}}},", names::c_string(&m.name), names::c_string(&m.sig)).unwrap();
-        }
-        c.push_str("};\n");
-        "al_g_imports"
-    };
+    trap_table(&mut c, &sites);
+    let imports = import_table(&mut c, &manifest.imports);
     let caps = string_array(&mut c, "al_g_caps", &manifest.caps);
     let invariants = string_array(&mut c, "al_g_invariants", &texts);
     writeln!(c, "static const char al_g_manifest[] =\n    {};", names::c_string(&embedded)).unwrap();
@@ -280,7 +253,51 @@ pub(crate) fn generate_unit(ir: &ProgramIr, opts: &GenOptions, patch: Option<&Pa
         checked_functions: checked, cell_name: cell })
 }
 
-fn entry_check(site: u32) -> String {
+/// IR slots include invariants, even when the code being lowered is only a subset of the IR.
+pub(crate) fn expression_slots(items: &[Item]) -> HashMap<usize, usize> {
+    let mut slots = HashMap::new();
+    for item in items {
+        let mut add = |e: &Expr| { let n = slots.len(); slots.insert(e as *const Expr as usize, n); };
+        match &item.kind {
+            ItemKind::Function(f) => al_ir::visit_block_exprs(&f.body, &mut add),
+            ItemKind::Cell { members, .. } => for m in members {
+                if let CellMemberKind::Invariant(e) = &m.kind { al_ir::visit_exprs(e, &mut add); }
+            },
+            _ => {}
+        }
+    }
+    slots
+}
+
+pub(crate) fn callee(name: &str, sig: &Signature, import: Option<usize>) -> Callee {
+    Callee {
+        c_name: names::fn_name(name),
+        params: sig.params.iter().map(|p| (p.mode, al_ir::type_name(&p.ty))).collect(),
+        ret: sig.ret.as_ref().map(al_ir::type_name),
+        import,
+    }
+}
+
+pub(crate) fn trap_table(c: &mut String, sites: &[TrapSite]) {
+    c.push_str("static const al_trap_site_t al_g_sites[] = {\n");
+    for s in sites {
+        writeln!(c, "    {{{}, {}u, {}u, {}}},", names::c_string(&s.func), s.line, s.col, names::c_string(&s.what)).unwrap();
+    }
+    c.push_str("};\n");
+}
+
+pub(crate) fn import_table(c: &mut String, imports: &[ManifestImport]) -> &'static str {
+    if imports.is_empty() { return "NULL"; }
+    c.push_str("static const al_import_t al_g_imports[] = {\n");
+    for m in imports {
+        let cap = m.cap.as_deref().map_or("NULL".to_string(), names::c_string);
+        writeln!(c, "    {{{}, {}, {cap}}},", names::c_string(&m.name), names::c_string(&m.sig)).unwrap();
+    }
+    c.push_str("};\n");
+    "al_g_imports"
+}
+
+pub(crate) fn entry_check(site: u32) -> String {
     format!("    al_stack_check(ctx, {site}u);\n    al_safepoint(ctx, {site}u);\n")
 }
 

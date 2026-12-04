@@ -10,6 +10,7 @@ typedef struct al_reflect_options {
     size_t offset, limit, depth;
 } al_reflect_options_t;
 #define AL_REFLECT_DEFAULTS ((al_reflect_options_t){0, 64, SIZE_MAX})
+#define AL_REFLECT_UNPAGED ((al_reflect_options_t){0, SIZE_MAX, SIZE_MAX})
 
 typedef struct al_reflect_page {
     bool truncated, has_total;

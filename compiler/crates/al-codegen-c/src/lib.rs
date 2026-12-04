@@ -14,6 +14,7 @@ mod names;
 mod patch_bundle;
 mod stack;
 mod types;
+mod unit;
 
 use al_syntax::diag::DiagCodeInfo;
 use serde_json::{Value, json};
@@ -25,6 +26,7 @@ pub use lower::{Callee, FnLower, MigrationLowering, Param, Program, TrapSite, WH
 pub use patch_bundle::{PatchBuild, build_patch_bundle, generate_patch};
 pub use stack::{CallGraph, FrameBound, Function, StackReport, qualify_graph, qualify_stack, read_stack_usage};
 pub use types::CTypes;
+pub use unit::{GeneratedUnit, UnitReport, build_unit, generate_unit};
 
 /// `agentlang_rt.h`, embedded so that building a bundle needs no path to the repository.
 pub const RT_HEADER: &str = include_str!("../../../../runtime/include/agentlang_rt.h");

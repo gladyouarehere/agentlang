@@ -1,6 +1,7 @@
 //! The compiler pipeline shared by the offline commands and by `run`, `verify` and `patch`:
 //! read, parse, lower, verify, finalize and build.
 
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -105,12 +106,16 @@ static SCRATCH: AtomicU64 = AtomicU64::new(0);
 
 impl Scratch {
     pub fn new(what: &str) -> Result<Self, Failure> {
-        let base = std::env::temp_dir();
+        let base = std::path::absolute(std::env::temp_dir()).map_err(|e| Failure::io(".", "resolve", &e))?;
         for _ in 0..100 {
             let n = SCRATCH.fetch_add(1, Ordering::Relaxed);
             let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
             let dir = base.join(format!("agentlang-{what}-{}-{nanos}-{n}", std::process::id()));
-            if std::fs::create_dir(&dir).is_ok() { return Ok(Scratch(dir)); }
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => return Ok(Scratch(dir)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(Failure::io(dir, "create", &e)),
+            }
         }
         Err(Failure::new(EXIT_TARGET, "E_IO", "cannot create a private build directory", json!({"dir": base})))
     }

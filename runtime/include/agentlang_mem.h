@@ -12,6 +12,7 @@ void al_domain_destroy(al_domain_t *domain);
 void *al_domain_alloc(al_domain_t *domain, size_t size, size_t align);
 void *al_domain_realloc(al_domain_t *domain, void *ptr, size_t size, size_t align);
 void al_domain_free(al_domain_t *domain, void *ptr);
+size_t al_domain_quota(const al_domain_t *domain); /* SIZE_MAX for unlimited */
 size_t al_domain_bytes(const al_domain_t *domain);
 size_t al_domain_count(const al_domain_t *domain);
 size_t al_domain_retain_only(al_domain_t *domain, void *const *keep, size_t n);
