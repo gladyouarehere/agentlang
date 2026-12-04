@@ -19,8 +19,8 @@ SysV AMD64 Linux, glibc 2.44 (Arch), `-std=c17 -O2 -pthread -Wl,-z,now -Wl,--bui
 
 | Profile | Host build ID (reproducible) | Largest service | `dispatch` (≤ F) |
 |---|---|---:|---:|
-| GCC 16.2.1 release | `8a31a61132adb6174e6cdc6ccef74498f68def5b` | `dispatch_trap` 656 B | 560 B |
-| Clang 23.1.3 release | `7a5c39e4ab365d11e72f5a51b84ff4590e1e93ef` | `dispatch_trap` 592 B | 496 B |
+| GCC 16.2.1 release | `47c3a943853867bfc9a63264ca2dac2f1c5ccced` | `dispatch_trap` 656 B | 560 B |
+| Clang 23.1.3 release | `1adb715b924145903c4783f2640891a688921819` | `dispatch_trap` 592 B | 496 B |
 
 Loaded objects pinned by both records: libc `d320029ad1a23be2f4bce117fd321cbd23a2014b`, libm `0bfcc0196d8a6c5c136f692de4532583239a5dae`, loader `c609e8ec75de304410d3c69f79d96c7bd4d4fdf8`. These IDs pin the evidence; they are not an allow-list. A rebuild with other code or flags, or an upgraded shared object, has another build ID, so it is refused until `make` requalifies it.
 
@@ -51,7 +51,7 @@ The roots are:
 - every function of the `al_host_api_t` table as `host.c` wires it (`trap`, `safepoint`, `arena_*`);
 - every platform import;
 - the compiler services a generated object may call directly;
-- the dispatcher. `dispatch` runs from `al_guard_run`'s sampled frame (its `%rbp`, the `__builtin_frame_address`) through `call_init`/`call_step`/`call_inv`/`call_migrate`/`call_destroy` to the entry of the cell's wrapper. `dispatch_trap` covers the trap that the dispatcher's own stack check can take.
+- the dispatcher. `dispatch` runs from `al_guard_run`'s sampled frame (its `%rbp`, the `__builtin_frame_address`) through `call_init`/`call_step`/`call_inv`/`call_migrate`/`call_destroy` (and the store's `store_call_init`, init on a restart without `--restore`) to the entry of the cell's wrapper. `dispatch_trap` covers the trap that the dispatcher's own stack check can take.
 
 `check.py` also scans `src/*.c` for the entries passed to `al_host_run_guarded`/`invoke`/`al_guard_run`. Any entry not in `DISPATCH` is an unknown edge and rejects the profile.
 

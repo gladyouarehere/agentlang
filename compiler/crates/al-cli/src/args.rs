@@ -50,7 +50,8 @@ pub fn global(argv: Vec<OsString>) -> Result<Global, Failure> {
 /// One command's options.
 pub struct Spec {
     pub usage: &'static str,
-    /// Options that take a value.
+    /// Options that take a value. An entry written `"--name?"` takes an optional value: `--name=V`,
+    /// or a following argument that `store::optional_value_candidate` accepts; else `""`.
     pub valued: &'static [&'static str],
     /// Options without a value.
     pub flags: &'static [&'static str],
@@ -69,8 +70,10 @@ pub struct Args {
 impl Spec {
     pub fn parse(&self, argv: &[String]) -> Result<Args, Failure> {
         let mut out = Args { usage: self.usage, pos: Vec::new(), opts: BTreeMap::new(), ordered: Vec::new() };
-        let mut it = argv.iter();
+        let mut it = argv.iter().peekable();
         let mut only_positional = false;
+        // An optional-valued option that took a separate argument as its value.
+        let mut took: Option<(String, String)> = None;
         while let Some(a) = it.next() {
             if a == "--" && !only_positional { only_positional = true; continue; }
             // A REPL expression or JSON number may start with a minus.
@@ -85,7 +88,18 @@ impl Spec {
                 Some((n, v)) => (n.to_string(), Some(v.to_string())),
                 None => (a.clone(), None),
             };
-            if self.valued.contains(&name.as_str()) {
+            if self.valued.iter().any(|v| v.strip_suffix('?') == Some(name.as_str())) {
+                let value = match inline {
+                    Some(v) if v.is_empty() => return Err(Failure::usage(format!("{name}= needs a value; write {name} alone for the default"), self.usage)),
+                    Some(v) => Some(v),
+                    None => match it.next_if(|next| crate::store::optional_value_candidate(next)) {
+                        Some(next) => { took = Some((name.clone(), next.clone())); Some(next.clone()) }
+                        None => None,
+                    },
+                };
+                out.opts.insert(name.clone(), value.clone().unwrap_or_default());
+                out.ordered.push((name, value));
+            } else if self.valued.contains(&name.as_str()) {
                 let value = match inline { Some(v) => v, None => it.next().cloned()
                     .ok_or_else(|| Failure::usage(format!("{name} needs a value"), self.usage))? };
                 out.opts.insert(name.clone(), value.clone());
@@ -99,7 +113,12 @@ impl Spec {
             }
         }
         let (min, max) = self.positional;
-        if out.pos.len() < min { return Err(Failure::usage("missing argument", self.usage)); }
+        if out.pos.len() < min {
+            if let Some((name, value)) = &took {
+                return Err(Failure::usage(crate::store::took_positional_message(name, value), self.usage));
+            }
+            return Err(Failure::usage("missing argument", self.usage));
+        }
         if out.pos.len() > max {
             return Err(Failure::usage(format!("unexpected argument {}", out.pos[max]), self.usage));
         }

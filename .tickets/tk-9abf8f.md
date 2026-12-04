@@ -1,13 +1,14 @@
 ---
 id: tk-9abf8f
 type: task
-status: open
+status: done
 priority: high
 title: [P7] Durable generation store, state checkpoints & lineage replay
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T19:54:22Z
+updated_at: 2026-12-04T02:30:58Z
 created_by: design-review
 tags: durability, store, checkpoint, runtime, phase-7
+depends_on:
 ---
 
 ## Goal
@@ -71,3 +72,9 @@ Revision 1 had no persistence: the bundle on disk stayed at version 1 while the 
 - 2026-12-03T18:59:38Z [codex] updated
 - 2026-12-03T19:50:05Z [codex] note: Use DESIGN.md §7.8 ALSTATE1 golden file and negative vectors verbatim in test_store.c. Compare encodings after relocation and poisoning unused bytes; compare all three subsequent handles. Recompute the checksum for structural corruptions. Cover quota and second-buffer allocation failure without publication.
 - 2026-12-03T19:54:22Z [codex-plan] note: Acceptance (store.uncertain/codec.allocate-gate): inject uncertain append for a checkpoint and a fault event as well as a generation commit; reopen and apply valid-prefix rules. Corrupt an already installed artifact before reuse (do not overwrite); valid ALSTATE1 decode with failing invariant must not publish. For live checkpoint fallback, pin success status and behavior on recovery fault; distinguish from ordinary restart and keep fault evidence.
+- 2026-12-04T01:13:06Z [claude-store] claimed (ttl=2h)
+- 2026-12-04T01:26:10Z [claude-store] heartbeat (ttl=4h)
+- 2026-12-04T01:26:24Z [claude-store] note: Design decisions (store, 1/2): (a) Journal seq is the store's own counter over every record (reserve, commit, checkpoint, attempt, exec, fault); commit_id = seq of the commit record. The host allocates its history seq right after reserve_gen, so the reservation record cannot share the host's numbering without host.c changes, which this ticket forbids; the store therefore maps commits by generation number (unique per commit) and replaces the history method with a journal-backed one (commit_id, parent_commit, artifact_id, across restarts). (b) Restart without --restore runs init on the stored head inside load_state through a store-owned guard entry store_call_init; host.c exposes no init entry, so the entry is added to DISPATCH in runtime/qualification/check.py (one-line shared touch) and qualified from machine code like call_init. (c) agentlang-host --store DIR: the next argument is DIR unless it starts with '-' or names an existing regular file (the cell); --store=DIR is the unambiguous form the CLI al
+- 2026-12-04T01:58:05Z [claude-store] heartbeat (ttl=3h)
+- 2026-12-04T02:30:19Z [claude-store] note: Implementation notes (branch agent/store). Delivered: runtime/src/store.c (store, journal, HEAD, artifacts, checkpoints, retention, restart/--restore replay, the agentlang-host extension), runtime/src/alstate.c (ALSTATE1 codec and digests), runtime/include/agentlang_store.h, CLI support in compiler/crates/al-cli (store.rs, commands/run.rs, commands/checkpoint.rs, args.rs, launcher.rs), tests in runtime/tests/test_store.c (15 groups, fault injection at every publication step), runtime/tests/test_alstate.c, compiler/crates/al-cli/tests/store.rs and tests/e2e/store/run.sh (6 scenarios against the real host). Shared touches (additive): - runtime/src/main.c: al_ext_store joins the extension table ahead of al_ext_unit; extensions_ready adds extension members to the ready line; extensions_tick runs each extension's tick at the update point after every loop tick; the missing-cell check moved after pre_create, so `--store` alone can run the stored head. - runtime/include/agentlang_host.h: al_host_ext_t gains th
+- 2026-12-04T02:30:58Z [claude-store] done: Implemented in fb24ddd (on main); make test, make asan and check-compilers pass. Follow-ups: tk-7c5801, tk-35cb33.

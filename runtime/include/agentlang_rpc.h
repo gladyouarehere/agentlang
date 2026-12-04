@@ -79,6 +79,7 @@ typedef struct al_rpc_config {
     uint32_t request_timeout_ms; /* 0: wait for the update point without limit */
     const char *project_dir;     /* sidecar: working directory at launch */
     const char *store_dir;       /* sidecar: NULL without a store */
+    void (*after_tick)(al_host_t *host); /* optional: cell thread, after each loop tick */
 } al_rpc_config_t;
 
 /* On the cell thread after al_host_create: binds the socket, writes the sidecar

@@ -8,6 +8,7 @@ mod launcher;
 mod output;
 mod pipeline;
 mod runtime_codes;
+mod store;
 mod target;
 
 use std::panic::{self, AssertUnwindSafe};

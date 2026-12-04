@@ -1,4 +1,4 @@
-//! `agentlang run <file.al | bundle | cell.so> [--detach] [host flags…]`.
+//! `agentlang run <file.al | bundle | cell.so | cell-name> [--detach] [--store [DIR]] [host flags…]`.
 
 use std::path::{Path, PathBuf};
 
@@ -9,21 +9,24 @@ use crate::args::{Args, Spec};
 use crate::launcher::{self, Launch};
 use crate::output::{Ctx, EXIT_USAGE, Failure, Outcome, Success};
 use crate::pipeline::{self, Scratch};
+use crate::store;
 use crate::target::runtime_dir;
 
-/// The host flags of DESIGN.md §8.3 that take a value; passed through unchanged.
+/// The host flags of DESIGN.md §8.3 that take a value; passed through unchanged, except `--store`
+/// (optional value), which is passed as one `--store=<absolute dir>` argument.
 const HOST_VALUED: &[&str] = &["--tick-ms", "--dt", "--max-ticks", "--grant", "--step-deadline-ms", "--on-fault",
-    "--check-invariants", "--snapshots", "--mem-limit", "--request-timeout-ms"];
+    "--check-invariants", "--snapshots", "--mem-limit", "--request-timeout-ms", "--store?", "--checkpoint-every"];
 
 pub const COMMAND: Command = Command {
     name: "run",
     summary: "build if needed and start agentlang-host (foreground, or --detach)",
     spec: Spec {
-        usage: "agentlang run <file.al | bundle | cell.so> [--detach] [--paused] [--tick-ms N] [--dt nominal|measured] \
+        usage: "agentlang run <file.al | bundle | cell.so | cell-name> [--detach] [--paused] [--tick-ms N] [--dt nominal|measured] \
 [--max-ticks N] [--socket-dir DIR] [--grant a,b] [--step-deadline-ms N] [--on-fault park|exit|restore] \
-[--check-invariants never|tick|N] [--snapshots N] [--mem-limit BYTES] [--request-timeout-ms N]",
+[--check-invariants never|tick|N] [--snapshots N] [--mem-limit BYTES] [--request-timeout-ms N] \
+[--store [DIR] | --store=DIR] [--restore] [--checkpoint-every N]  (a cell-name needs --store: it runs the stored head)",
         valued: HOST_VALUED,
-        flags: &["--detach", "--paused"],
+        flags: &["--detach", "--paused", "--restore"],
         positional: (1, 1),
     },
     run,
@@ -57,16 +60,30 @@ fn input(ctx: &mut Ctx, path: &str) -> Result<(PathBuf, Value, Option<Scratch>),
 }
 
 fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
+    let store_opts = store::options(args)?;
+    let target = &args.pos[0];
+    // `run <cell-name> --store [DIR]`: nothing to build; the host runs the stored head.
+    let stored = match &store_opts {
+        Some(opts) if store::is_cell_name_target(target) => Some(store::stored_cell_dir(target, opts, COMMAND.spec.usage)?),
+        _ => None,
+    };
     let host = launcher::find_host()?;
-    let (so, facts, scratch) = input(ctx, &args.pos[0])?;
+    let (so, facts, scratch) = match &stored {
+        Some(_) => (None, json!({}), None),
+        None => { let (so, facts, scratch) = input(ctx, target)?; (Some(so), facts, scratch) }
+    };
+    // The store directory, passed explicitly when known: DIR, else the default for the cell name.
+    let store_dir: Option<PathBuf> = store_opts.as_ref().and_then(|opts| stored.clone().or_else(|| opts.dir.clone())
+        .or_else(|| facts["cell_name"].as_str().and_then(store::default_dir)));
     let mut host_args = Vec::new();
+    if store_opts.is_some() { host_args.push(store::host_arg(store_dir.as_deref())); }
     for (name, value) in &args.ordered {
-        if name == "--detach" { continue; }
+        if name == "--detach" || name == "--store" { continue; }
         host_args.push(name.clone());
         if let Some(v) = value { host_args.push(v.clone()); }
     }
     let dir = runtime_dir(ctx);
-    let launch = Launch { host: host.clone(), so: &so, host_args, runtime_dir: dir.clone(), detach: args.has("--detach"), json: ctx.json };
+    let launch = Launch { host: host.clone(), so: so.as_deref(), host_args, runtime_dir: dir.clone(), detach: args.has("--detach"), json: ctx.json };
     let base = |ready: &launcher::Ready| {
         let mut v = facts.clone();
         if !v.is_object() { v = json!({}); }
@@ -76,6 +93,8 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
         v["id"] = json!(format!("{}-{}", ready.cell_name, ready.pid));
         v["runtime_dir"] = json!(dir);
         v["host"] = json!(host);
+        if store_opts.is_some() { v["store_dir"] = json!(store_dir); }
+        if let Some(s) = &ready.store { v["store"] = s.clone(); }
         v
     };
     if launch.detach {
@@ -84,7 +103,10 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
         let mut result = base(&ready);
         result["detached"] = json!(true);
         result["log"] = json!(log);
-        let human = format!("started {}-{} (pid {})\n  socket {}\n  log    {}", ready.cell_name, ready.pid, ready.pid, ready.socket, log.display());
+        let mut human = format!("started {}-{} (pid {})\n  socket {}\n  log    {}", ready.cell_name, ready.pid, ready.pid, ready.socket, log.display());
+        let shown = store_dir.as_ref().map(|d| d.display().to_string())
+            .or_else(|| ready.store.as_ref().and_then(|s| s["dir"].as_str()).map(String::from));
+        if let Some(d) = shown { human.push_str(&format!("\n  store  {d}")); }
         return Ok(Success::with_human(result, human));
     }
     let json_mode = ctx.json;

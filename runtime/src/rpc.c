@@ -253,6 +253,7 @@ struct al_rpc {
     int listen_fd, wake[2];
     bool bound, sidecar_written, thread_started, sync_ready;
     uint32_t timeout_ms;
+    void (*after_tick)(al_host_t *host);
     pthread_t thread;
 
     pthread_mutex_t mu;
@@ -922,6 +923,7 @@ al_rpc_t *al_rpc_start(al_host_t *host, const al_rpc_config_t *cfg, al_host_erro
     s->host = host;
     s->listen_fd = s->wake[0] = s->wake[1] = -1;
     s->timeout_ms = cfg->request_timeout_ms;
+    s->after_tick = cfg->after_tick;
     atomic_init(&s->status, al_host_status(host));
     const char *cell = al_host_cell_name(host);
     long pid = (long)getpid();
@@ -1047,6 +1049,7 @@ int al_rpc_run(al_rpc_t *s)
         uint64_t now = now_ns();
         if (now >= next) {
             al_host_tick(host);
+            if (s->after_tick) s->after_tick(host);
             atomic_store(&s->status, al_host_status(host));
             next += period;
             if (next <= now) next = now + period;

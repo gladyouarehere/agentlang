@@ -32,7 +32,8 @@ FORMAT = 'agentlang-host-profile 1'
 # The generated object may call these directly, not just through ctx->api.
 NATIVE = ('memcpy', 'memmove', 'memset', 'memcmp', '__stack_chk_fail')
 # Each function the host passes to al_host_run_guarded.
-DISPATCH = ('call_init', 'call_step', 'call_inv', 'call_migrate', 'call_destroy', 'call_eval', 'call_exec')
+DISPATCH = ('call_init', 'call_step', 'call_inv', 'call_migrate', 'call_destroy', 'call_eval', 'call_exec',
+            'store_call_init')
 # Entry points through which a frame registers a cancellation cleanup handler.
 CLEANUP = {'__pthread_register_cancel', '__pthread_register_cancel_defer', '_pthread_cleanup_push',
            '_pthread_cleanup_push_defer', '__pthread_cleanup_push', '__libc_cleanup_push_defer'}

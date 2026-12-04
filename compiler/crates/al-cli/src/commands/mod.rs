@@ -11,6 +11,7 @@ mod apply;
 mod build;
 mod call;
 mod check;
+mod checkpoint;
 mod explain;
 mod fmt;
 mod help;
@@ -62,6 +63,7 @@ pub const COMMANDS: &[&Command] = &[
     &tick::COMMAND,
     &interrupt::COMMAND,
     &history::COMMAND,
+    &checkpoint::COMMAND,
     &stop::COMMAND,
     &help::COMMAND,
 ];
