@@ -2217,6 +2217,29 @@ static void test_startup(void)
     host_free(&h);
     CHECK(dir_entries(real) == 0);
 
+    /* init succeeds with step_size 1; the division traps in the initial invariant. */
+    o.cell = "cell_counter_invtrap";
+    spawn(&h, &o);
+    CHECK(!wait_ready(&h));
+    CHECK(wait_exit(&h) == 1);
+    r = startup_error(&h);
+    EXPECT(r, is_str(&r, "error.code", "E_INIT_FAILED") &&
+              is_str(&r, "error.details.fault.phase", "init") &&
+              is_str(&r, "error.details.fault.kind", "invariant") &&
+              is_str(&r, "error.details.fault.trap", "TRAP_DIV_ZERO"));
+    EXPECT(r, is_str(&r, "error.details.fault.function", "counter.invariant") &&
+              is_u64(&r, "error.details.fault.line", 3) && is_u64(&r, "error.details.fault.column", 16) &&
+              is_str(&r, "error.details.fault.expr", "100 / (state.step_size - 1)"));
+    drop(&r);
+    host_free(&h);
+    CHECK(dir_entries(real) == 0);
+
+    o.cell = "cell_counter_v1";
+    start(&h, &o);
+    expect_hash(&h, IR_C1, 1);
+    CHECK(state_count(&h) == 0);
+    shutdown_host(&h);
+
     /* Socket paths of 108 bytes are refused before bind; 107 bytes work. */
     spawn_opts_t lo = {.cell = "cell_counter_v1", .sock_len = 108, .args = {"--paused"}};
     char probe[512];
