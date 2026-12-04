@@ -35,6 +35,7 @@
 #define IR_A3 H64("a3a3a3a3")      /* rpc_counter_a3: base C1, step adds 3 */
 #define IR_MIGSPIN H64("a1a1a1a1") /* rpc_counter_migspin: migration spins */
 #define IR_P999 H64("a9a9a9a9")    /* rpc_counter_p999: step writes 999 and spins */
+#define HS_MODEL_A H64("ada00001")
 #define IR_MODEL_A H64("ada00002")
 #define IR_MODEL_A_FAIL H64("ada90002")
 #define IR_SPIN H64("5b5b5b5b")    /* rpc_flock_spin: root, step spins */
@@ -1236,7 +1237,7 @@ static void probation_queue(const writer_t *first, const writer_t *last)
     expect_hash(&h, last->ir, 3);
     if (last == &a_ok) {
         r = call(&h, "{\"v\":1,\"method\":\"state\"}");
-        EXPECT(r, ok_reply(&r) && is_str(&r, "result.type_hash", H64("ada00001")) &&
+        EXPECT(r, ok_reply(&r) && is_str(&r, "result.type_hash", HS_MODEL_A) &&
                   is_u64(&r, "result.value.count", 42) && is_u64(&r, "result.value.step", 2));
         drop(&r);
     } else CHECK(state_count(&h) == 43);
@@ -1651,14 +1652,19 @@ static void *probe_host(void *arg)
     return NULL;
 }
 
+static void open_probe_gate(int gate[2])
+{
+    CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, gate) == 0);
+    const struct timeval timeout = {.tv_sec = WAIT_MS / 1000, .tv_usec = (WAIT_MS % 1000) * 1000};
+    for (size_t i = 0; i < 2; i++)
+        CHECK(setsockopt(gate[i], SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
+}
+
 static void test_update_point_thread(void)
 {
     char *dir = new_dir("update-point-thread");
     update_point_probe_t p = {.dir = dir};
-    CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, p.gate) == 0);
-    const struct timeval timeout = {.tv_sec = WAIT_MS / 1000, .tv_usec = (WAIT_MS % 1000) * 1000};
-    for (size_t i = 0; i < 2; i++)
-        CHECK(setsockopt(p.gate[i], SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
+    open_probe_gate(p.gate);
     char gate_fd[32];
     snprintf(gate_fd, sizeof(gate_fd), "%d", p.gate[1]);
     CHECK(setenv("AL_TEST_RPC_PROBE_FD", gate_fd, 1) == 0);
@@ -1669,6 +1675,160 @@ static void test_update_point_thread(void)
     CHECK(rmdir(dir) == 0);
     free(dir);
 }
+
+/* Hold the paused worker without stepping P or changing its state. */
+static void model_queue_hold(al_host_t *host, const al_host_req_t *req, al_host_reply_t *reply, void *user)
+{
+    (void)host;
+    (void)req;
+    const int *gate = user;
+    CHECK(write(gate[1], "?", 1) == 1);
+    probe_expect(gate[1], '+');
+    CHECK(al_host_reply_result(reply));
+}
+
+typedef struct {
+    update_point_probe_t probe;
+    bool cancel_a;
+} model_queue_t;
+
+static void *model_queue_client(void *arg)
+{
+    const model_queue_t *q = arg;
+    host_t h = {0};
+    snprintf(h.socket, sizeof(h.socket), "%s", q->probe.socket);
+    tick(&h, 41);
+    CHECK(state_count(&h) == 41);
+
+    client_t gate = cl_open(h.socket);
+    cl_sends(&gate, "{\"v\":1,\"id\":\"gate\",\"method\":\"hold_queue\",\"timeout_ms\":0}\n");
+    probe_expect(q->probe.gate[0], '?');
+
+    char req[2048];
+    client_t ca = cl_open(h.socket), cb = cl_open(h.socket), cr = cl_open(h.socket);
+    patch_req(req, sizeof(req), a_ok.id, a_ok.fixture, a_ok.ir, IR_C1, 1, 200,
+              q->cancel_a ? ",\"timeout_ms\":200" : NULL);
+    uint64_t before = now_ms();
+    cl_sends(&ca, req);
+    reply_t r;
+    size_t queued = 0;
+    if (q->cancel_a) {
+        /* Wait for the cancellation reply while the worker is still held. */
+        r = cl_reply(&ca);
+        EXPECT(r, err_is(&r, "E_CELL_BUSY") && is_str(&r, "id", "A") &&
+                  is_u64(&r, "error.details.timeout_ms", 200) && now_ms() - before >= 200);
+        drop(&r);
+    } else {
+        wait_ping(&h, ++queued, 0);
+    }
+    patch_req(req, sizeof(req), b_ok.id, b_ok.fixture, b_ok.ir, IR_C1, 1, 200, NULL);
+    cl_sends(&cb, req);
+    wait_ping(&h, ++queued, 0);
+    cl_sends(&cr, "{\"v\":1,\"id\":\"R\",\"method\":\"state\"}\n");
+    wait_ping(&h, ++queued, 0);
+    CHECK(write(q->probe.gate[0], "+", 1) == 1);
+
+    r = cl_reply(&gate);
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "gate"));
+    drop(&r);
+    if (!q->cancel_a) {
+        r = cl_reply(&ca);
+        EXPECT(r, ok_reply(&r) && is_str(&r, "id", "A") &&
+                  is_u64(&r, "result.old_gen", 1) && is_u64(&r, "result.new_gen", 2) &&
+                  is_bool(&r, "result.migrated", true) && is_u64(&r, "result.probation_ticks", 1));
+        drop(&r);
+    }
+    r = cl_reply(&cb);
+    EXPECT(r, is_str(&r, "id", "B"));
+    if (q->cancel_a) {
+        EXPECT(r, ok_reply(&r) && is_u64(&r, "result.old_gen", 1) && is_u64(&r, "result.new_gen", 2) &&
+                  is_bool(&r, "result.migrated", false) && is_u64(&r, "result.probation_ticks", 1));
+    } else {
+        EXPECT(r, err_is(&r, "E_PATCH_STALE_BASE") && is_bool(&r, "error.details.rolled_back", false));
+    }
+    drop(&r);
+
+    const char *type_hash = q->cancel_a ? HS_COUNTER : HS_MODEL_A;
+    r = cl_reply(&cr);
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "R") && is_str(&r, "result.type", "CounterState") &&
+              is_str(&r, "result.type_hash", type_hash) && is_bool(&r, "result.truncated", false));
+    const al_json_value_t *root = jget(&r, "result.value");
+    EXPECT(r, al_json_kind(root) == AL_JSON_OBJECT);
+    size_t fields = 0;
+    for (const al_json_value_t *f = al_json_first(root); f; f = al_json_next(root, f)) fields++;
+    if (q->cancel_a) {
+        double dt;
+        EXPECT(r, fields == 4 && is_u64(&r, "result.value.count", 43) &&
+                  is_u64(&r, "result.value.ticks", 42) && is_u64(&r, "result.value.step_size", 1) &&
+                  al_json_get_f64(jget(&r, "result.value.last_dt"), &dt));
+    } else {
+        EXPECT(r, fields == 2 && is_u64(&r, "result.value.count", 42) && is_u64(&r, "result.value.step", 2));
+    }
+    drop(&r);
+
+    const writer_t *winner = q->cancel_a ? &b_ok : &a_ok;
+    expect_hash(&h, winner->ir, 2);
+    r = history(&h);
+    EXPECT(r, array_len(&r, "result.entries") == (q->cancel_a ? 2u : 3u) &&
+              is_u64(&r, "result.entries[1].parent_gen", 1) &&
+              is_str(&r, "result.entries[1].state_type_hash", type_hash));
+    check_entry(&r, 0, "start", "superseded", 1, IR_C1, NULL);
+    check_entry(&r, 1, "patch", "active", 2, winner->ir, NULL);
+    if (!q->cancel_a) {
+        check_entry(&r, 2, "patch", "rejected", 0, b_ok.ir, "E_PATCH_STALE_BASE");
+        EXPECT(r, is_u64(&r, "result.entries[2].parent_gen", 2) &&
+                  is_bool(&r, "result.entries[2].migrated", false));
+    }
+    drop(&r);
+    cl_close(&ca);
+    cl_close(&cb);
+    cl_close(&cr);
+    cl_close(&gate);
+    call_ok(&h, "shutdown");
+    return NULL;
+}
+
+static void *model_queue_host(void *arg)
+{
+    model_queue_t *q = arg;
+    al_host_config_t cfg;
+    al_host_config_init(&cfg);
+    cfg.so_path = fx("cell_counter_v1");
+    cfg.gen_dir = q->probe.dir;
+    cfg.start_paused = true;
+    al_json_t error = {0};
+    al_host_t *host = al_host_create(&cfg, &error);
+    if (!host) FAIL("cannot create queue model host: %s", al_json_data(&error));
+    al_json_destroy(&error);
+    CHECK(al_host_register_method(host, "hold_queue", model_queue_hold, q->probe.gate));
+    al_host_error_t err;
+    al_host_error_init(&err);
+    al_rpc_t *rpc = al_rpc_start(host, &(al_rpc_config_t){.dir = q->probe.dir}, &err);
+    if (!rpc) FAIL("cannot start queue model RPC: %s", err.message);
+    q->probe.socket = al_rpc_socket(rpc);
+    pthread_t client;
+    CHECK(pthread_create(&client, NULL, model_queue_client, q) == 0);
+    CHECK(al_rpc_run(rpc) == 0);
+    CHECK(pthread_join(client, NULL) == 0);
+    al_rpc_stop(rpc);
+    al_host_destroy(host);
+    return NULL;
+}
+
+static void replay_model_queue(bool cancel_a)
+{
+    char *dir = new_dir("model-queue");
+    model_queue_t q = {.probe.dir = dir, .cancel_a = cancel_a};
+    open_probe_gate(q.probe.gate);
+    CHECK(al_host_run_cell_thread(0, model_queue_host, &q, NULL) == 0);
+    close(q.probe.gate[0]);
+    close(q.probe.gate[1]);
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
+static void test_model_a_b_r(void) { replay_model_queue(false); }
+static void test_model_a_timeout_b_r(void) { replay_model_queue(true); }
 
 /* ---- AC8: orderly exits leave nothing behind ------------------------------------------------ */
 
@@ -2390,6 +2550,7 @@ int main(void)
         {"foreign_uid", test_foreign_uid}, {"store_sidecar", test_store_sidecar},
         {"model_a_trap", test_model_a_trap}, {"model_b_trap", test_model_b_trap},
         {"model_migration_trap", test_model_migration_trap},
+        {"model_a_b_r", test_model_a_b_r}, {"model_a_timeout_b_r", test_model_a_timeout_b_r},
         {"wire", test_wire}, {"schedules", test_schedules}, {"wake", test_wake},
         {"busy", test_busy}, {"exits", test_exits}, {"startup", test_startup}, {"flags", test_flags},
         {"directory_owner", test_directory_owner}, {"discovery", test_discovery},
