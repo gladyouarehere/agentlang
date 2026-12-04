@@ -31,6 +31,7 @@ for script in "$suites"/*/run.sh; do
     (cd "$dir" && sh ./run.sh) >"$log" 2>&1
     status=$?
     if [ "$status" -eq 0 ]; then
+        grep -i '^PASS proof ' "$log" || :
         echo "PASS $name"
         passed=$((passed + 1))
     elif [ "$status" -eq 77 ]; then

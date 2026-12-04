@@ -6,7 +6,7 @@
 
 The long-term goal is an **agentic operating system**: one in which the compositor, the desktop, system services, and eventually kernel subsystems are living cells, so that "change my system so that …" is a verified live patch rather than a script that edits configuration files and restarts things.
 
-> **Status:** The build scaffold is in place. Run `make` to build the Rust CLI and C17 runtime archive, `make test` for the workspace and ABI tests, and `make asan` for the sanitizer build. The CLI currently returns `E_USAGE`; it cannot compile or run the examples below yet.
+> **Status:** The v0.1 user-space prototype supports live inspection, verified patches, migration, rollback, and store-backed restart on supported hosts. The control client is trusted; this is not yet a sandbox for untrusted agents.
 
 ---
 
@@ -18,91 +18,107 @@ The long-term goal is an **agentic operating system**: one in which the composit
 4. **The process is its own source of truth.** A running cell carries its canonical IR, its source (comments included), and a **Live Schema IDL** with content hashes, sizes, and offsets of every type. `agentlang source <cell>` returns the code that is actually running.
 5. **Typed live evaluation.** `eval` runs a type-checked, pure expression against live state; `exec` runs a verified one-shot transaction that is undone if it traps or breaks an invariant.
 6. **Typed, non-destructive state migration.** Changing a live type requires a `migrate` that is checked against the exact running `type_hash`. It reads the old state and builds the new one; the untouched old state is the rollback snapshot. Unchanged fields are derived (`..old`), including the elements of arenas, with handles preserved.
-7. **Patches cannot be lost or misapplied.** Each patch names the `base` hash of the program it was written against; a stale patch is rejected instead of overwriting someone else's change. With a store configured, the host journals committed generations. A restart can restore a checkpoint. Recovery across repeated repairs and snapshot rollbacks is an open design item below.
+7. **Patches cannot be lost or misapplied.** Each patch names the `base` hash of the program it was written against; a stale patch is rejected instead of overwriting someone else's change. With a store configured, the host journals committed generations and can restore checkpointed state on restart.
 8. **No ambient authority.** A cell reaches native code only through capabilities resolved by the host. A patch cannot bind arbitrary C symbols or widen its capabilities without an explicit grant.
 
 ---
 
-## What It Looks Like
+## Quickstart
 
-Initial running cell (`counter.al`):
+Build the `build-compiler` Make target from a supported checkout. Run these blocks in order in the same shell from the repository root; the JSON extraction uses Python 3. The exercise uses a temporary store and a private socket directory so the name `counter` refers only to this demo.
 
-```text
-/// Persistent state of the counter cell.
-struct CounterState {
-    count: i64,
-    step_size: i64,
+Start the [example counter](examples/counter/) paused at 41. While paused, only explicit ticks (or patch probation) run `step`.
+
+<!-- guide: launch -->
+```sh
+al=${AGENTLANG:-./compiler/target/debug/agentlang}
+work=$(mktemp -d)
+export AGENTLANG_RUNTIME_DIR="$work/rt"
+mkdir -m 700 "$AGENTLANG_RUNTIME_DIR"
+
+field() {
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["result"][sys.argv[1]])' "$1"
 }
 
-cell counter {
-    state: CounterState;
-    caps: [];
-    invariant: state.step_size > 0;
-}
-
-fn counter.init() -> CounterState {
-    return CounterState { count: 0, step_size: 1 };
-}
-
-fn counter.step(inout s: CounterState, dt: f64) -> void {
-    s.count = s.count + s.step_size;
-}
+started=$("$al" run examples/counter/counter.al --paused --detach --store "$work/store" --json)
+printf '%s\n' "$started"
 ```
 
-A schema-evolving patch (`patch_v2.al`), applied **without restarting or losing state**:
+`eval` reads state without changing it; `exec` makes a verified, invariant-checked state edit. Capture the canonical source and its base hash in **one** response. Edit the tick increment, preview the derived patch, and commit. With zero probation ticks, the only step is the one requested by `tick`.
 
-```text
-patch counter base #90e3ecb2 {
-    struct CounterState {
-        count: i64,
-        step_size: i64,
-        multiplier: i64,
-    }
-
-    invariant: state.step_size > 0;
-    invariant: state.multiplier >= 1;
-
-    migrate CounterState#4151c2fb -> CounterState (old) {
-        return CounterState { multiplier: 2, ..old };
-    }
-
-    fn counter.init() -> CounterState {
-        return CounterState { count: 0, step_size: 1, multiplier: 2 };
-    }
-
-    fn counter.step(inout s: CounterState, dt: f64) -> void {
-        s.count = s.count + s.step_size * s.multiplier;
-    }
-}
+<!-- guide: apply -->
+```sh
+query=$("$al" eval counter 'state.count * 2' --json)
+printf '%s\n' "$query"                 # value: 82
+"$al" exec counter 'state.step_size = 3;' --json
+"$al" source counter --json > "$work/base.json"
+base=$(field ir_hash < "$work/base.json")
+field text < "$work/base.json" | sed 's/s\.count + s\.step_size/s.count + 2 * s.step_size/' > "$work/edited.al"
+"$al" apply counter "$work/edited.al" --base "$base" --dry-run --json
+"$al" apply counter "$work/edited.al" --base "$base" --probation-ticks 0 --json
+"$al" tick counter 1 --json
+"$al" state counter --path count --json # value: 47
 ```
 
-The agent's loop:
+Default rollback mode restores earlier **code**, keeping `count` at 47 and `step_size` at 3. The original step adds 3 again, not 6.
 
-```bash
-agentlang run examples/counter/counter.al --detach
-agentlang inspect counter --json            # status, generation, hashes, last fault
-agentlang source counter                    # the code that is actually running
-agentlang eval counter 'state.count * 2'    # typed query against live state
-agentlang verify counter patch_v2.al --json # dry run against the live program
-agentlang patch counter patch_v2.al --json  # verify, build, migrate, probation, commit
-agentlang pause counter && agentlang tick counter 1   # single-step the live process
-agentlang state counter --path count --json
-agentlang rollback counter --mode snapshot  # generation 1 again: its code and its state
-                                            # (the default code mode keeps the current state and
-                                            #  applies when the state type did not change)
+<!-- guide: code-rollback -->
+```sh
+"$al" rollback counter --probation-ticks 0 --json
+"$al" tick counter 1 --json
+"$al" state counter --path count --json # value: 50
 ```
 
-To edit the full source instead of writing a patch by hand, capture the text and its base hash together:
+For a schema change, take the base program hash and the old layout hash from the same inspection. The patch template's `..old` keeps the existing fields; the migration adds `multiplier`.
 
-```bash
-agentlang source counter --json > base.json
-jq -r '.result.text' base.json > edited.al
-# Edit edited.al, then review the derived patch without changing the process:
-agentlang apply counter edited.al --base "$(jq -r '.result.ir_hash' base.json)" --dry-run --emit-patch review.al
-agentlang patch counter review.al
+<!-- guide: migrate -->
+```sh
+"$al" inspect counter --brief --json > "$work/live.json"
+base=$(field ir_hash < "$work/live.json")
+old=$(field state_type_hash < "$work/live.json")
+sed -e "s/{{ir_hash}}/$base/g" -e "s/{{type_hash:CounterState}}/$old/g" \
+    examples/counter/patch_v2_migrate.al > "$work/migrate.al"
+"$al" verify counter "$work/migrate.al" --json
+"$al" patch counter "$work/migrate.al" --probation-ticks 0 --json
+"$al" tick counter 1 --json
+"$al" state counter --json             # count: 56, step_size: 3, multiplier: 2
 ```
 
-Every command prints one JSON object with `--json`; every diagnostic has a stable code, an exact span, and a machine-applicable fix where one exists (`agentlang explain <CODE>`).
+Code-mode rollback now refuses with `E_ROLLBACK_NEEDS_MIGRATION` because the earlier code expects a different layout. Snapshot mode explicitly discards newer state: with no probation steps it restores `count` to 50 and reports one discarded tick. Use a forward migration instead if you need to keep changes made under the new schema.
+
+<!-- guide: snapshot-rollback -->
+```sh
+rc=0
+"$al" rollback counter --json > "$work/refused.json" || rc=$?
+test "$rc" -eq 4
+cat "$work/refused.json"
+snapshot=$("$al" rollback counter --mode snapshot --probation-ticks 0 --json)
+printf '%s\n' "$snapshot"
+"$al" state counter --path count --json # value: 50
+```
+
+Checkpoint, stop, and restart by cell name from the store, not from a source file. `--restore` keeps checkpointed state; without it the stored code runs its initializer again.
+
+<!-- guide: restart -->
+```sh
+"$al" checkpoint counter --json
+stopped=$("$al" stop counter --json)
+printf '%s\n' "$stopped"
+restored=$("$al" run counter --store "$work/store" --restore --paused --detach --json)
+printf '%s\n' "$restored"
+"$al" state counter --path count --json # value: 50
+```
+
+When finished (or leaving the exercise early), stop the demo and remove its temporary files. See the [agent skill](skill/agentlang/SKILL.md) for the live editing and parked-fault workflow.
+
+<!-- guide: cleanup -->
+```sh
+stopped=$("$al" stop counter --json)
+printf '%s\n' "$stopped"
+test "$(printf '%s\n' "$stopped" | field stopped)" = True &&
+    rm -rf "$work" &&
+    unset AGENTLANG_RUNTIME_DIR
+```
 
 ---
 
