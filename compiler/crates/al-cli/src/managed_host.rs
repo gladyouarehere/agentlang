@@ -2,10 +2,10 @@
 //! with proposal dispatch; no agent request selects a host, native path, grant or limit.
 
 mod rpc;
-pub use rpc::CommitFact;
+pub use rpc::{CommitFact, PatchOutcome};
 
 use crate::managed_ledger::{Identity, Ledger, RestartEvent};
-use crate::managed_wire::{read_response_line, CheckpointResult, InspectResult, ServiceStatus, SkippedExec, SourceResult, SOURCE_LIMIT};
+use crate::managed_wire::{read_response_line, CheckpointResult, Hash, InspectResult, ResumeResult, RpcError, ServiceStatus, SkippedExec, SourceResult, StateParams, StateResult, SOURCE_LIMIT};
 use rpc::Rpc;
 use serde::Deserialize;
 use std::fs::{self, DirBuilder};
@@ -289,6 +289,27 @@ impl ManagedHost {
     pub fn checkpoint(&mut self) -> io::Result<CheckpointResult> {
         let Phase::Ready(h) = &mut self.phase else { return Err(busy()); };
         h.rpc.checkpoint()
+    }
+
+    /// Projected live state. A host error (bad path) or an oversized projection is an `RpcError`.
+    pub fn state(&mut self, params: &StateParams) -> io::Result<Result<StateResult, RpcError>> {
+        let Phase::Ready(h) = &mut self.phase else { return Err(busy()); };
+        h.rpc.state(params)
+    }
+
+    /// §7.5 invariant-checked resume of a parked or paused cell.
+    pub fn resume(&mut self) -> io::Result<Result<ResumeResult, RpcError>> {
+        let Phase::Ready(h) = &mut self.phase else { return Err(busy()); };
+        h.rpc.resume()
+    }
+
+    /// Sends one verified patch to the private host under the managed policy. The caller holds
+    /// the mutation gate and has durably recorded the dispatch; `note` names the proposal.
+    pub fn patch(&mut self, so_path: &Path, ir_hash: &Hash, base_ir_hash: &Hash, note: &str)
+        -> io::Result<Result<PatchOutcome, RpcError>>
+    {
+        let Phase::Ready(h) = &mut self.phase else { return Err(busy()); };
+        h.rpc.patch(so_path, ir_hash, base_ir_hash, note)
     }
 
     /// Call after exclusive restart for lost-reply reconciliation. No store facts are

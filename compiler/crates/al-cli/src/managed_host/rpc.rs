@@ -9,8 +9,8 @@ use serde_json::{Value, json, value::RawValue};
 
 use crate::managed_ledger::Identity;
 use crate::managed_wire::{
-    CheckpointResult, Fault, Hash, HostStatus, InspectResult, RpcError, SOURCE_LIMIT, ServiceStatus,
-    SourceResult, WireError, read_response_line,
+    CheckpointResult, Fault, Hash, HostStatus, InspectResult, ResumeResult, RpcError, SOURCE_LIMIT,
+    ServiceStatus, SourceResult, StateParams, StateResult, WireError, read_response_line,
 };
 
 /// One commit in the exclusive managed host's recovered journal, in journal order.
@@ -106,19 +106,38 @@ impl Rpc {
     }
 
     fn call<T: DeserializeOwned>(&mut self, method: &str, params: Value) -> io::Result<T> {
+        self.call_checked(method, params)?
+            .map_err(|error| io::Error::other(format!("{}: {}", error.code, error.message)))
+    }
+
+    /// Like `call`, but a host error reply stays a structured error. Only a transport or protocol
+    /// failure is an `io::Error`, after which the stream is closed.
+    pub(super) fn call_checked<T: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> io::Result<Result<T, RpcError>> {
+        self.call_bounded(method, params, false)
+    }
+
+    // With `skip_oversized`, a complete reply line over the response limit is consumed and
+    // reported as `result_limit`, keeping the stream in step instead of losing the host.
+    fn call_bounded<T: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        params: Value,
+        skip_oversized: bool,
+    ) -> io::Result<Result<T, RpcError>> {
         let stream = self.stream.as_mut().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotConnected, "the private host stream was lost")
         })?;
         let id = self.next_id;
         self.next_id += 1;
-        match Self::exchange(stream, id, method, params) {
-            Ok(Ok(result)) => Ok(result),
-            Ok(Err(error)) => Err(io::Error::other(format!("{}: {}", error.code, error.message))),
-            Err(error) => {
-                self.stream = None;
-                Err(error)
-            }
+        let result = Self::exchange(stream, id, method, params, skip_oversized);
+        if result.is_err() {
+            self.stream = None;
         }
+        result
     }
 
     fn exchange<T: DeserializeOwned>(
@@ -126,11 +145,23 @@ impl Rpc {
         id: u64,
         method: &str,
         params: Value,
+        skip_oversized: bool,
     ) -> io::Result<Result<T, RpcError>> {
         let mut line = json!({"v": 1, "id": id, "method": method, "params": params}).to_string();
         line.push('\n');
         stream.get_mut().write_all(line.as_bytes())?;
-        let bytes = read_response_line(stream)
+        let bytes = match read_response_line(stream) {
+            Err(WireError::Limit) if skip_oversized => {
+                skip_line(stream)?;
+                return Ok(Err(RpcError::with_reason(
+                    "E_BAD_REQUEST",
+                    "managed result exceeds the response byte limit; request a narrower projection",
+                    "result_limit",
+                )));
+            }
+            other => other,
+        };
+        let bytes = bytes
             .map_err(|error| match error {
                 WireError::Io(error) => error,
                 _ => data_error(error),
@@ -243,6 +274,38 @@ impl Rpc {
         self.call("checkpoint", json!({}))
     }
 
+    /// §8.2 `state` with only the parameters the caller set; the host applies its defaults.
+    pub(super) fn state(&mut self, params: &StateParams) -> io::Result<Result<StateResult, RpcError>> {
+        self.call_bounded("state", serde_json::to_value(params).map_err(data_error)?, true)
+    }
+
+    pub(super) fn resume(&mut self) -> io::Result<Result<ResumeResult, RpcError>> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Resumed {
+            status: HostStatus,
+            #[serde(rename = "tick")]
+            _tick: u64,
+        }
+        Ok(self.call_checked::<Resumed>("resume", json!({}))?.map(|r| ResumeResult { status: r.status }))
+    }
+
+    /// §7.3 `patch` with the managed fixed policy: full snapshot, one probation tick, the
+    /// normal 200 ms deadline and no grant extension.
+    pub(super) fn patch(
+        &mut self,
+        so_path: &Path,
+        ir_hash: &Hash,
+        base_ir_hash: &Hash,
+        note: &str,
+    ) -> io::Result<Result<PatchOutcome, RpcError>> {
+        self.call_checked(
+            "patch",
+            json!({"so_path": so_path, "ir_hash": ir_hash, "base_ir_hash": base_ir_hash,
+                "probation_ticks": 1, "deadline_ms": 200, "snapshot": "full", "grant": [], "note": note}),
+        )
+    }
+
     pub(super) fn commits(
         &mut self,
         cell: &str,
@@ -255,6 +318,35 @@ impl Rpc {
             return Err(invalid("cannot reconcile with a tainted host"));
         }
         Ok(journal.commits.iter().map(|commit| commit.fact.clone()).collect())
+    }
+}
+
+/// The host's reply to a committed `patch` (§8.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatchOutcome {
+    pub old_gen: u64,
+    pub new_gen: u64,
+    pub migrated: bool,
+    pub probation_ticks: u64,
+}
+
+/// Consume the rest of an oversized line through its LF.
+fn skip_line(stream: &mut BufReader<UnixStream>) -> io::Result<()> {
+    loop {
+        let chunk = match stream.fill_buf() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            other => other?,
+        };
+        if chunk.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the host closed its stream"));
+        }
+        if let Some(end) = chunk.iter().position(|&b| b == b'\n') {
+            stream.consume(end + 1);
+            return Ok(());
+        }
+        let n = chunk.len();
+        stream.consume(n);
     }
 }
 
