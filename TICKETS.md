@@ -8,7 +8,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
-| [tk-f32a0c](.tickets/tk-f32a0c.md) | open | high | task | Requalify the v0.1 release candidate at one post-fix commit |  |
 | [tk-311f07](.tickets/tk-311f07.md) | open | high | task | &#91;v0.2 S1&#93; Persist exact proposals, decisions and receipts without a second cell-store writer |  |
 | [tk-34b36b](.tickets/tk-34b36b.md) | open | high | task | &#91;v0.2 S1&#93; Verify and build seed or patch source inside a disposable worker |  |
 | [tk-3b0a05](.tickets/tk-3b0a05.md) | open | high | task | &#91;v0.2 S2&#93; Bootstrap and monitor the private host and its managed store |  |
@@ -19,7 +18,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-e8b7d7](.tickets/tk-e8b7d7.md) | open | high | task | &#91;v0.2 S3&#93; Run the single-cell supervisor and commit ordinary source patches |  |
 | [tk-f2c1f7](.tickets/tk-f2c1f7.md) | open | high | task | &#91;v0.2 S7&#93; Qualify and document the integrated v0.2 release candidate |  |
 | [tk-0ddeef](.tickets/tk-0ddeef.md) | open | medium | task | &#91;v0.2 S1&#93; Add explicit agent and operator clients with truthful JSON outcomes |  |
-| [tk-b416bf](.tickets/tk-b416bf.md) | open | medium | task | &#91;v0.2 S0&#93; Model approval, same-hash repairs and lost replies against durable outcomes |  |
 | [tk-cce88b](.tickets/tk-cce88b.md) | open | medium | task | &#91;v0.2 S5&#93; Ship a runnable two-principal demo and agent/operator runbook |  |
 
 ## Closed tickets
@@ -96,6 +94,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-c97cfe](.tickets/tk-c97cfe.md) | done | high | bug | Materialize earlier by-value aggregate arguments before later ownership transfers |  |
 | [tk-d16802](.tickets/tk-d16802.md) | done | high | bug | Qualify and record the effective compiler arguments consistently |  |
 | [tk-f2b6f7](.tickets/tk-f2b6f7.md) | done | high | bug | Use scalar return ABI for an enum-root cell initializer |  |
+| [tk-f32a0c](.tickets/tk-f32a0c.md) | done | high | task | Requalify the v0.1 release candidate at one post-fix commit |  |
 | [tk-6e79b2](.tickets/tk-6e79b2.md) | done | high | task | Integrate and verify the completed ticket-run branches together on main |  |
 | [tk-610494](.tickets/tk-610494.md) | done | high | bug | Compare enum and structured state correctly in the live conformance runner |  |
 | [tk-6a6f0b](.tickets/tk-6a6f0b.md) | done | high | bug | Update the measured-dt launcher test for the nominal first scheduled step |  |
@@ -171,6 +170,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-51f6c4](.tickets/tk-51f6c4.md) | cancelled | medium | bug | Refresh bench/latency/Cargo.lock after al-ir gained serde&#95;stacker |  |
 | [tk-b73f7a](.tickets/tk-b73f7a.md) | done | medium | bug | Honor the CLI end-of-options marker for global flags |  |
 | [tk-a3a566](.tickets/tk-a3a566.md) | done | medium | bug | Resolve an explicit socket path without scanning the runtime directory |  |
+| [tk-b416bf](.tickets/tk-b416bf.md) | done | medium | task | &#91;v0.2 S0&#93; Model approval, same-hash repairs and lost replies against durable outcomes |  |
 | [tk-0355a2](.tickets/tk-0355a2.md) | cancelled | low | idea | Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | cancelled | low | idea | Language: modules, generics &#38; second-class closures |  |
 | [tk-549aab](.tickets/tk-549aab.md) | cancelled | low | idea | Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |
