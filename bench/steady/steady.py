@@ -168,26 +168,36 @@ def patch_header(text, removes, variant):
 
 
 def classify_polls(lines, name):
-    """Indices of the entry pairs (stack check line) and back-edge polls of generated.c.
+    """Indices of the entry pairs (stack check line) and loop polls of generated.c.
 
-    Generated code has exactly two poll shapes: every function entry is the line
-    `al_stack_check(ctx, N);` followed by `al_safepoint(ctx, N);`, and every loop back-edge is
-    `for (;;) {` followed by `al_safepoint(ctx, M);`. Anything else is an error, so a change of
-    the generator cannot silently mis-attribute a check."""
+    Generated code has exactly these poll shapes (DESIGN.md §7.4): every function entry is the
+    line `al_stack_check(ctx, N);` followed by `al_safepoint(ctx, N);`; every polled loop is
+    `for (;;) {` followed by `al_safepoint(ctx, M);` (a `while` back-edge, or the chunk loop of
+    a strip-mined counted loop); a counted loop with a short constant trip count is
+    `al_safepoint(ctx, M);` followed by `for (;;) {`; and the unpolled inner loop of a chunk is
+    `for (;;) {` right after the `al_strip_end_` line. Loop polls are attributed as
+    `backedge`. Anything else is an error, so a change of the generator cannot silently
+    mis-attribute a check."""
     entries, backedges, owned = [], [], set()
     for i, line in enumerate(lines):
         s = line.strip()
         nxt = lines[i + 1].strip() if i + 1 < len(lines) else ""
+        prev = lines[i - 1].strip() if i > 0 else ""
+        is_poll = lambda t: t.startswith("al_safepoint(ctx, ") and t.endswith(");")
         if s.startswith("al_stack_check("):
-            if not (s.endswith(");") and nxt.startswith("al_safepoint(ctx, ") and nxt.endswith(");")):
+            if not (s.endswith(");") and is_poll(nxt)):
                 raise BenchError(f"{name}: stack check at line {i + 1} is not followed by its entry poll")
             entries.append(i)
             owned.add(i + 1)
         elif s == "for (;;) {":
-            if not (nxt.startswith("al_safepoint(ctx, ") and nxt.endswith(");")):
-                raise BenchError(f"{name}: loop at line {i + 1} does not start with a back-edge poll")
-            backedges.append(i + 1)
-            owned.add(i + 1)
+            if is_poll(nxt):
+                backedges.append(i + 1)
+                owned.add(i + 1)
+            elif is_poll(prev) and (i - 1) not in owned:
+                backedges.append(i - 1)
+                owned.add(i - 1)
+            elif "= al_strip_end_" not in prev:
+                raise BenchError(f"{name}: loop at line {i + 1} has neither a loop poll nor a chunk bound")
     for i, line in enumerate(lines):
         if "al_safepoint(" in line and i not in owned:
             raise BenchError(f"{name}: safepoint at line {i + 1} is neither an entry nor a back-edge poll")

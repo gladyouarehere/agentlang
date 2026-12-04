@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 pub use bundle::{BuildOptions, BundleReport, CompilerProfile, StackPolicy, SymbolReport, Target, build_bundle,
     check_symbols, detect_profile, write_atomic, SYMBOL_ALLOW_LIST};
 pub use generate::{GenOptions, Generated, PRAGMA_BLOCK, canonical_program, generate};
-pub use lower::{Callee, FnLower, MigrationLowering, Param, Program, TrapSite, WHAT_LIMIT};
+pub use lower::{Callee, FnLower, MigrationLowering, Param, Program, STRIP_ITERS, TrapSite, WHAT_LIMIT};
 pub use patch_bundle::{PatchBuild, build_patch_bundle, generate_patch};
 pub use stack::{CallGraph, FrameBound, Function, StackReport, qualify_graph, qualify_stack, read_stack_usage};
 pub use types::CTypes;

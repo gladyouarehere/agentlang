@@ -19,6 +19,12 @@ use al_syntax::{
 use crate::names;
 use crate::types::CTypes;
 
+/// The most iterations a counted loop runs between two safepoint polls (DESIGN.md §7.4). Large
+/// enough that the poll is amortized and a constant-length array loop (4096 elements and fewer)
+/// runs as one plain loop; small enough that the unpolled work, `STRIP_ITERS` times one loop body
+/// without its calls and inner loops (which poll themselves), stays far below a millisecond.
+pub const STRIP_ITERS: u32 = 4096;
+
 /// One entry of the descriptor's trap-site table. Its index is the site id passed to every helper
 /// that can trap.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -378,7 +384,8 @@ impl<'p, 'a> FnLower<'p, 'a> {
             }
             StmtKind::Continue => {
                 if let Some(names) = self.drops.jumps.get(&s.span.start).cloned() { self.drop_names(&names); }
-                // A C `continue` is never captured by a `switch`, and every loop polls at its top.
+                // A C `continue` is never captured by a `switch`. A `while` loop polls at its top; a
+                // counted loop continues without a poll for at most `STRIP_ITERS` iterations.
                 self.line("continue;");
             }
             StmtKind::Assert(e) => {
@@ -408,6 +415,40 @@ impl<'p, 'a> FnLower<'p, 'a> {
         // Every back-edge returns here, `continue` included.
         self.line(&format!("al_safepoint(ctx, {site}u);"));
         label
+    }
+
+    /// Opens a strip-mined counted loop over `i` (a temporary of type `ty`) up to the fixed bound
+    /// `h` (DESIGN.md §7.4): the outer loop polls once per chunk of at most `STRIP_ITERS`
+    /// iterations, the inner loop runs the chunk without a poll. The body starts by advancing `i`
+    /// (as in every counted loop), so `continue` returns to the chunk test; `break` leaves both
+    /// loops through the break label of the outer one.
+    fn strip_open(&mut self, site: u32, ty: &str, tag: &str, i: &str, h: &str) -> (usize, bool) {
+        let label = self.loop_open(site);
+        self.line(&format!("if (!({i} < {h})) break;"));
+        let e = self.let_temp(ty, &format!("al_strip_end_{tag}({i}, {h}, {STRIP_ITERS}u)"));
+        self.open("for (;;) {");
+        self.line(&format!("if (!({i} < {e})) break;"));
+        (label, true)
+    }
+
+    /// Opens a counted loop whose constant trip count is at most `STRIP_ITERS`: one poll before
+    /// the loop and none on its back-edge (DESIGN.md §7.4). An enclosing loop therefore still
+    /// polls at least once per iteration of its own.
+    fn short_open(&mut self, site: u32, i: &str, h: &str) -> (usize, bool) {
+        self.line(&format!("al_safepoint(ctx, {site}u);"));
+        let label = self.next_label;
+        self.next_label += 1;
+        self.loops.push((format!("al_g_brk{label}"), false));
+        self.open("for (;;) {");
+        self.line(&format!("if (!({i} < {h})) break;"));
+        (label, false)
+    }
+
+    /// Closes a loop opened by `strip_open` (two C loops) or `short_open` (one). `break` always
+    /// names the label of the whole loop.
+    fn counted_close(&mut self, (label, chunked): (usize, bool)) {
+        if chunked { self.close("}"); }
+        self.loop_close(label);
     }
 
     fn loop_close(&mut self, _label: usize) {
@@ -449,10 +490,14 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 let ty = self.ty(lo);
                 let tag = names::int_tag(&ty).unwrap_or("i64");
                 let l = self.value(lo, true);
-                let h = self.value(hi, false);
+                let h = self.value(hi, true);
                 let i = self.let_temp(&ty, &l);
-                let label = self.loop_open(site);
-                self.line(&format!("if (!({i} < {h})) break;"));
+                // `hi` is evaluated once (DESIGN.md §4.7), even if the body changes its place.
+                let h = self.let_temp(&ty, &h);
+                let label = match (const_int(lo), const_int(hi)) {
+                    (Some(a), Some(b)) if b - a <= i128::from(STRIP_ITERS) => self.short_open(site, &i, &h),
+                    _ => self.strip_open(site, &ty, tag, &i, &h),
+                };
                 let c = self.c_ty(&ty);
                 self.line(&format!("{c} {} = {i};", names::local(name)));
                 // Cannot overflow: i < h.
@@ -461,7 +506,7 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 self.bind(name, names::local(name), &ty);
                 self.block(body);
                 self.scopes.pop();
-                self.loop_close(label);
+                self.counted_close(label);
             }
             ForIter::Handles(place) => {
                 let plan = self.plan(place);
@@ -470,8 +515,7 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 self.line(&format!("const al_arena_t *{a} = &({lv});"));
                 let n = self.let_temp("u32", &format!("{a}->high"));
                 let i = self.let_temp("u32", "0u");
-                let label = self.loop_open(site);
-                self.line(&format!("if (!({i} < {n})) break;"));
+                let label = self.strip_open(site, "u32", "u32", &i, &n);
                 // The slot bound is fixed at the start; each slot is tested when reached. The
                 // generation array has `high` entries, so the read is in bounds.
                 let g = self.let_temp("u32", &format!("{i} < {a}->high ? {a}->gens[{i}] : 0u"));
@@ -487,7 +531,7 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 self.scopes.pop();
                 self.scopes.pop();
                 self.close("}");
-                self.loop_close(label);
+                self.counted_close(label);
             }
         }
         self.close("}");
@@ -1089,6 +1133,20 @@ pub fn mutates(e: &Expr) -> bool {
     let mut found = false;
     al_ir::visit_exprs(e, |x| if let ExprKind::Call(_, args) = &x.kind && args.iter().any(|a| a.mode == Mode::InOut) { found = true; });
     found
+}
+
+/// The value of an integer literal, possibly negated: the bounds of a range whose trip count is
+/// known when the loop is generated.
+fn const_int(e: &Expr) -> Option<i128> {
+    let lit = |l: &IntegerLiteral| {
+        let radix = match l.radix { Radix::Binary => 2, Radix::Decimal => 10, Radix::Hex => 16 };
+        i128::from_str_radix(&l.digits, radix).ok()
+    };
+    match &e.kind {
+        ExprKind::Integer(l) => lit(l),
+        ExprKind::Unary(UnaryOp::Neg, inner) => match &inner.kind { ExprKind::Integer(l) => lit(l).map(|v| -v), _ => None },
+        _ => None,
+    }
 }
 
 fn relation(op: BinaryOp) -> Option<&'static str> {
