@@ -1,28 +1,58 @@
 # Release verification
 
-## v0.2.0 candidate — not qualified
+## v0.2.0 release — qualified
 
-Tested `75442a2d7ce569b330b258cbf5ca4236855b40e2` from a clean linked checkout. All 13 S0–S6 integration commits are ancestors. Product version 0.2.0; runtime ABI remains 1. Platform: x86-64 Linux 7.2.15, Core Ultra 7 255H, glibc 2.44, GCC 16.2.1, Clang 23.1.3, Rust/Cargo 1.100.1, Python 3.14.8.
+**Decision: v0.2.0 is release-qualified on the x86-64 Linux/glibc profile below, for the managed single-cell contract of [`DESIGN.md` §8.5.1](../../DESIGN.md#851-managed-single-cell-updates-v02-release-contract) only.** Every check ran on tree `38f1c570903e78693f7f518a29be06069065c80f` in a clean linked worktree; its code is identical to candidate `75442a2d7ce569b330b258cbf5ca4236855b40e2` (the later commits change only this file and add the raw timing file). Product version 0.2.0 (`compiler/Cargo.toml`); runtime ABI remains 1; no language, IR, checkpoint or standalone RPC v1 change.
 
-| Candidate check | Observed result |
+**Prerequisites.** All 13 v0.2 S0–S6 tickets are `done`, and every integration commit named in their closing notes is an ancestor of the tested tree. Release base: `main` at `458ebba6d117`.
+
+**Platform.** Linux 7.2.15 x86-64, Intel Core Ultra 7 255H (16 logical CPUs), glibc 2.44, GCC 16.2.1, Clang 23.1.3, Rust/Cargo 1.100.1, Python 3.14.8, bubblewrap 0.13.1, util-linux 2.42.4. **Principals:** operator UID 1000, agent UID 100000 (the operator's first subordinate UID), mapped with the setcap `newuidmap`/`newgidmap` helpers. The worker process had `NoNewPrivs: 0`, which the mapping helpers require. The earlier attempt was blocked only because its runner set `NoNewPrivs: 1`.
+
+| Check on that tree | Observed result |
 |---|---|
-| `make test` | 362 Cargo tests passed, 0 failed or ignored; standalone E2E 7/7 without skips. Queue model, 11 benchmark report tests and quick benchmark passed. |
-| `make asan`; `make -C runtime check-compilers` | Passed. Default, sanitizer, GCC and Clang hosts had qualified production profiles. Sanitizer standalone E2E 7/7. Non-root runtime suites skipped the standalone foreign-UID test; that case passed separately with the default production binary in a network-isolated root container without a skip. |
-| `python3 tests/model/managed_control.py` | 240,078 / 7,208 / 21,735 states (all / repair / grant); nine injected bugs caught, 11 replay traces matched. |
-| `python3 tests/verification/check_evidence.py` | 576 references, none unresolved; 99 planned keys, none mismatched. |
-| `make test-managed`, default and sanitizer hosts | **Blocked, 0 scenario checks on each.** The launcher's `newuidmap` failed with `Could not set caps`; child processes had `NoNewPrivs: 1`. The configured operator UID 1000 and subordinate UID 100000 did not run the scenarios. |
-| [Cold managed latency driver](../../bench/managed_latency.py) | Instrumented release build passed; same namespace preflight blocked the driver. **0/21 samples; no median or p95.** |
+| `make test-managed` (default production host `runtime/build/agentlang-host`) | `ok: true`, **169 checks passed**, 0 skipped (the gate counts nothing as skipped). Covers read → verify → live migration, deny and scoped approval, refused native/operator access, competing and same-hash updates, closed connection after a committed repair, injected failures before and after each journal sync on both sides, restart and crash-loop recovery. Each check inspects state, durable generation, grants and receipts. |
+| `AGENTLANG_HOST=runtime/build/asan/agentlang-host make test-managed` (ASan/UBSan host built as in [the gate README](../e2e/managed/README.md)) | `ok: true`, **169 checks passed**, 0 skipped. |
+| `examples/managed-counter/run.sh` (operator demo, debug binaries) | Exit 0, `Demo complete`. |
+| `make test` (legacy trusted mode included) | 362 Cargo tests passed, 0 failed, 0 ignored; standalone E2E 7 passed, 0 failed, 0 skipped. |
+| `make asan` | Passed; sanitizer host profile qualified; standalone E2E with the sanitizer host 7/7, 0 skipped. |
+| `make -C runtime check-compilers` | Passed; GCC and Clang production host profiles qualified. |
+| Standalone foreign-UID case, all four host builds | The non-root runtime suites skip it. It passed without a skip for `build`, `build/asan`, `build/gcc` and `build/clang` in a user namespace that maps root to UID 1000 and the test's guest UID to a real subordinate kernel UID: `unshare --user --map-users=0:1000:1 --map-users=1:100000:65536 --map-groups=0:1000:1 --map-groups=1:100000:65536 env AGENTLANG_BUILD_DIR=… AGENTLANG_HOST=…/agentlang-host AGENTLANG_HOST_QUALIFIED=1 AL_TEST_RPC_ONLY=foreign_uid …/tests/test_rpc`. |
+| `python3 tests/model/managed_control.py` | 240,078 / 7,208 / 21,735 states (all / repair / grant configurations); 9 of 9 injected mutants caught; 11 replay traces match. A bounded model, not a proof. |
+| `python3 tests/verification/check_evidence.py` | 576 references checked, 0 unresolved; 99 planned keys, 0 mismatches; every `E_`/`W_`/`TRAP_` name has a test mention. |
 
-Resume on the [documented two-principal operator setup](../../examples/managed-counter/README.md#prerequisites). Run [both managed gates](../e2e/managed/README.md) on the candidate. Then run the benchmark with no competing tests or builds:
+### Cold managed patch latency
+
+[Raw samples](../../bench/v0.2-managed-latency.json) from the [driver](../../bench/managed_latency.py), run after all builds and tests on the same tree, with no competing builds or test suites:
 
 ```sh
 cargo build --manifest-path compiler/Cargo.toml --release --locked --workspace --features al-cli/bench-managed
 AGENTLANG_BIN_DIR="$PWD/compiler/target/release" examples/managed-counter/run.sh --bench-managed
 ```
 
-Each sample starts a fresh store, daemon and host with the same seed, patch, base and nonce. The arena holds 32,768 × 32 bytes (1 MiB occupied payload, excluding arena metadata). No candidate bundle or receipt is reused; OS page caches are not flushed. The supervisor's monotonic clock brackets the confined compiler job through bundle publication and, separately, the private host patch request through its commit reply. The launcher's monotonic clock brackets the agent CLI invocation through the decoded receipt, including process startup and ledger work. Seed creation and post-commit source, state, receipt and restart checks are outside the timed interval. The last JSON line of a successful run contains all 21 triplets in nanoseconds, medians and nearest-rank p95s.
+The `bench-managed` feature only adds two timing lines to the supervisor's log. Default builds, which the gates above used, contain no timing code. Each of the 21 samples starts a fresh store, daemon and host from the same seed, patch, base (`f797eb4e…`) and nonce. The arena holds 32,768 × 32 bytes (1 MiB occupied payload, not counting arena metadata). No bundle or receipt is reused. The OS page cache was not flushed, so compiler and toolchain files were warm. Not CPU-pinned; one-minute load was 2.16 before and 1.98 after the run, and a desktop speech-recognition process was using about 1.8 of the 16 CPUs.
 
-Do not substitute standalone measurements or earlier managed runs for this candidate's missing proofs. Journal fault injection and process restarts test §7.8 recovery, not physical power loss; the managed fixture store is tmpfs. No operator release handoff until the gates and timing run pass.
+| Interval (clock and endpoints) | min | median | p95 (nearest rank) | max |
+|---|---:|---:|---:|---:|
+| Compiler job: supervisor monotonic clock around the confined verify + build job through bundle publication | 94.75 ms | 103.09 ms | 112.09 ms | 132.33 ms |
+| Host submit → commit: supervisor monotonic clock around the private `host.patch` request through its commit reply | 5.29 ms | 6.33 ms | 12.44 ms | 15.99 ms |
+| Agent round trip: launcher monotonic clock around one `agentlang managed submit` invocation through the decoded receipt (process start-up and ledger syncs included) | 103.28 ms | 117.13 ms | 127.94 ms | 141.58 ms |
+
+All 21 samples committed generation 2. After the commit and again after a daemon restart, each sample checked the live source, the receipt, `marker == 73` and the last arena element. These correctness checks are gates; the timings are not. Compare with the [v0.1 baseline](#integrated-v01-handoff-to-v02) (1 MiB: 0.979 ms code-only host submit → commit, 90.17 ms including compilation) only as a reference, because the endpoints differ. The managed interval is the first patch of a freshly started, store-backed host, reached over the supervisor's private stream. It includes the managed profile's one probation tick and the host's synced journal commit. The v0.1 figures come from the standalone benchmark harness described in that section. The managed host median is above the v0.1 5 ms host goal. **This makes no new latency claim and no sub-15 ms build claim.**
+
+### Limits of this qualification
+
+- **§7.8 fault injection, not hardware.** Journal sync cuts, daemon kills and process restarts are injected by the tests. The managed fixture store is a tmpfs that survives process restarts, not unmount, reboot or power loss. No physical power-cut experiment was run.
+- **Hardware and platform.** One machine, x86-64 Linux/glibc only. No other architecture, libc, desktop OS or container runtime is qualified.
+- **Sandboxing.** The build job runs in bubblewrap with the §8.5.1 limits. This is not a general native-code sandbox. The system compiler is trusted, and a process with the operator's OS permissions is outside the threat model.
+- **Standalone v0.1** remains the trusted operator's interface, qualified here by `make test`/`make asan`. It is not a fallback for agents and not part of the managed security boundary.
+
+### Operator handoff
+
+1. Use the qualified profile above: x86-64 Linux/glibc, user and mount namespaces, a subordinate UID/GID range for the operator account, setcap `newuidmap`/`newgidmap`, bubblewrap, util-linux ≥ 2.38, and a home directory that other users cannot read. Launch from a session with `NoNewPrivs: 0`. See [prerequisites](../../examples/managed-counter/README.md#prerequisites).
+2. Before deploying, run both `make test-managed` profiles and `examples/managed-counter/run.sh` on the target machine. Any failure or preflight stop means that machine is not qualified. There is no single-UID or standalone fallback.
+3. Run one `agentlangd` per cell and store. Give the agent only its end of a connected stream (`--agent-fd`), never `operator.sock`, the store, a standalone socket or runtime directory. Start with `--initial` only on an empty store. Grants default to empty.
+4. Put the store on durable storage with a filesystem quota, in an operator-owned `0700` directory. Keep the runtime directory short (`operator.sock` within 108 bytes) and `0700`. Follow the [operator runbook](../../examples/managed-counter/README.md#operator-runbook) for review, approve/deny, checkpoint, resume, restart, fresh channels and the service-limit table.
+5. Approve only a reviewed proposal. An approval covers exactly one proposal ID (cell, base, source bytes, nonce). After a lost reply, look up the receipt by ID on a fresh channel; never resubmit with a new nonce.
 
 ## Historical v0.1 audit
 

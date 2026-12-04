@@ -1,0 +1,134 @@
+{
+ "tested_tree": "38f1c570903e78693f7f518a29be06069065c80f",
+ "code_identical_to": "75442a2d7ce569b330b258cbf5ca4236855b40e2",
+ "command": "AGENTLANG_BIN_DIR=\"$PWD/compiler/target/release\" examples/managed-counter/run.sh --bench-managed",
+ "build": "cargo build --manifest-path compiler/Cargo.toml --release --locked --workspace --features al-cli/bench-managed",
+ "host": "runtime/build/agentlang-host (default cc production build, qualified profile)",
+ "clocks": {
+  "build_ns": "supervisor CLOCK_MONOTONIC (Rust Instant) around managed_build::run: confined compiler job through bundle publication",
+  "host_ns": "supervisor CLOCK_MONOTONIC around the private host.patch request through its commit reply",
+  "agent_ns": "launcher time.monotonic_ns around the agent CLI submit invocation through the decoded receipt, including process startup and ledger work"
+ },
+ "cache_state": "fresh store, daemon and host per sample; no reused bundle or receipt; OS page cache not flushed",
+ "statistics": "median = 11th of 21 sorted samples; p95 = nearest rank, 20th of 21",
+ "samples": [
+  {
+   "build_ns": 94746180,
+   "host_ns": 5287885,
+   "agent_ns": 103279255
+  },
+  {
+   "build_ns": 97407213,
+   "host_ns": 5769116,
+   "agent_ns": 108377285
+  },
+  {
+   "build_ns": 97845391,
+   "host_ns": 5757933,
+   "agent_ns": 106772763
+  },
+  {
+   "build_ns": 103093922,
+   "host_ns": 12441691,
+   "agent_ns": 120039769
+  },
+  {
+   "build_ns": 108337173,
+   "host_ns": 6545695,
+   "agent_ns": 122329918
+  },
+  {
+   "build_ns": 101811844,
+   "host_ns": 6283426,
+   "agent_ns": 111975388
+  },
+  {
+   "build_ns": 103012690,
+   "host_ns": 5997095,
+   "agent_ns": 112946564
+  },
+  {
+   "build_ns": 102672365,
+   "host_ns": 6795989,
+   "agent_ns": 114300059
+  },
+  {
+   "build_ns": 107403937,
+   "host_ns": 6940810,
+   "agent_ns": 119011891
+  },
+  {
+   "build_ns": 112089498,
+   "host_ns": 6188767,
+   "agent_ns": 122456982
+  },
+  {
+   "build_ns": 108113877,
+   "host_ns": 6895736,
+   "agent_ns": 119298551
+  },
+  {
+   "build_ns": 102308222,
+   "host_ns": 6452232,
+   "agent_ns": 113372955
+  },
+  {
+   "build_ns": 132332994,
+   "host_ns": 5925919,
+   "agent_ns": 141577022
+  },
+  {
+   "build_ns": 107855692,
+   "host_ns": 6065155,
+   "agent_ns": 118647639
+  },
+  {
+   "build_ns": 102203115,
+   "host_ns": 6437424,
+   "agent_ns": 112962850
+  },
+  {
+   "build_ns": 107929967,
+   "host_ns": 7257862,
+   "agent_ns": 119743935
+  },
+  {
+   "build_ns": 107406878,
+   "host_ns": 6326941,
+   "agent_ns": 117759599
+  },
+  {
+   "build_ns": 107023229,
+   "host_ns": 6619726,
+   "agent_ns": 117129811
+  },
+  {
+   "build_ns": 96949210,
+   "host_ns": 6057275,
+   "agent_ns": 107131459
+  },
+  {
+   "build_ns": 96807022,
+   "host_ns": 6212918,
+   "agent_ns": 106788710
+  },
+  {
+   "build_ns": 107445150,
+   "host_ns": 15993778,
+   "agent_ns": 127944277
+  }
+ ],
+ "median_ns": {
+  "build_ns": 103093922,
+  "host_ns": 6326941,
+  "agent_ns": 117129811
+ },
+ "p95_ns": {
+  "build_ns": 112089498,
+  "host_ns": 12441691,
+  "agent_ns": 127944277
+ },
+ "base_ir_hash": "f797eb4efa8bbe8e8dee9d71249d87497bba302bc21b1ec0392bd0acbcb53356",
+ "operator_uid": 1000,
+ "agent_uid": 100000
+}
