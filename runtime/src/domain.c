@@ -142,6 +142,13 @@ size_t al_domain_quota(const al_domain_t *domain) {
     return domain->quota;
 }
 
+bool al_domain_set_quota(al_domain_t *domain, size_t quota_bytes) {
+    size_t quota = quota_bytes ? quota_bytes : SIZE_MAX;
+    if (domain->bytes > quota) return false;
+    domain->quota = quota;
+    return true;
+}
+
 size_t al_domain_bytes(const al_domain_t *domain) {
     return domain->bytes;
 }

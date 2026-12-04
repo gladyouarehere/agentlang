@@ -320,8 +320,8 @@ al_host_snapshot_t *al_host_snapshot_take(al_host_t *host, al_host_error_t *err)
 /* Make the snapshot the live state again; consumes it and allocates nothing. */
 void al_host_snapshot_restore(al_host_t *host, al_host_snapshot_t *snapshot);
 void al_host_snapshot_discard(al_host_t *host, al_host_snapshot_t *snapshot);
-/* Publish through the configured store, then install a state built in its own domain
- * (ownership passes on success). */
+/* Apply the host's domain quota, publish through the configured store, then install
+ * the replacement state. Ownership passes only on success. */
 bool al_host_replace_state(al_host_t *host, void *state, al_domain_t *domain, al_host_error_t *err);
 /* Copies the entry, assigns seq and timestamp, notifies observers; returns 0 on allocation failure. */
 uint64_t al_host_history_append(al_host_t *host, const al_host_history_entry_t *entry);
