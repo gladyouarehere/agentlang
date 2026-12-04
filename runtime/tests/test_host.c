@@ -2501,6 +2501,32 @@ static void test_rollback_trials(void)
     CHECK(al_host_tick_count(h) == 2 && state_i64(h, "count") == 2);
     stop(&l);
 
+    l = start_default("cell_flock_v1");
+    h = l.h;
+    patch_ok(h, "cell_flock_neg", IR_F9, IR_F1, "\"grant\":[\"log\"],\"probation_ticks\":0");
+    call_ok(h, "rollback", "{\"generation\":1,\"probation_ticks\":0}");
+    ticks(h, 2);
+    before = state_text(h);
+    /* Gen 2 accepts the live state, then returns normally with count = -1. */
+    r = call(h, "rollback", "{\"mode\":\"code\",\"generation\":2,\"probation_ticks\":1}");
+    expect_error(&r, "E_INVARIANT_VIOLATION");
+    EXPECT(r, flag(&r, "error.details.rolled_back") && is_str(&r, "error.details.fault.phase", "probation"));
+    EXPECT(r, is_str(&r, "error.details.fault.invariant", "state.count >= 0"));
+    drop(&r);
+    EXPECT_LAST(h, "rollback:rolled_back:4:E_INVARIANT_VIOLATION");
+    expect_untouched(h, before, 3, 1);
+    CHECK(al_host_tick_count(h) == 2);
+    free(before);
+    r = inspect(h);
+    EXPECT(r, is_str(&r, "result.ir_hash", IR_F1) && is_str(&r, "result.caps.granted[0]", "log"));
+    drop(&r);
+    r = call(h, "rollback", "{\"mode\":\"code\",\"generation\":2,\"probation_ticks\":0}");
+    EXPECT(r, ok(&r) && num(&r, "result.target_gen") == 2 && num(&r, "result.new_gen") == 5);
+    drop(&r);
+    ticks(h, 1);
+    CHECK(state_i64(h, "count") == -1);
+    stop(&l);
+
     /* A(1) -> B(2) -> A(3) -> B(4) -> B(5): the default code rollback skips gen 4, which runs
      * the active program, and lands on gen 3. Grants are never revoked. */
     al_host_config_t cfg;
