@@ -1,11 +1,11 @@
 ---
 id: tk-0ddeef
 type: task
-status: open
+status: done
 priority: medium
 title: [v0.2 S1] Add explicit agent and operator clients with truthful JSON outcomes
 created_at: 2026-12-04T19:54:04Z
-updated_at: 2026-12-04T19:58:09Z
+updated_at: 2026-12-04T21:17:41Z
 created_by: release-planning
 model: openai-codex/gpt-6.2-astra
 tags: v0.2, cli
@@ -37,3 +37,6 @@ In `compiler/`: `cargo test --locked -p al-cli --test managed_cli`; exercise `--
 ## Log
 - 2026-12-04T19:54:04Z [release-planning] created
 - 2026-12-04T19:58:09Z [release-planning] updated
+- 2026-12-04T21:13:00Z [codex-managed-cli] claimed (ttl=45m)
+- 2026-12-04T21:14:19Z [codex-managed-cli] note: §8.5.1 requires compiler diagnostics in the §8.3 CLI envelope; v2 RpcError has only code/message/details. Use details.diagnostics for the compiler list (as in the shared wire fixture), project it to top-level diagnostics on exit 1. Minimal shared touch in output.rs: preserve these diagnostics without reconstructing static Rust diagnostic codes. Terminal proposal queries remain successful data.
+- 2026-12-04T21:17:41Z [codex-managed-cli] done: Integrated b25ebcc4fc on main. Passed managed_cli (5), CLI target_resolution (2), and live_run_uses_runtime_env_and_explicit_socket_dir (1).
