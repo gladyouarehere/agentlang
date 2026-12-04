@@ -6,17 +6,16 @@ use std::path::PathBuf;
 
 use crate::output::Failure;
 
-/// The global options, which may appear anywhere on the command line.
+/// The global options and remaining arguments for the selected command.
 pub struct Global {
-    pub json: bool,
     pub socket_dir: Option<PathBuf>,
     pub command: Option<String>,
     pub rest: Vec<String>,
 }
 
-/// Splits off `--json` and `--socket-dir DIR` (also `--socket-dir=DIR`). Arguments that are not
-/// valid UTF-8 are a usage error.
-pub fn global(argv: Vec<OsString>) -> Result<Global, Failure> {
+/// Splits off global options before `option_end`, leaving `--` and its operands for the command.
+/// Arguments that are not valid UTF-8 are a usage error.
+pub fn global(argv: Vec<OsString>, option_end: usize) -> Result<Global, Failure> {
     let mut args = Vec::new();
     for a in argv {
         match a.into_string() {
@@ -24,11 +23,12 @@ pub fn global(argv: Vec<OsString>) -> Result<Global, Failure> {
             Err(a) => return Err(Failure::usage(format!("argument is not valid UTF-8: {}", a.to_string_lossy()), "agentlang <command> ...")),
         }
     }
-    let mut g = Global { json: false, socket_dir: None, command: None, rest: Vec::new() };
-    let mut it = args.into_iter();
+    let mut g = Global { socket_dir: None, command: None, rest: Vec::new() };
+    let mut args = args.into_iter();
+    let mut it = args.by_ref().take(option_end);
     while let Some(a) = it.next() {
         if a == "--json" {
-            g.json = true;
+            continue;
         } else if a == "--socket-dir" {
             let dir = it.next().filter(|d| !d.is_empty())
                 .ok_or_else(|| Failure::usage("--socket-dir needs a directory", "--socket-dir DIR"))?;
@@ -44,6 +44,7 @@ pub fn global(argv: Vec<OsString>) -> Result<Global, Failure> {
             g.rest.push(a);
         }
     }
+    g.rest.extend(args);
     Ok(g)
 }
 
@@ -100,7 +101,7 @@ impl Spec {
                 out.opts.insert(name.clone(), value.clone().unwrap_or_default());
                 out.ordered.push((name, value));
             } else if self.valued.contains(&name.as_str()) {
-                let value = match inline { Some(v) => v, None => it.next().cloned()
+                let value = match inline { Some(v) => v, None => it.next_if(|next| next.as_str() != "--").cloned()
                     .ok_or_else(|| Failure::usage(format!("{name} needs a value"), self.usage))? };
                 out.opts.insert(name.clone(), value.clone());
                 out.ordered.push((name, Some(value)));
