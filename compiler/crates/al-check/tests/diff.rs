@@ -181,10 +181,17 @@ fn reject_wrong_cell_and_unrepresentable_comments_or_caps() {
     let live = program(BASE);
     let renamed = program(&BASE.replace("cell c", "cell d").replace("fn c.", "fn d."));
     assert_eq!(derive_patch(&live, &renamed, &[]).unwrap_err()[0].code, "E_PATCH_CELL_MISMATCH");
-    for source in [format!("{BASE}\n// File footer\n"), BASE.replace("cell c", "/// Cell doc\ncell c"),
-        BASE.replace("caps: [];", ""), BASE.replace("caps: [];", "caps: []; caps: [log];")]
+    for (source, edit) in [(format!("{BASE}\n// File footer\n"), "file_footer"),
+        (BASE.replace("cell c", "/// Cell doc\ncell c"), "cell_comments"),
+        (BASE.replace("caps: [];", ""), "caps_members"),
+        (BASE.replace("caps: [];", "caps: []; caps: [log];"), "caps_members")]
     {
-        assert_eq!(derive_patch(&live, &program(&source), &[]).unwrap_err()[0].code, "E_INTERNAL");
+        let edited = check(&source, "edited.al").unwrap();
+        let diagnostics = derive_patch(&live, &edited, &[]).unwrap_err();
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, "E_APPLY_UNREPRESENTABLE");
+        assert_eq!(diagnostics[0].details["edit"], edit);
+        assert_eq!(diagnostics[0].span.file, "edited.al");
     }
 }
 

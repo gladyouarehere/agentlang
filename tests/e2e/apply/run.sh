@@ -108,6 +108,35 @@ al apply counter "$E2E_TMP/reordered.al" --base "#$original"
 assert_exit 1
 assert_field "$AL_OUT" error.code E_PATCH_NOOP
 
+# These edits check as a complete program but cannot be expressed as a patch.
+unsupported=$E2E_TMP/unsupported.patch.al
+sed '/^cell counter /i\/// Documentation for this cell.' "$base_source" > "$E2E_TMP/cell_comments.al"
+{ cat "$base_source"; printf '%s\n' '// File footer'; } > "$E2E_TMP/file_footer.al"
+sed '/^    caps: \[\];$/d' "$base_source" > "$E2E_TMP/caps_members.al"
+for edit in cell_comments file_footer caps_members; do
+    edited=$E2E_TMP/$edit.al
+    al check "$edited"
+    assert_exit 0
+    al apply counter "$edited" --base "#$original" --dry-run --emit-patch "$unsupported"
+    assert_exit 1
+    assert_field "$AL_OUT" error.code E_APPLY_UNREPRESENTABLE
+    diagnostic=$(printf '%s' "$AL_OUT" | python3 -c '
+import json, sys
+print(json.dumps(next(d for d in json.load(sys.stdin)["diagnostics"]
+                      if d["code"] == "E_APPLY_UNREPRESENTABLE")))
+') || e2e_fail "missing apply diagnostic: $AL_OUT"
+    assert_field "$diagnostic" details.edit "$edit"
+    assert_field "$diagnostic" span.file "$edited"
+    if [ "$edit" = file_footer ]; then
+        line=$(($(wc -l < "$edited") + 1))
+    else
+        line=$(grep -n '^cell counter ' "$edited" | cut -d: -f1)
+    fi
+    assert_field "$diagnostic" span.line "$line"
+    [ ! -e "$unsupported" ] || e2e_fail 'unrepresentable edit emitted a patch'
+done
+assert_unchanged 'unrepresentable source edits'
+
 emitted=$E2E_TMP/dry-run.patch.al
 al apply counter "$E2E_TMP/edited.al" --base "#$original" --dry-run --emit-patch "$emitted" --grant log
 assert_exit 0
@@ -171,6 +200,11 @@ e2e_stop "$replay"
 sed '/^    s\.count =/i\    // Keep counting after the swap.' "$E2E_TMP/current.al" > "$E2E_TMP/comment.al"
 comment_hash=$(checked_hash "$E2E_TMP/comment.al") || exit 1
 [ "$comment_hash" != "$merge_hash" ] || e2e_fail 'comment edit must change the hash'
+al apply "$first" "$E2E_TMP/comment.al" --base "#$merge_hash" --dry-run --emit-patch "$E2E_TMP/comment.patch.al"
+assert_exit 0
+assert_field "$AL_OUT" result.ir_hash "$comment_hash"
+al fmt "$E2E_TMP/comment.patch.al" --check
+assert_exit 0
 al apply "$first" "$E2E_TMP/comment.al" --assume-current --snapshot none --probation-ticks 0
 assert_exit 0
 assert_field "$AL_OUT" result.changed '["counter.step"]'
@@ -179,7 +213,7 @@ assert_field "$AL_OUT" result.ir_hash "$comment_hash"
 assert_field "$AL_OUT" result.migrated false
 assert_state "$first" count 13
 source_to "$first" "$E2E_TMP/current.al"
-grep -Fq '// Keep counting after the swap.' "$E2E_TMP/current.al" || e2e_fail 'live source lost the comment'
+cmp -s "$E2E_TMP/comment.al" "$E2E_TMP/current.al" || e2e_fail 'live source differs from the comment edit'
 
 # Moving an active enum variant's discriminant needs a derived migration, not a file.
 al inspect "$first" --brief
