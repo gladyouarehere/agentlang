@@ -14,9 +14,9 @@ pub(crate) fn hash(value: &Value) -> String {
     digest(&canonical(value))
 }
 
-// The syntax permits 128 nested language nodes. A single node can occupy
-// several JSON containers, so serde_json's default depth limit is insufficient.
-pub(crate) fn parse_json(bytes: &[u8]) -> Result<Value, String> {
+/// Decode IR-format JSON with its container depth bound, rejecting duplicate keys and floats.
+/// A language node can occupy several containers, so serde_json's default depth is insufficient.
+pub fn parse_json(bytes: &[u8]) -> Result<Value, String> {
     enum Container { Array(Vec<Value>), Object(Map<String, Value>, String) }
     let mut stack = Vec::new();
     let mut cursor = 0;

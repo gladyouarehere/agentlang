@@ -362,6 +362,25 @@ fn ir_reports_canonical_ir_and_hashes() {
 }
 
 #[test]
+fn ir_preserves_the_checked_hash_for_deep_expressions() {
+    let t = Tmp::new("deep-ir");
+    let mut source = std::fs::read_to_string(fixture("counter.al")).unwrap();
+    source.push_str(&format!("\nfn f() -> i64 {{ return {}1; }}\n", "~".repeat(100)));
+    t.write("deep.al", &source);
+    let checked = t.json(&["check", "deep.al"], 0);
+    let hash = checked["result"]["ir_hash"].as_str().unwrap();
+    let plain = t.run(&["ir", "deep.al"]);
+    assert_eq!(plain.code, Some(0), "{}", plain.stderr);
+    assert_eq!(sha256_hex(plain.stdout.as_bytes()), hash);
+
+    let json = t.run(&["--json", "ir", "deep.al"]);
+    assert_eq!(json.code, Some(0), "{}", json.stdout);
+    let envelope = al_ir::parse_json(json.stdout.as_bytes()).unwrap();
+    assert_eq!(envelope["result"]["ir_hash"], hash);
+    assert_eq!(envelope["result"]["ir"].to_string(), plain.stdout);
+}
+
+#[test]
 fn build_writes_a_bundle() {
     let t = Tmp::new("build");
     for (flag, name) in [("-o", "short.albundle"), ("--out", "long.albundle")] {
