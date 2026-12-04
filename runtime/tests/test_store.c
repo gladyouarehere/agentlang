@@ -1140,6 +1140,37 @@ static void test_publication_faults(void)
 
 /* ---- 8. Torn and corrupt journals ------------------------------------------------------ */
 
+/* An uncertain root commit of a new store: the start fails, and on restart the commit
+ * wins only if its complete line survived; otherwise the fresh start begins above the
+ * surviving reservation. */
+static void uncertain_root(const char *point, int mode, bool survives)
+{
+    path_t store = new_dir("uncertain-root");
+    arm(point, mode, 1); /* the reservation's append proceeds; the root commit's is uncertain */
+    reply_t r = open_fail(store.p, &(launch_t){.cell = "cell_counter_v1"}, "E_STORE_WRITE");
+    drop(&r);
+    CHECK(!armed_left());
+    CHECK(journal_count(store.p) == 2);
+    if (!survives) drop_last_line(store.p);
+
+    session_t se;
+    open_ok(&se, store.p, &(launch_t){.cell = "cell_counter_v1"});
+    uint64_t root = survives ? 1 : 2;
+    CHECK(al_host_generation(se.h) == root);
+    CHECK(records_where(store.p, "reserve", "gen", 1) == 1);
+    CHECK(records_where(store.p, "reserve", "gen", 2) == (survives ? 0u : 1u));
+    CHECK(records_where(store.p, "commit", NULL, 0) == 1);
+    r = commit_of(store.p, root);
+    EXPECT(r, is_str(&r, "transition", "start") && is_null(&r, "parent"));
+    drop(&r);
+    CHECK(patch_ok(se.h, "cell_counter_v2", IR_C2, IR_C1, 0) == root + 1);
+    close_session(&se);
+
+    open_ok(&se, store.p, &(launch_t){.restore = true});
+    CHECK(al_host_generation(se.h) == root + 1);
+    close_session(&se);
+}
+
 /* A failed root commit of a new store leaves only its reservation: the next fresh
  * start begins above it (DESIGN.md §7.8), and its commit is still a root. */
 static void test_root_commit_fault(void)
@@ -1168,6 +1199,11 @@ static void test_root_commit_fault(void)
     open_ok(&se, store.p, &(launch_t){.restore = true});
     CHECK(al_host_generation(se.h) == 3);
     close_session(&se);
+
+    uncertain_root("journal.append", AL_STORE_FAIL_AFTER, true);
+    uncertain_root("journal.append", AL_STORE_FAIL_AFTER, false);
+    uncertain_root("journal.sync", AL_STORE_FAIL, true);
+    uncertain_root("journal.sync", AL_STORE_FAIL, false);
 }
 
 static void test_corrupt_journal(void)
