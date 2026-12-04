@@ -23,12 +23,12 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     let mut result = json!({"file": args.pos[0], "cell_name": fin.manifest.cell_name, "ir_hash": fin.ir_hash,
         "state_type": fin.manifest.state_type, "state_type_hash": fin.manifest.state_type_hash,
         "type_hashes": types, "fn_body_hashes": fin.fn_body_hashes, "manifest": manifest, "ir": ir_value});
-    let human = if args.has("--pseudocode") {
+    if args.has("--pseudocode") {
         let text = format!("// cell {} #{}\n{}", fin.manifest.cell_name, fin.ir_hash, al_ir::render_pseudocode(&ir));
         result["pseudocode"] = json!(text);
-        text
-    } else {
-        String::from_utf8_lossy(&fin.ir_json).into_owned()
-    };
-    Ok(Success::with_human(result, human))
+        return Ok(Success::with_human(result, text));
+    }
+    // Text mode prints the canonical bytes alone, so `sha256(stdout) == ir_hash` (DESIGN.md §3).
+    let text = String::from_utf8(fin.ir_json).map_err(|e| Failure::internal(format!("ir.json: {e}")))?;
+    Ok(Success::verbatim(result, text))
 }

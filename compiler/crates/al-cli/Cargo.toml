@@ -15,3 +15,6 @@ al-codegen-c.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 libc.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true

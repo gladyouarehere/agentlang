@@ -17,7 +17,8 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     let (_, mut client) = connect(ctx, args)?;
     let format = if args.has("--ir") { "ir" } else { "al" };
     let result = client.call("source", json!({"format": format}))?;
-    // Without --json the text alone goes to stdout, so `agentlang source t > f.al` gives the file.
+    // Without --json the text alone goes to stdout, byte for byte, so `agentlang source t > f.al`
+    // gives the file and `agentlang source t --ir` hashes to the running ir_hash (DESIGN.md §3).
     let text = result["text"].as_str().unwrap_or("").to_string();
-    Ok(Success::with_human(result, text))
+    Ok(Success::verbatim(result, text))
 }

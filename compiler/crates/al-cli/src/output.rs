@@ -77,11 +77,19 @@ impl Failure {
 pub struct Success {
     pub result: Value,
     pub human: Option<String>,
+    /// Print `human` byte for byte, without the line terminator that text mode otherwise adds:
+    /// the output is an artifact (canonical `ir.json` or `.al`) whose bytes are hashed (§3).
+    pub verbatim: bool,
 }
 
 impl Success {
     pub fn with_human(result: Value, human: impl Into<String>) -> Self {
-        Success { result, human: Some(human.into()) }
+        Success { result, human: Some(human.into()), verbatim: false }
+    }
+
+    /// Text mode prints exactly `bytes`, so redirecting stdout reproduces the artifact.
+    pub fn verbatim(result: Value, bytes: impl Into<String>) -> Self {
+        Success { result, human: Some(bytes.into()), verbatim: true }
     }
 }
 
@@ -149,8 +157,10 @@ pub fn emit(ctx: &Ctx, command: &str, outcome: &Outcome) -> u8 {
                     None => serde_json::to_string_pretty(&s.result).unwrap_or_default(),
                 };
                 let mut out = io::stdout().lock();
-                if !text.is_empty() {
-                    let _ = if text.ends_with('\n') { write!(out, "{text}") } else { writeln!(out, "{text}") };
+                if s.verbatim || text.ends_with('\n') {
+                    let _ = out.write_all(text.as_bytes());
+                } else if !text.is_empty() {
+                    let _ = writeln!(out, "{text}");
                 }
                 let _ = out.flush();
             }

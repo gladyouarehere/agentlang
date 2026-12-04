@@ -345,10 +345,18 @@ fn ir_reports_canonical_ir_and_hashes() {
     assert!(r["ir"].is_object() && r["manifest"]["ir_hash"] == r["ir_hash"], "{v}");
     assert_eq!(r["type_hashes"]["CounterState"], r["state_type_hash"]);
     assert!(r["fn_body_hashes"].as_object().unwrap().keys().any(|k| k == "counter.step"), "{v}");
-    // Check text mode byte-for-byte, not by parsing away whitespace and key order.
+    // Check text mode byte-for-byte, not by parsing away whitespace and key order: stdout is the
+    // canonical ir.json of the bundle, with nothing added, so it hashes to ir_hash (DESIGN.md §3).
     let run = t.run(&["ir", counter.to_str().unwrap()]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(run.stdout, format!("{}\n", r["ir"]));
+    assert_eq!(run.stdout, r["ir"].to_string());
+    assert_eq!(sha256_hex(run.stdout.as_bytes()), r["ir_hash"].as_str().unwrap());
+    let bundle = t.path("ir.albundle");
+    t.json(&["build", counter.to_str().unwrap(), "-o", bundle.to_str().unwrap()], 0);
+    assert_eq!(std::fs::read(bundle.join("ir.json")).unwrap(), run.stdout.as_bytes());
+    // The --json envelope stays one terminated line.
+    let run = t.run(&["--json", "ir", counter.to_str().unwrap()]);
+    assert!(run.stdout.ends_with("}\n") && run.stdout.lines().count() == 1, "{}", run.stdout);
     let v = t.json(&["ir", counter.to_str().unwrap(), "--pseudocode"], 0);
     assert!(v["result"]["pseudocode"].as_str().unwrap().contains("CounterState: 16 bytes"));
 }
@@ -551,6 +559,11 @@ fn scripted_host(t: &Tmp, cell: &str, handler: Handler) -> PathBuf {
         }
     });
     socket
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn ok(result: Value) -> Option<Value> { Some(json!({"ok": true, "result": result})) }
@@ -837,6 +850,13 @@ fn live_counter_lifecycle() {
     assert_eq!(v["result"]["ir_hash"], started["ir_hash"]);
     let v = t.json(&["source", "counter", "--ir"], 0);
     assert_eq!(v["result"]["format"], json!("ir"));
+    // Text mode prints the live ir.json byte for byte: it hashes to the running ir_hash and equals
+    // the canonical IR of the same program.
+    let live_ir = t.run(&["source", "counter", "--ir"]);
+    assert_eq!(live_ir.code, Some(0), "{}", live_ir.stderr);
+    assert_eq!(live_ir.stdout, v["result"]["text"].as_str().unwrap());
+    assert_eq!(sha256_hex(live_ir.stdout.as_bytes()), started["ir_hash"].as_str().unwrap());
+    assert_eq!(live_ir.stdout, t.run(&["ir", fixture("counter.al").to_str().unwrap()]).stdout);
 
     // verify changes nothing; a verifier rejection is exit 1 and submits nothing.
     let inspect = t.json(&["inspect", "counter"], 0)["result"].clone();
