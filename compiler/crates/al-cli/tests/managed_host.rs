@@ -22,6 +22,25 @@ const SECOND: Duration = Duration::from_secs(1);
 const THIRD: Duration = Duration::from_secs(5);
 const HEALTHY: Duration = Duration::from_secs(60);
 
+/// A dropped root lock is released at once, but a test thread that forks a host or
+/// builder at that moment holds a copy of every descriptor, and with it the root's
+/// flock, until its exec closes them (tk-7bac92). The daemon opens its root once,
+/// before it forks, so only these in-process reopens wait for that transient holder.
+/// `File::try_lock` yields a bare kind; the library's own busy errors carry a message.
+fn settled<T>(open: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match open() {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && e.get_ref().is_none() && Instant::now() < deadline => thread::sleep(MS),
+            result => return result,
+        }
+    }
+}
+
+fn locked<T>(result: io::Result<T>) -> bool {
+    matches!(result, Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+}
+
 struct Fixture {
     dir: Scratch,
     host: PathBuf,
@@ -50,7 +69,7 @@ impl Fixture {
     }
 
     fn open(&self, root: &str, seed: Option<Seed>, now: Instant) -> ManagedHost {
-        ManagedHost::open(&self.host, &self.path(root), &self.path("run"), CELL, seed, || now).unwrap()
+        settled(|| ManagedHost::open(&self.host, &self.path(root), &self.path("run"), CELL, seed.clone(), || now)).unwrap()
     }
 
     fn worker(&self, name: &str, job: Value) -> (Value, PathBuf) {
@@ -161,7 +180,7 @@ fn bootstraps_an_empty_private_root_and_reopens_without_the_seed_bundle() {
         let path = entry.unwrap().path();
         assert!(!matches!(path.extension().and_then(|e| e.to_str()), Some("json" | "sock")), "unexpected host discovery entry: {path:?}");
     }
-    assert!(ManagedHost::open(&f.host, &root, &f.path("run"), CELL, None, || now).is_err(), "a second writer acquired the managed root");
+    assert!(locked(ManagedHost::open(&f.host, &root, &f.path("run"), CELL, None, || now)), "a second writer acquired the managed root");
     drop(h);
     reaped(pid);
     fs::remove_dir_all(f.path("seed")).unwrap();
@@ -197,7 +216,7 @@ fn uncertain_dispatch_sync_blocks_mutations_until_the_monitor_recovers() {
     h.ledger().set_write_hook(|_| Ok(()));
     h.poll(|| now).unwrap();
     reaped(pid);
-    assert!(Ledger::reopen(&f.path("store"), CELL).is_err(), "monitor released the store lock");
+    assert!(locked(Ledger::reopen(&f.path("store"), CELL)), "monitor released the store lock");
     retry(&mut h, now, FIRST);
     assert!(matches!(h.ledger().proposal(&id).unwrap(), Receipt::NotCommitted { .. }));
     assert_eq!(h.source().unwrap(), base);
@@ -218,13 +237,13 @@ fn refuses_unmarked_wrong_seed_and_replaced_stores_before_host_exec() {
     fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).unwrap();
     let now = Instant::now();
     let refused = |dir: &Path, cell: &str, seed: Option<Seed>| {
-        assert!(ManagedHost::open(&probe, dir, &f.path("run"), cell, seed, || now).is_err(), "accepted {dir:?} as {cell}");
+        assert!(settled(|| ManagedHost::open(&probe, dir, &f.path("run"), cell, seed.clone(), || now)).is_err(), "accepted {dir:?} as {cell}");
         assert!(!f.path("probe.started").exists(), "executed host for a refused store");
     };
 
     // Simulate interruption after the durable identity and before the first host start.
     refused(&root, CELL, None);
-    drop(Ledger::bootstrap(&root, original.identity.clone()).unwrap());
+    drop(settled(|| Ledger::bootstrap(&root, original.identity.clone())).unwrap());
     refused(&root, CELL, Some(replacement()));
     refused(&root, CELL, Some(grants));
     assert!(!root.join("cell/journal.ndjson").exists());
