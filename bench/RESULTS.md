@@ -48,6 +48,45 @@ binary and C reference for 3 rounds of 7 samples × 40 steps; validation and fin
 matched on both compilers. GCC meets the 1.5× budget; Clang still exceeds it. These are
 ratios to C within each run, not wall-clock speedups between runs.
 
+### Clang particle handles versus storage (tk-581455)
+
+Particles-only probe of `50fa602`: Clang 23.1.3, `-O2 -ffp-contract=off`, same `bench_host`
+and Core Ultra 7 255H P-core (CPU 5, AC). Six rotating rounds of five samples × 12 steps,
+three warm-up steps per run. Shared machine (one-minute load 14.12); these are paired
+diagnostic measurements, not a reference budget verdict.
+
+| Variant | Median µs/step | p95 µs/step | Median ÷ public C |
+|---|---:|---:|---:|
+| Public dense C, unchanged (40 B/particle, `int32_t` index) | 196.18 | 207.20 | 1.00× |
+| Dense C with ABI 1 `Option<Handle>` layout (48 B/particle) | 193.33 | 195.24 | 0.99× |
+| C with arena storage, no partner check | 287.12 | 310.69 | 1.46× |
+| C with arena storage and partner check | 286.08 | 293.15 | 1.46× |
+| Generated cell, no partner check | 241.91 | 247.34 | 1.23× |
+| Generated cell, checked | 270.02 | 277.58 | 1.38× |
+
+The private C controls use the public reference's physics and update order unchanged.
+First replace the sentinel index with a one-byte tag and `{u32 index, u32 gen}` at
+payload offset 4. Then use an `al_arena_t` with stride 48, a separate `u32` generation
+table and a loop over the captured `high` that skips even generations. The checked
+C control adds `al_arena_live` before the partner's `al_arena_slot`; every slot starts
+occupied with generation 1 in every variant. The private generated control removes
+only the `al_arena_live` guard in its copy of `al_arena_at`; in `step` the current slot
+is already established by iteration and only the partner calls `al_arena_at`. The
+option-tag check, integer checks and safepoints remain. Every run matched the
+independently specified step-3 checksum (`378888.96088156773`) and the public
+reference's step-66 checksum (`347487.45539700065`).
+
+The wider option layout alone shows no slowdown in the dense C loop. Dynamic arena
+addressing and occupancy scanning together cost about 94 µs in the C controls even
+without partner validation. Removing the partner guard from the generated cell saves
+28 µs by pooled medians; the checked cell was slower in every round. The same guard
+does not show a measurable marginal cost in the hand-written arena loop. These
+deltas are not additive across loop shapes: the C control does not reproduce the
+generated option dispatch, strip-mining or guard. The generated cell still costs
+about 46 µs above public C with its partner check removed. A dense reference assumes
+away the occupancy and handle semantics, and this probe does not justify changing
+the compiler, ABI, or stale-handle behavior.
+
 ### After strip-mining counted-loop polls (tk-6d7506)
 
 Counted loops now poll once per chunk of at most 4096 iterations, and a range with literal
