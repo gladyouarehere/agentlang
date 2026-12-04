@@ -16,7 +16,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-96a0fe](.tickets/tk-96a0fe.md) | open | high | bug | Sync the surviving journal prefix before advertising a recovered head |  |
 | [tk-983171](.tickets/tk-983171.md) | open | high | bug | Publish the live recovery checkpoint before replacing faulted state |  |
 | [tk-a061b5](.tickets/tk-a061b5.md) | open | high | bug | Do not treat explicitly requested generation zero as an omitted rollback target |  |
-| [tk-a881a9](.tickets/tk-a881a9.md) | open | high | bug | Reject a cell name that does not match the explicit store |  |
 | [tk-c42191](.tickets/tk-c42191.md) | open | high | bug | Do not report a clean shutdown if its final checkpoint failed |  |
 | [tk-15c4d9](.tickets/tk-15c4d9.md) | open | high | bug | Reserve in-memory history resources before publishing a generation |  |
 | [tk-2d5c09](.tickets/tk-2d5c09.md) | open | high | bug | Validate affected state after tier-2 events in units and migration |  |
