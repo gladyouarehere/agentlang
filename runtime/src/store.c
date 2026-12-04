@@ -885,13 +885,17 @@ static bool load_journal(al_store_t *s, al_host_error_t *err)
     return true;
 }
 
-/* Removes the unterminated tail found by load_journal. Runs only after every
- * launch identity check, so that a refused start leaves the store as it was. */
+/* A complete line can survive an uncertain append without being durable. Sync
+ * the validated prefix under the lock before HEAD or the service can expose it. */
 static bool repair_journal(al_store_t *s, al_host_error_t *err)
 {
+    if (!s->journal_size && !s->torn_bytes) return true;
+    if (s->torn_bytes && ftruncate(s->journal_fd, (off_t)s->journal_size) != 0)
+        return failf(err, "E_STORE_WRITE", "cannot truncate the unterminated journal tail: %s", strerror(errno));
+    int m;
+    if (!inject(s, "journal.reopen.sync", &m) || !after(m, fsync(s->journal_fd) == 0))
+        return failf(err, "E_STORE_WRITE", "cannot sync the recovered journal: %s", strerror(errno));
     if (!s->torn_bytes) return true;
-    if (ftruncate(s->journal_fd, (off_t)s->journal_size) != 0 || fsync(s->journal_fd) != 0)
-        return failf(err, "E_STORE_WRITE", "cannot repair the unterminated journal tail: %s", strerror(errno));
     add_warning(s, "torn_tail", NULL, 0, "removed %llu bytes of an unterminated last journal line",
                 (unsigned long long)s->torn_bytes);
     s->torn_bytes = 0;

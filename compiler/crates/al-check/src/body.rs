@@ -384,9 +384,7 @@ impl<'a> Body<'a> {
     fn inferred(&mut self, ty: Ty, span: &Span) -> Ty {
         if ty.is_error() { return ty; }
         if self.intern(&ty) { return ty; }
-        if self.unit {
-            self.report("E_TARGET_UNSUPPORTED", span, format!("Cannot lay out {}", ty.spelling()), json!({"type":ty.spelling()}));
-        }
+        self.report("E_TARGET_UNSUPPORTED", span, format!("Cannot lay out {}", ty.spelling()), json!({"type":ty.spelling()}));
         Ty::Error
     }
 
