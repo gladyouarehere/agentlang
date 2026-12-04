@@ -73,6 +73,10 @@ def validate(doc, mode):
     for g in guard:
         need(g, "ns_per_call", "guard", "num")
         need(g, "budget_ns", "guard", "num")
+        need(g, "within_budget", "guard")
+        if g.get("budget_basis") == "max_clock":
+            for k in ("cpu_mhz", "cpu_max_mhz", "cycles_per_call", "ns_at_max_clock"):
+                need(g, k, "guard", "num")
     states = states_for(mode)
     clone = need(doc, "snapshot_clone", "document")
     for s in states:
@@ -165,8 +169,14 @@ def table(doc):
             ok(r["within_budget"])))
     out.append("")
     for g in doc["guard"]:
-        out.append("Guard cost (%s): %.1f ns per guarded call (budget %d ns: %s)" % (
-            g["compiler"], g["ns_per_call"], g["budget_ns"], ok(g["within_budget"])))
+        if g.get("budget_basis") == "max_clock":
+            out.append("Guard cost (%s): %.0f cycles per guarded call = %.1f ns at the %.0f MHz maximum clock "
+                       "(budget %d ns: %s); measured %.1f ns at %.0f MHz" % (
+                           g["compiler"], g["cycles_per_call"], g["ns_at_max_clock"], g["cpu_max_mhz"],
+                           g["budget_ns"], ok(g["within_budget"]), g["ns_per_call"], g["cpu_mhz"]))
+        else:
+            out.append("Guard cost (%s): %.1f ns per guarded call (budget %d ns: %s)" % (
+                g["compiler"], g["ns_per_call"], g["budget_ns"], ok(g["within_budget"])))
     out.append("")
     out.append("Patch latency in ms (median / p95)")
     out.append("%-10s %-7s %15s %15s %15s %17s %15s  %s" % (

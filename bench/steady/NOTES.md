@@ -106,9 +106,37 @@ share negative or larger than 1. The values are reported as measured.
 
 `ns_per_call` is the median time of one `al_guard_run` of the `empty` cell's step: the guard's
 arm and disarm, the dispatch stack check, the wrapper's entry check and poll. As in the host,
-`al_guard_run` also reads `CLOCK_MONOTONIC` twice for `elapsed_ns` and refreshes the platform
-clock. Those three clock reads are a large part of the cost. The harness and runtime are built
-with the same compiler as the cell (`-O2`).
+`al_guard_run` reads `CLOCK_MONOTONIC` twice: on entry, which also refreshes the platform
+clock, and on exit for `elapsed_ns`. These two clock reads are a large part of the cost. The
+harness and runtime are built with the same compiler as the cell (`-O2`).
+
+Each of the K samples (full: 9 × 1,000,000 calls; quick: 5 × 200,000) is timed with the
+thread's CPU time (`CLOCK_THREAD_CPUTIME_ID`). Pinning keeps the harness on one CPU but does
+not keep other processes off it; on a loaded machine the wall time (`wall_ns_per_call`, from
+`CLOCK_MONOTONIC`) also counts time the harness waited for the CPU.
+
+The guard's cost is a fixed number of cycles (about 190–205 on the reference machine with
+either compiler), but its time in ns follows the clock the CPU runs at. On the reference
+laptop that clock is about 4.5–5.1 GHz when the machine is otherwise idle and falls to
+1.8–2.8 GHz while other builds load the package. The same binaries then measure 40 ns or
+62–114 ns. The audit of tk-8c305e traced the disagreement between a full `bench/run.sh` (65–68
+ns) and the guard-only rerun of tk-a6740c (41 ns) to exactly this: the same cycle count at
+different clocks. Therefore, after each sample the harness reads the pinned CPU's
+`cpufreq/scaling_cur_freq` (the kernel's recent average clock of that CPU, outside the timed
+region). `steady.py` reports per compiler:
+
+| Key | Meaning |
+|---|---|
+| `ns_per_call` | median CPU time per call at the measured clock |
+| `wall_ns_per_call` | median wall time per call |
+| `cpu_mhz`, `cpu_max_mhz` | median measured clock; `cpuinfo_max_freq` of the CPU |
+| `cycles_per_call` | median over samples of `ns_per_call × clock` |
+| `ns_at_max_clock` | `cycles_per_call` at `cpu_max_mhz`: the time on an otherwise idle machine |
+| `budget_basis` | `max_clock`: the budget is judged on `ns_at_max_clock`; `measured`: no cpufreq, judged on `ns_per_call` |
+
+The 50 ns budget is judged on `ns_at_max_clock` because it is independent of the load of
+the machine. Without cpufreq (for example in some VMs), the clock keys are absent, and the
+measured `ns_per_call` decides.
 
 ## Snapshot clone
 
