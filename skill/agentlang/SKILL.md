@@ -1,13 +1,50 @@
 ---
 name: agentlang
-description: Inspect, edit, and recover a live agentlang cell through its CLI. Use for live state, patches, migrations, parked faults, and store-backed recovery.
+description: Inspect, edit, and recover a live agentlang cell through its CLI. Use for live state, patches, migrations, parked faults, and store-backed recovery — as a delegated managed agent (one stream, `agentlang managed --fd`) or with the operator's trusted standalone tools.
 ---
 
 # Operate a live cell
 
-Use `--json`: read `result` on success and `error.code`, `error.details`, and `diagnostics` on failure. Work only on authorized cells. Discover with `list`; if a name is ambiguous, select the exact process ID from the listing. The prototype trusts same-user control clients to submit native bundles.
+Use `--json`: read `result` on success and `error.code`, `error.details`, and `diagnostics` on failure. Work only on authorized cells.
 
-## Inspect, edit, verify
+**Pick the mode from what you were given, never the other way round.**
+
+- You were handed a **descriptor** (e.g. fd 3) for one cell: you are a **managed agent**. Use only `agentlang --json managed --fd FD METHOD` ([managed mode](#managed-mode-one-delegated-stream)). Do not look for sockets, runtime directories or a host; there is no fallback.
+- You run as the operator with the operator's own socket directory: the **standalone** v0.1 interface ([standalone mode](#standalone-mode-trusted-operator-tools)). Its clients are fully trusted and submit native code; it is never handed to an agent.
+
+## Managed mode: one delegated stream
+
+The operator runs `agentlangd` for one cell and gave you the other end of a connected stream; your process has a different Unix UID and no access to the operator's files, socket or store ([DESIGN.md §8.5.1](../../DESIGN.md#851-managed-single-cell-updates-v02-release-contract)). Each command reads **one** params object from stdin. The [managed counter runbook](../../examples/managed-counter/README.md) runs this end to end with two real UIDs (`examples/managed-counter/run.sh`).
+
+| Method | stdin | Result |
+|---|---|---|
+| `inspect` | `{}` | `status` (`starting`, `ready`, `recovering`, `crash_loop`), `host_status`, `last_fault`, `restored_tick`, `skipped_exec`, `commit_id`, `ir_hash`, `state_type_hash`, `granted` |
+| `source` | `{}` | canonical `text`, `ir_hash`, `commit_id` of one published generation |
+| `state` | `{}` or `{"path":…,"offset":…,"limit":…,"depth":…}` | projected state; page large values |
+| `verify` | `{"base_commit":N,"base_ir_hash":H,"source":TEXT}` | candidate `ir_hash`, sorted `added_caps`; no build, no mutation |
+| `submit` | as `verify` plus `"nonce":` 32 lowercase hex | a receipt: `committed` (`commit_id`, `generation`), `pending`, `dispatching`, `denied`, `failed`, `not_committed` |
+| `proposal` | `{"proposal_id":ID}` | the latest receipt for that ID |
+
+```sh
+printf '{}' | agentlang --json managed --fd 3 inspect > head.json
+printf '{}' | agentlang --json managed --fd 3 source > base.json     # edit result.text, or write a patch
+agentlang --json managed --fd 3 verify < verify.json                 # {base_commit, base_ir_hash, source}
+agentlang --json managed --fd 3 submit < submit.json > receipt.json  # same + nonce; keep submit.json
+```
+
+- **Anchor** a patch to one reply: `base #ir_hash` in the text, `base_commit` and `base_ir_hash` from the same `inspect` or `source` result, and for `migrate` that reply's `state_type_hash`. `E_PATCH_STALE_BASE`: re-read `source` and reconcile; never just swap hashes (a same-IR repair still has a new `commit_id`).
+- **Verify first.** Empty `added_caps`: `submit` dispatches and returns the final receipt. Otherwise the receipt is `pending`, which is **not installed**: give the operator the `proposal_id`, the capabilities and why, then poll `proposal`. `denied` (`E_CAP_NOT_GRANTED`) is the operator's decision; do not resubmit the same request. One request at a time may wait for approval (`E_CELL_BUSY` for another).
+- **Exit codes:** `0` valid result including `pending`; `1` compiler diagnostics; `2` usage; `3` transport or untrustworthy reply, **outcome unknown**; `4` refused, denied, stale, busy or rolled back.
+- **Uncertain result (exit 3):** `error.details.proposal_id` names the receipt (it is the SHA-256 of `{"agentlang":"proposal/v1","cell","base_commit","base_ir_hash","source","nonce"}` in canonical JSON, so you can recompute it). Query it with `proposal`, on a fresh channel from the operator if the stream closed. `unknown_proposal`: resend the **identical** params (same nonce); never retry with a fresh nonce. `pending`/`dispatching`: poll. A terminal receipt is the answer.
+- **Busy or recovering** (`E_CELL_BUSY`, `details.status`): nothing was dispatched; wait and `inspect`.
+- **After a restart** `inspect` shows `restored_tick` and `skipped_exec`: state resumes from the last checkpoint, not the last tick. Committed generations and grants remain.
+- **Parked fault:** `host_status: "parked"` with `last_fault`; state stays readable. Recover with a **source repair** (a code fix and/or a `migrate` that rewrites the bad state, `return S { field: v, ..old };`) submitted like any patch; it runs one probation step and, if that passes, the cell runs again. If it is still parked, ask the operator for an invariant-checked `resume`. You have no `resume`, `exec`, `tick`, `eval`, `rollback` or `apply`.
+
+## Standalone mode: trusted operator tools
+
+Discover with `list`; if a name is ambiguous, select the exact process ID from the listing. The prototype trusts same-user control clients to submit native bundles.
+
+### Inspect, edit, verify
 
 The examples below start from the **first** block of the [Quickstart](../../README.md#quickstart) (the fresh paused `counter`, with `$al`, `$work`, and `field` set up). Use the Quickstart's cleanup block when done.
 
@@ -29,7 +66,7 @@ In normal operation, review the edit and use `apply` without `--dry-run`, or wri
 
 Repeat `in` and `inout` at calls. Borrows cannot escape, and an exclusive `inout` cannot overlap another borrow. An owned place used as a value needs `move`; the old binding is then unusable. There are no implicit conversions: use `cast<T>` when checked conversion is intended. Integer overflow traps; use `wrapping_*` only for intentional wraparound. `caps` is a declaration, not a grant. `extern` must match the platform manifest; widening the host grant set requires explicit operator approval.
 
-## Diagnose and repair a fault
+### Diagnose and repair a fault
 
 Use `pause`, `tick`, and `eval` to single-step. Here we deliberately put the paused counter into a state that will overflow on the next step. Do not induce a fault on a real service.
 

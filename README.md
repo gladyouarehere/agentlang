@@ -121,6 +121,29 @@ test "$(printf '%s\n' "$stopped" | field stopped)" = True &&
     unset AGENTLANG_RUNTIME_DIR
 ```
 
+## Managed Quickstart (v0.2 candidate: two principals)
+
+The standalone commands above trust their caller with native code. To delegate a live cell to an **agent under a different Unix UID**, the operator runs the `agentlangd` supervisor and hands the agent only one connected stream ([DESIGN.md §8.5.1](DESIGN.md#851-managed-single-cell-updates-v02-release-contract)). The agent submits `.al` source; the supervisor verifies and builds it in a bubblewrap sandbox; capability requests wait for the operator.
+
+Prerequisites (checked by the script, with hints): x86-64 Linux/glibc, a subordinate UID/GID range for your account in `/etc/subuid` and `/etc/subgid`, `newuidmap`/`newgidmap`, unprivileged user namespaces, util-linux ≥ 2.38, bubblewrap, `cc`, Python 3 and a home directory closed to other users. No root, setuid helper of this project, network service or credential is involved.
+
+```sh
+make build-compiler
+examples/managed-counter/run.sh
+```
+
+The demo provisions the operator's private runtime directory and a quota-bounded store, starts `agentlangd` with the agent's end of a socket pair, and runs the agent as your first subordinate UID. The agent reads, verifies and live-migrates the counter; the operator reviews, denies one capability request and approves another exact one; a checkpointed restart and a crash during `submit` show how receipts are looked up on a fresh channel. The agent's side of the workflow is:
+
+```sh
+printf '{}' | agentlang --json managed --fd 3 inspect          # commit_id, ir_hash, state_type_hash, granted
+printf '{}' | agentlang --json managed --fd 3 source           # canonical text of that generation
+agentlang --json managed --fd 3 verify < verify.json           # {"base_commit","base_ir_hash","source"}
+agentlang --json managed --fd 3 submit < submit.json           # + "nonce": committed, or pending for the operator
+printf '{"proposal_id":"%s"}' "$id" | agentlang --json managed --fd 3 proposal
+```
+
+and the operator's is `agentlang --json operator --socket "$RUNTIME/operator.sock" review|approve|deny` with `{"proposal_id": …}` on stdin. The [managed counter runbook](examples/managed-counter/README.md) documents the setup, receipts after an uncertain result, restart and parked-fault recovery, limits and unsupported surfaces; the [agent skill](skill/agentlang/SKILL.md) covers both modes.
+
 ---
 
 ## Architecture & Implementation Stack (v0.1)
