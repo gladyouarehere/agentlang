@@ -1,11 +1,11 @@
 ---
 id: tk-c32d7d
 type: bug
-status: open
+status: done
 priority: medium
 title: Fold known integer conversions for mandatory division/index diagnostics
 created_at: 2026-12-04T07:05:12Z
-updated_at: 2026-12-04T07:18:43Z
+updated_at: 2026-12-04T17:27:15Z
 created_by: codex
 tags: v0.1-audit, implementation, pre-v0.2
 depends_on:
@@ -36,3 +36,5 @@ Closed tk-ef54da, tk-0048b7.
 - 2026-12-04T07:05:12Z [codex] created
 - 2026-12-04T07:11:56Z [codex] updated
 - 2026-12-04T07:18:43Z [codex] note: Additional f4a3ccd audit evidence: Direct CLI probe: x / cast<i64>(0u8) in a complete program passed check (exit 0); no E_DIV_ZERO_CONST.
+- 2026-12-04T17:22:02Z [codex] claimed (ttl=45m, pid=2108790)
+- 2026-12-04T17:27:15Z [codex] done: Implemented in 9e69b97db1 on main. Static, conformance, unit and patch tests pass; dynamic converted divisors and indices still trap in the runtime.

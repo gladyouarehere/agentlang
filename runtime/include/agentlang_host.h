@@ -178,6 +178,8 @@ typedef struct al_host_store {
     void *user;
     /* Successful non-probation step. Report a manual batch failure in err; NULL for scheduled steps. */
     void (*after_step)(void *user, al_host_t *host, al_host_error_t *err);
+    /* Publish a validated recovery candidate at the live tick before installing it. */
+    bool (*publish_fault_restore)(void *user, al_host_t *host, const void *state, al_host_error_t *err);
 } al_host_store_t;
 
 /* ---- Configuration and life cycle ---------------------------------------- */
@@ -314,7 +316,8 @@ al_host_snapshot_t *al_host_snapshot_take(al_host_t *host, al_host_error_t *err)
 /* Make the snapshot the live state again; consumes it and allocates nothing. */
 void al_host_snapshot_restore(al_host_t *host, al_host_snapshot_t *snapshot);
 void al_host_snapshot_discard(al_host_t *host, al_host_snapshot_t *snapshot);
-/* Install a state built by the caller in its own domain (ownership passes on success). */
+/* Publish through the configured store, then install a state built in its own domain
+ * (ownership passes on success). */
 bool al_host_replace_state(al_host_t *host, void *state, al_domain_t *domain, al_host_error_t *err);
 /* Copies the entry, assigns seq and timestamp, notifies observers; returns 0 on allocation failure. */
 uint64_t al_host_history_append(al_host_t *host, const al_host_history_entry_t *entry);
