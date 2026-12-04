@@ -6,6 +6,7 @@
 #include "agentlang_json.h"
 #include "agentlang_rpc.h"
 #include "fixtures/cell_fixture.h"
+#include "fixtures/unit_fixture.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -16,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -281,6 +283,7 @@ typedef struct spawn_opts {
     const char *dir;         /* --socket-dir, or NULL */
     size_t sock_len;         /* > 0: a fresh directory making the socket path this long */
     const char *runtime_env; /* AGENTLANG_RUNTIME_DIR, or NULL to unset it */
+    int step_gate_fd;        /* child socket for rpc_counter_barrier, or 0 */
     const char *args[24];
 } spawn_opts_t;
 
@@ -313,6 +316,10 @@ static void spawn(host_t *h, const spawn_opts_t *o)
         close(err[1]);
         if (o->runtime_env) setenv("AGENTLANG_RUNTIME_DIR", o->runtime_env, 1);
         else unsetenv("AGENTLANG_RUNTIME_DIR");
+        if (o->step_gate_fd) {
+            if (dup2(o->step_gate_fd, STDIN_FILENO) < 0) _exit(99);
+            close(o->step_gate_fd);
+        }
         const char *argv[32];
         int n = 0;
         char dir[512];
@@ -395,15 +402,20 @@ static bool wait_ready(host_t *h)
     char *line = strndup(h->out, (size_t)((char *)memchr(h->out, '\n', h->out_len) - h->out));
     reply_t r = parse_reply(line);
     EXPECT(r, is_bool(&r, "ready", true) && is_u64(&r, "pid", (uint64_t)h->pid));
-    EXPECT(r, is_str(&r, "cell_name", "counter") || is_str(&r, "cell_name", "flock"));
+    const char *name = al_json_get_string(&r.doc, jget(&r, "cell_name"), NULL);
+    EXPECT(r, name && *name);
     const char *sock = al_json_get_string(&r.doc, jget(&r, "socket"), NULL);
     EXPECT(r, sock && strlen(sock) < sizeof(h->socket));
+    char suffix[256];
+    snprintf(suffix, sizeof(suffix), "/%s-%ld.sock", name, (long)h->pid);
+    EXPECT(r, strrchr(sock, '/') && strcmp(strrchr(sock, '/'), suffix) == 0);
     snprintf(h->socket, sizeof(h->socket), "%s", sock);
-    /* Exactly four members, one line. */
+    /* A store-backed host includes a fifth member, the store report. */
     size_t members = 0;
     for (const al_json_value_t *c = al_json_first(al_json_root(&r.doc)); c; c = al_json_next(al_json_root(&r.doc), c))
         members++;
-    EXPECT(r, members == 4);
+    const al_json_value_t *store = jget(&r, "store");
+    EXPECT(r, store ? members == 5 && al_json_kind(store) == AL_JSON_OBJECT : members == 4);
     drop(&r);
     char base[256];
     snprintf(base, sizeof(base), "%s", h->socket);
@@ -1346,6 +1358,123 @@ static void test_busy(void)
     free(dir);
 }
 
+static void test_default_timeout(void)
+{
+    char *dir = new_dir("timeout");
+    host_t h;
+    start(&h, &(spawn_opts_t){.cell = "rpc_flock_spin", .dir = dir});
+    wait_ping(&h, 0, 1);
+    uint64_t before = now_ms();
+    reply_t r = call(&h, "{\"v\":1,\"id\":\"default\",\"method\":\"state\"}");
+    EXPECT(r, err_is(&r, "E_CELL_BUSY") && is_str(&r, "id", "default") &&
+                  is_u64(&r, "error.details.timeout_ms", 5000) && now_ms() - before >= 5000);
+    drop(&r);
+    interrupt_hit(&h);
+    shutdown_host(&h);
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
+/* ---- WIRE-shutdown and host.update-point -------------------------------------------- */
+
+static int start_step_gate(host_t *h, spawn_opts_t *o)
+{
+    int gate[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, gate) == 0);
+    cloexec(gate[1]);
+    o->step_gate_fd = gate[0];
+    start(h, o);
+    close(gate[0]);
+    struct pollfd p = {.fd = gate[1], .events = POLLIN};
+    char byte;
+    CHECK(poll(&p, 1, WAIT_MS) == 1 && read(gate[1], &byte, 1) == 1 && byte == '?');
+    return gate[1];
+}
+
+static void test_signal_shutdown(void)
+{
+    char *dir = new_dir("signal");
+    const int signals[] = {SIGTERM, SIGINT};
+    for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
+        char *store = new_dir("signal-store");
+        host_t h;
+        spawn_opts_t o = {.cell = "rpc_counter_barrier", .dir = dir,
+                          .args = {"--tick-ms", "1", "--store", store, "--checkpoint-every", "0"}};
+        int gate = start_step_gate(&h, &o);
+        wait_ping(&h, 0, 2); /* The next 1 ms tick is due. */
+        CHECK(kill(h.pid, signals[i]) == 0);
+        call_ok(&h, "ping"); /* The RPC thread processes pending signals before replying to ping. */
+        CHECK(write(gate, "+", 1) == 1);
+        close(gate);
+        CHECK(wait_exit(&h) == 0);
+        check_clean(&h);
+        CHECK(markers(&h, "barrier-step") == 1);
+        CHECK(markers(&h, "destroy") == 1);
+        host_free(&h);
+
+        /* Restore the final checkpoint: one completed step, not destroy's count = -1. */
+        o = (spawn_opts_t){.cell = "rpc_counter_barrier", .dir = dir,
+                           .args = {"--store", store, "--restore", "--paused"}};
+        start(&h, &o);
+        reply_t r = call(&h, "{\"v\":1,\"id\":\"i\",\"method\":\"inspect\",\"params\":{\"brief\":true}}");
+        EXPECT(r, ok_reply(&r) && is_str(&r, "result.status", "paused") && is_u64(&r, "result.tick", 1));
+        drop(&r);
+        CHECK(state_count(&h) == 1);
+        shutdown_host(&h);
+        rm_tree(store);
+        free(store);
+    }
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
+static void test_parked_shutdown(void)
+{
+    char *dir = new_dir("parked");
+    host_t h;
+    spawn_opts_t o = {.cell = "cell_counter_logtrap", .dir = dir};
+    start(&h, &o);
+    CHECK(wait_marker(&h, "probation-log", 1));
+    reply_t r = call(&h, "{\"v\":1,\"id\":\"i\",\"method\":\"inspect\",\"params\":{\"brief\":true}}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.status", "parked") &&
+                  is_str(&r, "result.last_fault.phase", "step") &&
+                  is_str(&r, "result.last_fault.trap", "TRAP_ASSERT"));
+    drop(&r);
+    call_ok(&h, "shutdown");
+    CHECK(wait_exit(&h) == 0);
+    check_clean(&h);
+    CHECK(markers(&h, "destroy") == 0); /* This fixture has a logging destroy hook. */
+    host_free(&h);
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
+static void test_update_point(void)
+{
+    char *dir = new_dir("update-point");
+    host_t h;
+    spawn_opts_t o = {.cell = "rpc_counter_barrier", .dir = dir,
+                      .args = {"--tick-ms", "1", "--max-ticks", "2"}};
+    int gate = start_step_gate(&h, &o);
+    client_t c = cl_open(h.socket);
+    cl_sends(&c, "{\"v\":1,\"id\":\"boundary\",\"method\":\"state\",\"timeout_ms\":0}\n");
+    wait_ping(&h, 1, 2); /* Request queued and next tick due while the gate is closed. */
+    CHECK(write(gate, "+", 1) == 1);
+    close(gate);
+    reply_t r = cl_reply(&c);
+    /* Mid-step is {count:1,ticks:0}; after the next step both values would be 2. */
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "boundary") &&
+                  is_u64(&r, "result.value.count", 1) && is_u64(&r, "result.value.ticks", 1));
+    drop(&r);
+    cl_close(&c);
+    CHECK(wait_exit(&h) == 0);
+    check_clean(&h);
+    CHECK(markers(&h, "barrier-step") == 2);
+    host_free(&h);
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
 /* ---- AC8: orderly exits leave nothing behind ------------------------------------------------ */
 
 static void test_exits(void)
@@ -1612,6 +1741,74 @@ static void test_qualification(void)
     free(exe);
 }
 
+static void test_directory_owner(void)
+{
+    char *dir = new_dir("owner");
+    uid_t other = geteuid() == 0 ? 1 : 0;
+    if (chown(dir, other, (gid_t)-1) == 0) {
+        start_fails(&(spawn_opts_t){.cell = "cell_counter_v1", .dir = dir},
+                    1, "E_INIT_FAILED", "not_owner");
+    } else {
+        CHECK(errno == EPERM || errno == EINVAL);
+        /* An ordinary runner cannot assign a uid. Use an existing foreign
+         * private directory if available; exercise only admission, not startup. */
+        struct stat st;
+        const char *path = "/proc/1/fd";
+        if (lstat(path, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid != geteuid() &&
+            (st.st_mode & 077) == 0) {
+            al_host_error_t err;
+            al_host_error_init(&err);
+            CHECK(!al_rpc_prepare_dir(path, &err) && strcmp(err.code, "E_INIT_FAILED") == 0 &&
+                  strcmp(detail(&err, "reason"), "not_owner") == 0);
+        } else {
+            fprintf(stderr, "  rpc: SKIP directory owner: need CAP_CHOWN or a visible private /proc/1/fd\n");
+        }
+    }
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
+static void test_discovery(void)
+{
+    char *dir = new_dir("discover");
+    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    CHECK(fd >= 0 && inotify_add_watch(fd, dir, IN_CREATE | IN_MODIFY | IN_MOVED_TO) >= 0);
+    spawn_opts_t o = {.cell = "cell_counter_v1", .dir = dir, .args = {"--paused"}};
+    host_t a, b;
+    start(&a, &o);
+    start(&b, &o);
+    const char *names[] = {strrchr(a.sidecar, '/') + 1, strrchr(b.sidecar, '/') + 1};
+    CHECK(strcmp(names[0], names[1]) != 0);
+    unsigned moves[2] = {0, 0};
+    /* A ready line follows publication. The kernel has already queued the
+     * events, so even a short-lived partial write to a final name is visible. */
+    _Alignas(struct inotify_event) char buf[4096];
+    ssize_t n;
+    while ((n = read(fd, buf, sizeof(buf))) > 0) {
+        for (size_t i = 0; i < (size_t)n;) {
+            const struct inotify_event *e = (const struct inotify_event *)(buf + i);
+            CHECK(!(e->mask & IN_Q_OVERFLOW));
+            for (size_t j = 0; e->len && j < 2; j++) {
+                if (strcmp(e->name, names[j]) != 0) continue;
+                CHECK(e->mask & IN_MOVED_TO);
+                moves[j]++;
+            }
+            i += sizeof(*e) + e->len;
+        }
+    }
+    CHECK(n == -1 && errno == EAGAIN && moves[0] == 1 && moves[1] == 1);
+    close(fd);
+    tick(&a, 2);
+    CHECK(state_count(&a) == 2 && state_count(&b) == 0);
+    shutdown_host(&a);
+    CHECK(exists(b.sidecar) && exists(b.gen_dir));
+    tick(&b, 1);
+    CHECK(state_count(&b) == 1);
+    shutdown_host(&b);
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
 static void test_startup(void)
 {
     char *real = new_dir("real"), link_path[600];
@@ -1770,6 +1967,173 @@ static char *run_capture(const char *const argv[], int *status)
     return buf;
 }
 
+static void test_inspect_source(void)
+{
+    char *dir = new_dir("source");
+    char uploaded[1024], replacement[1024];
+    snprintf(uploaded, sizeof(uploaded), "%s/upload.so", dir);
+    snprintf(replacement, sizeof(replacement), "%s/replacement.so", dir);
+    char *image = read_all_binary(fx("cell_counter_v2"));
+    write_all(uploaded, image, exe_len, 0600);
+    free(image);
+    host_t h;
+    start(&h, &(spawn_opts_t){.cell = "cell_counter_v1", .dir = dir, .args = {"--paused"}});
+    reply_t r = call(&h, "{\"v\":1,\"method\":\"patch\",\"params\":{\"so_path\":\"%s\",\"ir_hash\":\"" IR_C2
+                         "\",\"base_ir_hash\":\"" IR_C1 "\",\"probation_ticks\":0}}", uploaded);
+    EXPECT(r, ok_reply(&r) && is_u64(&r, "result.new_gen", 2));
+    drop(&r);
+
+    /* Replace the uploaded file as a builder would, without touching the loaded image. */
+    image = read_all_binary(fx("cell_flock_v1"));
+    write_all(replacement, image, exe_len, 0600);
+    free(image);
+    CHECK(rename(replacement, uploaded) == 0);
+
+    r = call(&h, "{\"v\":1,\"method\":\"inspect\",\"params\":{\"brief\":true}}");
+    EXPECT(r, ok_reply(&r) && is_u64(&r, "result.generation", 2) &&
+              is_str(&r, "result.ir_hash", IR_C2) && !jget(&r, "result.manifest"));
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"method\":\"source\"}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.format", "al") &&
+              has_str(&r, "result.text", "cell counter") && is_str(&r, "result.ir_hash", IR_C2));
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"method\":\"source\",\"params\":{\"format\":\"ir\"}}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.format", "ir") && is_str(&r, "result.ir_hash", IR_C2) &&
+              is_str(&r, "result.text", "{\"cell\":\"counter\",\"ir_hash\":\"" IR_C2 "\"}"));
+    drop(&r);
+    shutdown_host(&h);
+    CHECK(unlink(uploaded) == 0 && rmdir(dir) == 0);
+    free(dir);
+}
+
+static void test_state_none(void)
+{
+    char *dir = new_dir("none");
+    host_t h;
+    start(&h, &(spawn_opts_t){.cell = "rpc_optional", .dir = dir, .args = {"--paused"}});
+    client_t c = cl_open(h.socket);
+    reply_t r = cl_call(&c, "{\"v\":1,\"id\":\"none\",\"method\":\"state\",\"params\":{\"path\":\"focus.x\"}}");
+    EXPECT(r, err_is(&r, "E_PATH_NONE") && is_str(&r, "id", "none") &&
+              is_str(&r, "error.details.path", "focus.x") && is_str(&r, "error.details.segment", "x"));
+    drop(&r);
+    r = cl_call(&c, "{\"v\":1,\"id\":\"option\",\"method\":\"state\",\"params\":{\"path\":\"focus\"}}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "option") && is_str(&r, "result.type", "Option<Point>") &&
+              jget(&r, "result.value") && is_null(&r, "result.value"));
+    drop(&r);
+    tick(&h, 1);
+    r = cl_call(&c, "{\"v\":1,\"method\":\"state\",\"params\":{\"path\":\"focus.x\"}}");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "result.type", "i64") && is_u64(&r, "result.value", 17));
+    drop(&r);
+    cl_close(&c);
+    shutdown_host(&h);
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
+static void test_tick_rollback(void)
+{
+    char *dir = new_dir("rollback");
+    host_t h;
+    start(&h, &(spawn_opts_t){.cell = "cell_flock_v1", .dir = dir, .args = {"--paused"}});
+    reply_t r = call(&h, "{\"v\":1,\"id\":\"missing\",\"method\":\"rollback\",\"params\":{\"generation\":99}}");
+    EXPECT(r, err_is(&r, "E_ROLLBACK_UNAVAILABLE") && is_str(&r, "id", "missing") &&
+              is_u64(&r, "error.details.generation", 99));
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"method\":\"patch\",\"params\":{\"so_path\":\"%s\",\"ir_hash\":\"" IR_F2
+                 "\",\"base_ir_hash\":\"" IR_F1 "\",\"probation_ticks\":0}}", fx("cell_flock_v2"));
+    EXPECT(r, ok_reply(&r) && is_bool(&r, "result.migrated", true));
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"id\":\"incompatible\",\"method\":\"rollback\",\"params\":{\"generation\":1}}");
+    EXPECT(r, err_is(&r, "E_ROLLBACK_NEEDS_MIGRATION") && is_str(&r, "id", "incompatible") &&
+              is_u64(&r, "error.details.generation", 1));
+    drop(&r);
+    expect_hash(&h, IR_F2, 2);
+
+    call_ok(&h, "resume");
+    r = call(&h, "{\"v\":1,\"id\":\"running\",\"method\":\"tick\"}");
+    EXPECT(r, err_is(&r, "E_NOT_PAUSED") && is_str(&r, "id", "running"));
+    drop(&r);
+    shutdown_host(&h);
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
+static reply_t call_unit(const host_t *h, const char *method, const char *fixture)
+{
+    return call(h, "{\"v\":1,\"id\":\"%s\",\"method\":\"%s\",\"params\":"
+                   "{\"so_path\":\"%s\",\"base_ir_hash\":\"" UNIT_IR2 "\"}}", method, method, fx(fixture));
+}
+
+static void test_eval_exec(void)
+{
+    char *dir = new_dir("unit");
+    host_t h;
+    start(&h, &(spawn_opts_t){.cell = "unit_cell", .dir = dir, .args = {"--paused", "--grant", "log"}});
+    reply_t r = call(&h, "{\"v\":1,\"method\":\"patch\",\"params\":{\"so_path\":\"%s\",\"ir_hash\":\"" UNIT_IR2
+                         "\",\"base_ir_hash\":\"" UNIT_IR1 "\",\"probation_ticks\":0}}", fx("unit_cell_next"));
+    EXPECT(r, ok_reply(&r) && is_u64(&r, "result.new_gen", 2));
+    drop(&r);
+    r = call_unit(&h, "eval", "unit_eval");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "eval") && is_str(&r, "result.type_hash", UNIT_RESULT) &&
+              is_u64(&r, "result.value.some.some", 4));
+    drop(&r);
+    r = call_unit(&h, "exec", "unit_exec");
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "exec") && is_str(&r, "result.type", "usize") &&
+              is_u64(&r, "result.value", 9));
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"method\":\"state\",\"params\":{\"path\":\"amount\"}}");
+    EXPECT(r, ok_reply(&r) && is_u64(&r, "result.value", 8));
+    drop(&r);
+
+    tick(&h, 1); /* Both unit fixtures trap when amount is 1 mod 4. */
+    r = call_unit(&h, "eval", "unit_eval");
+    EXPECT(r, err_is(&r, "E_EVAL_TRAP") && is_str(&r, "id", "eval") &&
+              is_str(&r, "error.details.fault.trap", "TRAP_ASSERT"));
+    drop(&r);
+    r = call_unit(&h, "exec", "unit_exec");
+    EXPECT(r, err_is(&r, "E_EXEC_TRAP") && is_str(&r, "id", "exec") &&
+              is_str(&r, "error.details.fault.trap", "TRAP_ASSERT") && is_bool(&r, "error.details.restored", true));
+    drop(&r);
+    r = call(&h, "{\"v\":1,\"method\":\"state\",\"params\":{\"path\":\"amount\"}}");
+    EXPECT(r, ok_reply(&r) && is_u64(&r, "result.value", 9));
+    drop(&r);
+    shutdown_host(&h);
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
+static void test_checkpoint(void)
+{
+    char *dir = new_dir("ckpt"), *store = new_dir("ckpt-store");
+    host_t h;
+    start(&h, &(spawn_opts_t){.cell = "cell_counter_v1", .dir = dir, .args = {"--paused"}});
+    const char *request = "{\"v\":1,\"id\":\"save\",\"method\":\"checkpoint\"}";
+    reply_t r = call(&h, "%s", request);
+    EXPECT(r, err_is(&r, "E_NO_STORE") && is_str(&r, "id", "save"));
+    drop(&r);
+    shutdown_host(&h);
+
+    start(&h, &(spawn_opts_t){.cell = "cell_counter_v1", .dir = dir, .args = {"--paused", "--store", store}});
+    tick(&h, 3);
+    char checkpoints[1024];
+    snprintf(checkpoints, sizeof(checkpoints), "%s/checkpoints/", store);
+    size_t before = dir_entries(checkpoints);
+    r = call(&h, "%s", request);
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "save") && is_u64(&r, "result.tick", 3));
+    const char *path = al_json_get_string(&r.doc, jget(&r, "result.path"), NULL);
+    struct stat st;
+    EXPECT(r, path && strncmp(path, checkpoints, strlen(checkpoints)) == 0 &&
+              stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
+              is_u64(&r, "result.bytes", (uint64_t)st.st_size));
+    CHECK(dir_entries(checkpoints) == before + 1);
+    drop(&r);
+    shutdown_host(&h);
+    rm_tree(store);
+    CHECK(rmdir(dir) == 0);
+    free(store);
+    free(dir);
+}
+
 static void test_platform(void)
 {
     char tool[1024];
@@ -1811,6 +2175,12 @@ int main(void)
         {"units", test_units}, {"platform", test_platform}, {"end_to_end", test_end_to_end},
         {"wire", test_wire}, {"schedules", test_schedules}, {"wake", test_wake},
         {"busy", test_busy}, {"exits", test_exits}, {"startup", test_startup}, {"flags", test_flags},
+        {"directory_owner", test_directory_owner}, {"discovery", test_discovery},
+        {"default_timeout", test_default_timeout},
+        {"inspect_source", test_inspect_source}, {"state_none", test_state_none},
+        {"tick_rollback", test_tick_rollback}, {"eval_exec", test_eval_exec}, {"checkpoint", test_checkpoint},
+        {"signal_shutdown", test_signal_shutdown}, {"parked_shutdown", test_parked_shutdown},
+        {"update_point", test_update_point},
     };
     const char *only = getenv("AL_TEST_RPC_ONLY");
     for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
