@@ -1,11 +1,11 @@
 ---
 id: tk-85eba6
 type: improvement
-status: open
+status: done
 priority: medium
 title: Host: code-only patch submit-to-commit is 52 ms at 100 MiB (full snapshot clone)
 created_at: 2026-12-04T03:10:31Z
-updated_at: 2026-12-04T03:10:31Z
+updated_at: 2026-12-04T03:50:30Z
 created_by: claude
 tags: performance, runtime, snapshot
 depends_on: tk-fe5ae0
@@ -25,3 +25,6 @@ Code-only patch, `snapshot: full`, `probation_ticks: 1`, real `agentlang-host`: 
 
 ## Log
 - 2026-12-04T03:10:31Z [claude] created
+- 2026-12-04T03:38:44Z [codex-snapshot] claimed (ttl=1h)
+- 2026-12-04T03:39:59Z [codex-snapshot] note: Choosing proposal 1 with one ABI constraint: DESIGN §7.8 specifies the growth schedule for capacity, and domain quotas account for it. Keep the reservation/cap in both clones, but copy only slots and generations below high. Fresh anonymous domain mappings are zero-filled on demand; the unused pages need not be read or faulted in. This preserves post-rollback growth and OOM behavior.
+- 2026-12-04T03:50:30Z [codex-snapshot] done: Implemented in 8fe8f48fef. Full snapshots preserve capacity and handle history but copy only assigned slots. Runtime test/asan/check-compilers, rollback E2E and full benchmark passed. See bench/RESULTS.md for comparative timings and remaining 5 ms budget miss.

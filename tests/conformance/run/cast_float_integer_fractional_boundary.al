@@ -1,4 +1,4 @@
-//! expect: UNSPECIFIED Is float-to-int range checked before or after truncation for 255.75 and -0.75 cast to u8?
+//! expect-state: {"positive":255,"negative":0}
 //! ticks: 1
 
 struct State {

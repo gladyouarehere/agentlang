@@ -34,6 +34,20 @@ check); they need not add up to 100 % because the checks interact.
 With every check removed (`unchecked`), all workloads except `particles` (1.6–2.6×, which
 also pays for `Option` handles and slot address computation) run within 6 % of C.
 
+### Particles after arena slot reuse (tk-06326c)
+
+Checked time divided by the C reference time at `-O2` (lower is better):
+
+| Compiler | Original full sample | After: `bench/run.sh --quick` | After: full particles sample |
+|---|---:|---:|---:|
+| gcc 16.2.1 | 2.85× | 1.10× | 1.11× |
+| clang 23.1.3 | 5.63× | 2.78× | 2.70× |
+
+Both post-change runs used CPU 5. The particles-only full sample interleaved the checked
+binary and C reference for 3 rounds of 7 samples × 40 steps; validation and final checksums
+matched on both compilers. GCC meets the 1.5× budget; Clang still exceeds it. These are
+ratios to C within each run, not wall-clock speedups between runs.
+
 ## Guard cost (item 3)
 
 Guard timing before and after `tk-a6740c`, in ns per empty guarded step (budget: 50 ns).
@@ -134,6 +148,29 @@ pause = gap − 16 ms.
 | migrating, 1 probation tick | 16.29 / 0.29 | 16.59 / 0.59 | 54.3 / 38.3 |
 
 Budget (≤ one tick period up to 1 MiB): met in every case.
+
+### 100 MiB full snapshots after `tk-85eba6`
+
+The arena still reserves 4,194,304 slots, but copies only the first 3,276,800 slots and
+generations: 112.5 MiB instead of 144 MiB. This includes freed and retired slots below
+the high-water mark, so handle generations and free-list order survive rollback.
+
+The full `bench/run.sh --json` rerun on the reference machine measured **57.2 ms** median
+submit-to-commit (p95 86.7 ms); worst excess pause was 51.2 ms without probation and
+58.8 ms with one probation tick. This run alone does not beat the historical submit time.
+
+To compare under the current load, the same 100 MiB `patch_latency` and `pause` cases
+ran on CPU 5 in before/after/after/before order against hosts built from `79ec382`
+without and with the copy change. Each column is a separate batch, in milliseconds.
+
+| Metric | Before 1 | After 1 | After 2 | Before 2 |
+|---|---:|---:|---:|---:|
+| Submit-to-commit, median of 10, one probation tick | 361.8 | 175.7 | 130.0 | 236.0 |
+| Excess pause, worst of 5, no probation | 464.6 | 203.3 | 176.6 | 200.9 |
+| Excess pause, worst of 5, one probation tick | 137.6 | 223.7 | 157.5 | 209.7 |
+
+Both post-change submit medians improved. Worst tick pauses were noisy, with no
+consistent improvement during probation. The 5 ms submit budget is still missed.
 
 ## Snapshot, eval, checkpoint (item 6)
 
