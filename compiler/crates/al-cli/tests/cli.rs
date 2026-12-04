@@ -16,6 +16,13 @@
 #[allow(dead_code)]
 mod runtime_codes;
 
+#[path = "cli_modules/launcher.rs"]
+mod launcher;
+#[path = "cli_modules/live.rs"]
+mod live;
+#[path = "cli_modules/units.rs"]
+mod units;
+
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
@@ -179,12 +186,23 @@ fn check_reports_hashes_and_warnings() {
     assert!(v["result"]["ir_hash"].as_str().unwrap().starts_with("90e3ecb2"), "{v}");
     assert!(v["result"]["state_type_hash"].as_str().unwrap().starts_with("4151c2fb"), "{v}");
     assert!(v["diagnostics"].as_array().unwrap().iter().any(|d| d["code"] == json!("W_UNUSED_PARAM")));
+}
 
-    let text = std::fs::read_to_string(fixture("patch_v2.al")).unwrap()
-        .replace("{{ir_hash}}", "90e3ecb2").replace("{{type_hash:CounterState}}", "4151c2fb");
-    let patch = t.write("v2.al", &text);
-    let v = t.json(&["check", patch.to_str().unwrap()], 0);
-    assert_eq!(v["result"]["kind"], json!("patch"));
+#[test]
+fn check_parses_a_standalone_patch_without_claiming_live_verification() {
+    let t = Tmp::new("checkpatch");
+    // Both the base and the reference to an inherited function need the running program.
+    t.write("edit.al", "patch counter base #deadbeef {\n    fn helper() -> u8 { return inherited(); }\n}\n");
+    let v = t.json(&["check", "edit.al"], 0);
+    let result = &v["result"];
+    assert_eq!(result["kind"], "patch");
+    assert_eq!(result["base"], "deadbeef");
+    assert!(result.get("ir_hash").is_none() && result.get("state_type_hash").is_none(), "{v}");
+
+    let run = t.run(&["check", "edit.al"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stdout.contains("patch for cell counter parses"), "{}", run.stdout);
+    assert!(run.stdout.contains("against a running process with `agentlang verify`"), "{}", run.stdout);
 }
 
 #[test]
@@ -221,12 +239,14 @@ fn check_reports_invalid_utf8_at_the_original_file_offset() {
 #[test]
 fn text_mode_renders_source_line_and_fix() {
     let t = Tmp::new("text");
-    let bad = t.write("bad.al", "struct S { x: u8 }\nfn f() -> u8 { return y; }\n");
+    let bad = t.write("bad.al", "struct S { x: u8 }\nfn f() {}\n");
     let run = t.run(&["check", bad.to_str().unwrap()]);
     assert_eq!(run.code, Some(1));
-    assert!(run.stderr.contains("error[E_UNKNOWN_NAME]: Unknown name y"), "{}", run.stderr);
-    assert!(run.stderr.contains("bad.al:2:23"), "{}", run.stderr);
-    assert!(run.stderr.contains("2 | fn f() -> u8 { return y; }"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E_PARSE_MISSING_RETURN_TYPE]"), "{}", run.stderr);
+    assert!(run.stderr.contains("bad.al:2:8"), "{}", run.stderr);
+    assert!(run.stderr.contains("2 | fn f() {}"), "{}", run.stderr);
+    assert!(run.stderr.contains("= fix: Declare a void return type"), "{}", run.stderr);
+    assert!(run.stderr.contains("replace 2:7 with ` -> void`"), "{}", run.stderr);
     assert!(run.stdout.is_empty());
 }
 
@@ -253,6 +273,7 @@ fn fmt_check_write_and_print() {
     let ugly = t.write("ugly.al", "struct S{x:u8,}\n");
     let v = t.json(&["fmt", ugly.to_str().unwrap(), "--check"], 1);
     assert_eq!(error_code(&v), "E_FMT_DIFF");
+    assert_eq!(std::fs::read(&ugly).unwrap(), b"struct S{x:u8,}\n", "--check must not rewrite a noncanonical file");
     let v = t.json(&["fmt", ugly.to_str().unwrap()], 0);
     let text = v["result"]["text"].as_str().unwrap().to_string();
     assert_eq!(std::fs::read_to_string(&ugly).unwrap(), "struct S{x:u8,}\n", "printing does not write");
@@ -265,6 +286,7 @@ fn fmt_check_write_and_print() {
         assert_eq!(std::fs::metadata(&ugly).unwrap().permissions().mode() & 0o777, mode);
     }
     t.json(&["fmt", ugly.to_str().unwrap(), "--check"], 0);
+    assert_eq!(std::fs::read(&ugly).unwrap(), text.as_bytes(), "--check must not rewrite a canonical file");
     let v = t.json(&["fmt", fixture("counter.al").to_str().unwrap(), "--check"], 0);
     assert_eq!(v["result"]["canonical"], json!(true));
     // Text mode prints only the formatted program on stdout.
@@ -309,6 +331,10 @@ fn ir_reports_canonical_ir_and_hashes() {
     assert!(r["ir"].is_object() && r["manifest"]["ir_hash"] == r["ir_hash"], "{v}");
     assert_eq!(r["type_hashes"]["CounterState"], r["state_type_hash"]);
     assert!(r["fn_body_hashes"].as_object().unwrap().keys().any(|k| k == "counter.step"), "{v}");
+    // Check text mode byte-for-byte, not by parsing away whitespace and key order.
+    let run = t.run(&["ir", counter.to_str().unwrap()]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.stdout, format!("{}\n", r["ir"]));
     let v = t.json(&["ir", counter.to_str().unwrap(), "--pseudocode"], 0);
     assert!(v["result"]["pseudocode"].as_str().unwrap().contains("CounterState: 16 bytes"));
 }
@@ -316,13 +342,17 @@ fn ir_reports_canonical_ir_and_hashes() {
 #[test]
 fn build_writes_a_bundle() {
     let t = Tmp::new("build");
-    let out = t.path("c.albundle");
-    let v = t.json(&["build", fixture("counter.al").to_str().unwrap(), "-o", out.to_str().unwrap()], 0);
-    let r = &v["result"];
-    for key in ["ir_hash", "state_type_hash", "bundle_hash", "binary", "manifest", "dir"] { assert!(r[key].is_string(), "{key}: {v}"); }
-    assert!(Path::new(r["binary"].as_str().unwrap()).is_file());
-    let manifest: Value = serde_json::from_slice(&std::fs::read(out.join("manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest["bundle_hash"], r["bundle_hash"]);
+    for (flag, name) in [("-o", "short.albundle"), ("--out", "long.albundle")] {
+        let out = t.path(name);
+        let v = t.json(&["build", fixture("counter.al").to_str().unwrap(), flag, out.to_str().unwrap()], 0);
+        let r = &v["result"];
+        for key in ["ir_hash", "state_type_hash", "bundle_hash", "binary", "manifest", "dir"] { assert!(r[key].is_string(), "{key}: {v}"); }
+        assert_eq!(Path::new(r["dir"].as_str().unwrap()), out);
+        let binary = Path::new(r["binary"].as_str().unwrap());
+        assert!(binary.starts_with(&out) && binary.is_file(), "{v}");
+        let manifest: Value = serde_json::from_slice(&std::fs::read(out.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["bundle_hash"], r["bundle_hash"]);
+    }
     // The default output sits beside the source.
     let src = t.write("prog.al", &std::fs::read_to_string(fixture("counter.al")).unwrap());
     let v = t.json(&["build", src.to_str().unwrap()], 0);
@@ -400,6 +430,13 @@ fn explain_covers_every_table() {
     for info in tables.iter().flat_map(|t| t.iter()) { assert!(listed.contains(info.code), "explain lacks {}", info.code); }
     for rc in runtime_codes::RUNTIME_CODES { assert!(listed.contains(rc.code), "explain lacks {}", rc.code); }
     for code in DESIGN_8_2_CODES { assert!(listed.contains(*code), "explain lacks {code} of DESIGN.md §8.2"); }
+    let design = include_str!("../../../../DESIGN.md");
+    let (_, diagnostics) = design.split_once("\n### 8.4 Structured Diagnostics").unwrap();
+    let (registry, _) = diagnostics.split_once("\n### 8.5").unwrap();
+    for code in registry.lines().filter(|l| l.starts_with("| ")).flat_map(|l| l.split('`').skip(1).step_by(2))
+        .filter(|s| s.starts_with("E_") || s.starts_with("W_") || s.starts_with("TRAP_")) {
+        assert!(listed.contains(code), "explain lacks {code} of DESIGN.md §8.4");
+    }
     for code in ["E_TARGET_NOT_FOUND", "E_TARGET_AMBIGUOUS", "E_TRANSPORT", "E_IO", "E_HOST_NOT_FOUND", "E_HOST_START",
         "E_HOST_EXIT", "E_FMT_DIFF", "E_USAGE", "E_INTERNAL"] {
         assert!(listed.contains(code), "explain lacks {code}");
@@ -457,6 +494,74 @@ fn ok(result: Value) -> Option<Value> { Some(json!({"ok": true, "result": result
 
 fn err(code: &str, details: Value) -> Option<Value> {
     Some(json!({"ok": false, "error": {"code": code, "message": format!("scripted {code}"), "details": details}}))
+}
+
+fn scripted_apply_host(
+    t: &Tmp, patch: impl Fn(&Value) -> Option<Value> + Send + 'static,
+) -> String {
+    let ir = t.json(&["ir", fixture("counter.al").to_str().unwrap()], 0);
+    let hash = ir["result"]["ir_hash"].as_str().unwrap().to_string();
+    let source = json!({"format": "ir", "text": ir["result"]["ir"].to_string(), "ir_hash": hash});
+    let inspect = json!({"generation": 1, "ir_hash": hash, "caps": {"granted": []}});
+    scripted_host(t, "counter", Box::new(move |method, params| match method {
+        "inspect" => ok(inspect.clone()),
+        "source" => ok(source.clone()),
+        "patch" => patch(params),
+        _ => panic!("unexpected apply RPC {method}"),
+    }));
+    hash
+}
+
+#[test]
+fn apply_rejects_missing_stale_and_conflicting_base() {
+    let t = Tmp::new("apply-base");
+    let hash = scripted_apply_host(&t, |_| panic!("an unanchored edit must not be submitted"));
+
+    // These checks precede even reading the edited program.
+    let mut args = vec!["apply", "counter", "missing.al"];
+    let v = t.json(&args, 2);
+    assert_eq!(error_code(&v), "E_APPLY_BASE_REQUIRED");
+    assert_eq!(v["error"]["details"]["ir_hash"], hash);
+
+    args.extend(["--base", "#deadbeef"]);
+    let v = t.json(&args, 1);
+    assert_eq!(error_code(&v), "E_PATCH_STALE_BASE");
+    assert_eq!(v["error"]["details"]["expected"], hash);
+    assert_eq!(v["error"]["details"]["actual"], "deadbeef");
+
+    let v = t.json(&["apply", "counter", "missing.al", "--base", &hash, "--assume-current"], 2);
+    assert_eq!(error_code(&v), "E_USAGE");
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.contains("--base") && message.contains("--assume-current"), "{v}");
+}
+
+#[test]
+fn apply_emits_single_envelope_on_commit_and_refusal() {
+    let t = Tmp::new("apply-json");
+    let source = std::fs::read_to_string(fixture("counter.al")).unwrap();
+    t.write("edited.al", &source.replace("s.count + s.step_size", "s.count + 2 * s.step_size"));
+    let checked = t.json(&["check", "edited.al"], 0);
+    let edited_hash = checked["result"]["ir_hash"].as_str().unwrap().to_string();
+    let submitted_hash = edited_hash.clone();
+    let base = scripted_apply_host(&t, move |p| {
+        assert_eq!(p["ir_hash"], submitted_hash);
+        assert!(Path::new(p["so_path"].as_str().unwrap()).is_file(), "{p}");
+        match p["note"].as_str().unwrap() {
+            "refuse" => err("E_PROBATION_TRAP", json!({"rolled_back": true})),
+            "commit" => ok(json!({"old_gen": 1, "new_gen": 2, "migrated": false, "probation_ticks": 1})),
+            note => panic!("unexpected patch note {note}"),
+        }
+    });
+
+    let v = t.json(&["apply", "counter", "edited.al", "--base", &base[..8], "--note", "refuse"], 4);
+    assert_eq!(error_code(&v), "E_PROBATION_TRAP");
+    assert_eq!(v["error"]["details"]["rolled_back"], true);
+    assert_eq!(v["error"]["details"]["base_ir_hash"], base);
+
+    let v = t.json(&["apply", "counter", "edited.al", "--base", &base[..8], "--note", "commit"], 0);
+    assert_eq!(v["result"]["ir_hash"], edited_hash);
+    assert_eq!(v["result"]["new_gen"], 2);
+    assert_eq!(v["result"]["changed"], json!(["counter.step"]));
 }
 
 #[test]
@@ -613,6 +718,24 @@ fn launch_failures_leave_nothing_behind() {
     t.assert_clean();
 }
 
+#[test]
+fn foreground_host_exit_after_ready_reports_host_exit() {
+    let t = Tmp::new("host-exit");
+    let fake = t.write("exiting-host", "#!/bin/sh\n\
+        printf '{\"ready\":true,\"pid\":%s,\"cell_name\":\"counter\",\"socket\":\"unused.sock\"}\\n' \"$$\"\n\
+        echo 'unstructured host failure' >&2\n\
+        exit 7\n");
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The launcher needs an existing .so path, but the scripted host never loads it.
+    t.write("counter.so", "");
+    let v = t.json_env(&["run", "counter.so"], &[("AGENTLANG_HOST", fake.to_str().unwrap())], 3);
+    assert_eq!(error_code(&v), "E_HOST_EXIT");
+    assert_eq!(v["error"]["details"]["host_exit"], json!({"code": 7, "signal": null}));
+    assert_eq!(v["error"]["details"]["cell_name"], "counter");
+    assert_eq!(v["error"]["details"]["stderr"], json!(["unstructured host failure"]));
+    t.assert_clean();
+}
+
 // ---- Live suite (real bundles, real host) ----------------------------------------------------
 
 #[test]
@@ -641,7 +764,7 @@ fn live_counter_lifecycle() {
     let count0 = t.json(&["state", "counter", "--path", "count"], 0)["result"]["value"].as_i64().unwrap();
     assert!(count0 >= 420);
     let v = t.json(&["interrupt", "counter"], 0);
-    assert!(v["result"]["interrupted"].is_boolean());
+    assert_eq!(v["result"]["interrupted"], false, "no step is running while paused");
 
     // source round trip: the canonical text checks and reproduces ir_hash.
     let src = t.run(&["source", "counter"]);
@@ -655,8 +778,12 @@ fn live_counter_lifecycle() {
     // verify changes nothing; a verifier rejection is exit 1 and submits nothing.
     let inspect = t.json(&["inspect", "counter"], 0)["result"].clone();
     let v2 = t.write("v2.al", &template(&std::fs::read_to_string(fixture("patch_v2.al")).unwrap(), &inspect));
+    let before_state = t.json(&["state", "counter"], 0);
+    let before_history = t.json(&["history", "counter"], 0);
     let v = t.json(&["verify", "counter", v2.to_str().unwrap()], 0);
     assert_eq!(v["result"]["migrates"], json!(true));
+    assert_eq!(t.json(&["state", "counter"], 0)["result"], before_state["result"]);
+    assert_eq!(t.json(&["history", "counter"], 0)["result"], before_history["result"]);
     let rejected = t.write("rej.al", &template(&std::fs::read_to_string(fixture("patch_rejected.al")).unwrap(), &inspect));
     let v = t.json(&["patch", "counter", rejected.to_str().unwrap()], 1);
     assert_eq!(error_code(&v), "E_UNKNOWN_NAME");
@@ -704,6 +831,7 @@ fn live_counter_lifecycle() {
     let v = t.json(&["stop", id], 0);
     assert_eq!(v["result"]["stopped"], json!(true));
     assert_eq!(error_code(&t.json(&["inspect", id], 3)), "E_TARGET_NOT_FOUND");
+    assert_eq!(error_code(&t.json(&["source", id], 3)), "E_TARGET_NOT_FOUND");
     t.assert_clean();
 }
 

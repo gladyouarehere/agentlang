@@ -13,6 +13,7 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -322,6 +323,22 @@ fn store_host() -> Option<PathBuf> {
     supported.then_some(host)
 }
 
+fn live_run(t: &Tmp, host: &Path, args: &[&str]) -> Option<Value> {
+    let mut launch = vec!["--json", "run"];
+    launch.extend_from_slice(args);
+    let state_home = t.path("state");
+    let run = t.run_env(&launch, &[("AGENTLANG_HOST", host.to_str().unwrap()),
+        ("XDG_STATE_HOME", state_home.to_str().unwrap())]);
+    let mut v = run.envelope("run");
+    if error_code(&v) == "E_TARGET_UNSUPPORTED" {
+        assert_eq!(run.code, Some(4), "{v}\nstderr: {}", run.stderr);
+        eprintln!("skipped: the agentlang-host profile is not admitted (E_TARGET_UNSUPPORTED); live store tests run once it is");
+        return None;
+    }
+    assert_eq!(run.code, Some(0), "{v}\nstderr: {}", run.stderr);
+    Some(v["result"].take())
+}
+
 #[test]
 fn live_checkpoint_and_restore() {
     let Some(host) = store_host() else { return };
@@ -330,15 +347,10 @@ fn live_checkpoint_and_restore() {
     let store = t.path("store");
     let store_s = store.to_str().unwrap();
     let counter = fixture("counter.al");
-    let run = t.run_env(&["--json", "run", counter.to_str().unwrap(), "--store", store_s, "--paused", "--detach"], &env);
-    let v = run.envelope("run");
-    if v["ok"] != json!(true) && error_code(&v) == "E_TARGET_UNSUPPORTED" {
-        eprintln!("skipped: the agentlang-host profile is not admitted (E_TARGET_UNSUPPORTED); live store tests run once it is");
-        return;
-    }
-    assert_eq!(run.code, Some(0), "{v}\nstderr: {}", run.stderr);
-    assert!(v["result"]["store"].is_object(), "{v}");
-    assert_eq!(v["result"]["store_dir"], json!(store));
+    let Some(r) = live_run(&t, &host, &[counter.to_str().unwrap(), "--store", store_s, "--paused", "--detach"])
+        else { return };
+    assert!(r["store"].is_object(), "{r}");
+    assert_eq!(r["store_dir"], json!(store));
     t.json_env(&["tick", "counter", "3"], &env, 0);
     let c = t.json_env(&["checkpoint", "counter"], &env, 0)["result"].clone();
     assert!(Path::new(c["path"].as_str().unwrap()).starts_with(store.join("checkpoints")), "{c}");
@@ -351,4 +363,85 @@ fn live_checkpoint_and_restore() {
     let after = t.json_env(&["inspect", "counter", "--brief"], &env, 0)["result"].clone();
     assert_eq!((&after["generation"], &after["tick"]), (&before["generation"], &before["tick"]), "{before}\n{after}");
     assert_eq!(t.json_env(&["stop", "counter"], &env, 0)["result"]["stopped"], json!(true));
+}
+
+#[test]
+fn live_checkpoint_without_store_is_refused() {
+    let Some(host) = store_host() else { return };
+    let t = Tmp::new("no-store");
+    let counter = fixture("counter.al");
+    if live_run(&t, &host, &[counter.to_str().unwrap(), "--paused", "--detach"]).is_none() { return; }
+    assert_eq!(error_code(&t.json(&["checkpoint", "counter"], 4)), "E_NO_STORE");
+    t.json(&["stop", "counter"], 0);
+}
+
+#[test]
+fn live_checkpoint_every_records_the_requested_cadence() {
+    let Some(host) = store_host() else { return };
+    let t = Tmp::new("cadence");
+    let counter = fixture("counter.al");
+    let Some(r) = live_run(&t, &host, &[counter.to_str().unwrap(), "--store", "selected",
+        "--checkpoint-every", "2", "--tick-ms", "1", "--max-ticks", "5"]) else { return };
+    assert_eq!(r["exit_status"], json!(0));
+
+    let store = t.path("selected");
+    let journal = std::fs::read_to_string(store.join("journal.ndjson")).unwrap();
+    let ticks: Vec<u64> = journal.lines().filter_map(|line| {
+        let record: Value = serde_json::from_str(line).unwrap();
+        if record["type"] != "checkpoint" || record["reason"] != "periodic" { return None; }
+        let seq = record["seq"].as_u64().unwrap();
+        let checkpoint = std::fs::metadata(store.join(format!("checkpoints/{seq}.alstate"))).unwrap();
+        assert_eq!(json!(checkpoint.len()), record["bytes"], "{record}");
+        Some(record["tick"].as_u64().unwrap())
+    }).collect();
+    assert_eq!(ticks, [2, 4], "{journal}");
+}
+
+#[test]
+fn live_store_restores_after_kill_from_another_working_directory() {
+    let Some(host) = store_host() else { return };
+    let t = Tmp::new("before-kill");
+    let other = Tmp::new("after-kill");
+    let counter = fixture("counter.al");
+    let store = t.path("selected");
+    let Some(r) = live_run(&t, &host, &[counter.to_str().unwrap(), "--store", "selected", "--paused", "--detach"])
+        else { return };
+    assert_eq!(r["store_dir"], json!(store));
+    t.json(&["tick", "counter", "3"], 0);
+    let mutation = "state.count = state.count + 40;";
+    t.json(&["exec", "counter", mutation], 0);
+    let checkpoint = t.json(&["checkpoint", "counter"], 0);
+    assert_eq!(checkpoint["result"]["tick"], json!(3));
+    let before = t.json(&["history", "counter"], 0);
+    assert!(before["result"]["entries"].as_array().unwrap().iter()
+        .any(|e| e["kind"] == "exec" && e["source"] == mutation), "{before}");
+
+    let pid = i32::try_from(r["pid"].as_u64().unwrap()).unwrap();
+    // SAFETY: this is the PID of the detached host just started by this test.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    // Wait for the dead writer to lose its lock, even if its parent has not reaped it yet.
+    let lock = std::fs::OpenOptions::new().write(true).open(store.join("lock")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) => assert!(Instant::now() < deadline, "killed host still holds the store lock"),
+            Err(e) => panic!("checking the store lock: {e}"),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(lock);
+    let stale = t.rt().join(format!("{}.json", r["id"].as_str().unwrap()));
+    std::fs::remove_file(stale).unwrap();
+
+    let r = live_run(&other, &host, &["counter", "--store", store.to_str().unwrap(), "--restore", "--paused", "--detach"])
+        .expect("the same host already started from the selected store");
+    assert_eq!(r["store_dir"], json!(store));
+    assert_eq!(r["store"]["restored"], json!(true));
+    assert_eq!(r["store"]["tick"], json!(3));
+    let ls = other.json(&["list"], 0);
+    assert_eq!(ls["result"]["processes"][0]["project_dir"], json!(other.dir.canonicalize().unwrap()));
+    assert_eq!(other.json(&["state", "counter"], 0)["result"]["value"], json!({"count": 43, "step_size": 1}));
+    assert_eq!(other.json(&["history", "counter"], 0)["result"], before["result"]);
+    other.json(&["stop", "counter"], 0);
 }
