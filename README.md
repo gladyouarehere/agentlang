@@ -92,6 +92,16 @@ agentlang rollback counter --mode snapshot  # generation 1 again: its code and i
                                             #  applies when the state type did not change)
 ```
 
+To edit the full source instead of writing a patch by hand, capture the text and its base hash together:
+
+```bash
+agentlang source counter --json > base.json
+jq -r '.result.text' base.json > edited.al
+# Edit edited.al, then review the derived patch without changing the process:
+agentlang apply counter edited.al --base "$(jq -r '.result.ir_hash' base.json)" --dry-run --emit-patch review.al
+agentlang patch counter review.al
+```
+
 Every command prints one JSON object with `--json`; every diagnostic has a stable code, an exact span, and a machine-applicable fix where one exists (`agentlang explain <CODE>`).
 
 ---

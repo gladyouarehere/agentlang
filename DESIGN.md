@@ -1068,7 +1068,7 @@ agentlang exec <target> '<stmts>' [--returns T]             # verified one-shot 
 agentlang call <target> <fn> [json-args...]   # invoke an entry function
 agentlang verify <target> <patch.al>          # dry-run a patch against the live program
 agentlang patch <target> <patch.al> [--probation-ticks N] [--deadline-ms N] [--snapshot full|none] [--grant caps] [--note TEXT]
-agentlang apply <target> <program.al> --base #HASH [--migrate m.al]   # derive and apply the patch from an edited full source
+agentlang apply <target> <program.al> (--base HASH | --assume-current) [--migrate m.al] [--dry-run] [--emit-patch FILE]
 agentlang rollback <target> [--gen N] [--mode code|snapshot]
 agentlang resume <target>
 agentlang pause <target>
@@ -1080,6 +1080,8 @@ agentlang stop <target>
 ```
 
 A `<target>` is a cell name, `<name>-<pid>`, a pid, or a socket path. A name that matches several processes is `E_TARGET_AMBIGUOUS` with the candidates listed; no match is `E_TARGET_NOT_FOUND`.
+
+`apply` normally requires the `ir_hash` from the same `source --json` response as the text being edited. Missing `--base` is `E_APPLY_BASE_REQUIRED`, with the live hash; a stale anchor is `E_PATCH_STALE_BASE`. `--assume-current` explicitly uses the generation fetched at the start of this command: it protects against changes during submission, **not** against overwriting edits made before the command. Patch submission options are the same as `patch`. `--dry-run` verifies without building or submitting; `--emit-patch` writes the verified canonical patch. Results report definitions changed, added and removed, the migration plan, and whether merge order differs from the edited source.
 
 `apply --migrate m.al`: `m.al` is an ordinary `patch <cell> base #HASH { … }` file that contains only `migrate` blocks; they are added to the derived patch.
 
@@ -1295,3 +1297,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A30 | Specify the pointer-free `ALSTATE1` checkpoint and validate before running cell code (§§7.7–7.8). | Native arena addresses, padding and inactive bytes are not values. Generations and free-list order are: omitting them changes which handles work after restart. A checksum alone cannot establish either structure or safe allocation sizes. |
 | A31 | Quarantine structurally invalid live state after a tier-2 signal (§§7.4–7.5, 8.2, 8.4). | An invariant check or repair may itself access damaged arena metadata. Recovery must replace the state rather than execute on it. |
 | A32 | Specify the existing `ping.queued` result field (§8.2). | Clients and tests can observe a request waiting for an update point without guessing from elapsed time. |
+| A33 | Specify full-source `apply` options and require an explicit base choice (§8.3). | Reusing an old full source against a newer generation can undo another edit. Never infer consent from an omitted hash; even an explicit `--assume-current` submission is anchored to the generation it fetched. |

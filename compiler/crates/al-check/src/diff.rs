@@ -1,0 +1,207 @@
+//! Derive a patch from two checked complete programs without losing source trivia.
+use std::collections::BTreeMap;
+
+use al_ir::{FinalIr, ProgramIr, finalize, qname, visit_block_exprs, visit_exprs};
+use al_syntax::{CellMember, CellMemberKind, Diagnostic, FileKind, Item, ItemKind, Node, Patch,
+    PatchDecl, PatchItem, PatchItemKind, Removal, Span};
+use serde_json::json;
+
+use crate::error;
+
+#[derive(Debug)]
+pub struct DerivedPatch {
+    pub patch: Patch,
+    pub changed: Vec<String>,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+/// The ordinary patch verifier still owns capability checks and migration planning.
+/// Call [`check_exact`] on its output before using the patch.
+pub fn derive_patch(live: &ProgramIr, edited: &ProgramIr, migrations: &[PatchItem])
+    -> Result<DerivedPatch, Vec<Diagnostic>>
+{
+    let internal = |message| vec![error("E_INTERNAL", &edited.ast.span, message, json!({}))];
+    let old = items(live).map_err(internal)?;
+    let new = items(edited).map_err(internal)?;
+    let (old_cell, expected, before) = cell(old).map_err(internal)?;
+    let (new_cell, name, after) = cell(new).map_err(internal)?;
+    if expected != name {
+        return Err(vec![error("E_PATCH_CELL_MISMATCH", new_cell.diagnostic_span(), "Edited source names a different cell",
+            json!({"expected":expected,"actual":name}))]);
+    }
+    if edited.ast.trivia != live.ast.trivia || new_cell.trivia != old_cell.trivia {
+        return Err(internal("Patch syntax cannot edit file or cell declaration comments".into()));
+    }
+
+    let base = finalize(live, None).map_err(internal)?;
+    let target = finalize(edited, None).map_err(internal)?;
+    let mut edits = Vec::new();
+    let mut changed = Vec::new();
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut old_defs: BTreeMap<_, _> = old.iter().filter(|item| !matches!(item.kind, ItemKind::Cell { .. }))
+        .map(|item| (item_name(item), item)).collect();
+
+    for item in new.iter().filter(|item| !matches!(item.kind, ItemKind::Cell { .. })) {
+        let key = item_name(item);
+        let previous = old_defs.remove(&key);
+        if let Some(previous) = previous {
+            let same_hashes = match &item.kind {
+                ItemKind::Struct(_) | ItemKind::Enum(_) => {
+                    live.types.get(&key).map(|t| &t.type_hash) == edited.types.get(&key).map(|t| &t.type_hash)
+                }
+                ItemKind::Function(_) | ItemKind::Extern(_) => {
+                    live.signatures.get(&key) == edited.signatures.get(&key)
+                        && base.fn_body_hashes.get(&key) == target.fn_body_hashes.get(&key)
+                }
+                ItemKind::Cell { .. } => unreachable!(),
+            };
+            if same_hashes && item == previous { continue; }
+            changed.push(key);
+        } else {
+            added.push(key);
+        }
+        let kind = match &item.kind {
+            ItemKind::Struct(decl) => PatchItemKind::Struct(decl.clone()),
+            ItemKind::Enum(decl) => PatchItemKind::Enum(decl.clone()),
+            ItemKind::Function(decl) => PatchItemKind::Function(decl.clone()),
+            ItemKind::Extern(decl) => PatchItemKind::Extern(decl.clone()),
+            ItemKind::Cell { .. } => unreachable!(),
+        };
+        edits.push(located(item, kind));
+    }
+
+    for (key, item) in old_defs {
+        let kind = match &item.kind {
+            ItemKind::Struct(_) => Removal::Struct(key.clone()),
+            ItemKind::Enum(_) => Removal::Enum(key.clone()),
+            ItemKind::Function(decl) => Removal::Function(decl.signature.name.clone()),
+            ItemKind::Extern(_) => Removal::Extern(key.clone()),
+            ItemKind::Cell { .. } => unreachable!(),
+        };
+        edits.push(synthetic(&item.span, PatchItemKind::Remove(kind)));
+        removed.push(key);
+    }
+
+    let mut old_caps = caps(before);
+    let mut new_caps = caps(after);
+    let old_cap = old_caps.next_back();
+    let new_cap = new_caps.next_back();
+    // Patch merge can append a caps member or replace the last one, but not remove one.
+    if (old_cap.is_some() && new_cap.is_none()) || old_caps.ne(new_caps) {
+        return Err(internal("Patch syntax cannot remove a caps member or edit an earlier caps member".into()));
+    }
+    let changed_cap = new_cap.filter(|_| old_cap != new_cap);
+    let changed_invariants = base.manifest.invariants != target.manifest.invariants
+        || invariants(before).ne(invariants(after));
+    let old_state = state(before);
+    for member in after {
+        let changed = match &member.kind {
+            CellMemberKind::State(_) => Some(member) != old_state,
+            CellMemberKind::Caps(_) => changed_cap.is_some_and(|cap| std::ptr::eq(cap, member)),
+            CellMemberKind::Invariant(_) => changed_invariants,
+        };
+        if changed { edits.push(located(member, PatchItemKind::Member(member.kind.clone()))); }
+    }
+    if changed_invariants && invariants(after).next().is_none() {
+        edits.push(synthetic(&new_cell.span, PatchItemKind::Remove(Removal::Invariants)));
+    }
+
+    if edits.is_empty() {
+        return Err(vec![error("E_PATCH_NOOP", &edited.ast.span, "Edited source changes no definitions or cell members",
+            json!({"ir_hash":base.ir_hash}))]);
+    }
+    if let Some(item) = migrations.iter().find(|item| !matches!(item.kind, PatchItemKind::Migrate { .. })) {
+        return Err(vec![error("E_INTERNAL", &item.span, "Expected a migrate block", json!({}))]);
+    }
+    edits.extend_from_slice(migrations);
+    let patch = synthetic(&edited.ast.span, PatchDecl { name: name.into(), base: base.ir_hash, items: edits });
+    Ok(DerivedPatch { patch, changed, added, removed })
+}
+
+/// The merge can retain the base's order and append additions rather than reproducing the
+/// edited order. Only top-level positions and interleaving distinct cell member kinds may differ.
+pub fn check_exact(merged: &FinalIr, edited: &ProgramIr) -> Result<bool, String> {
+    if merged.ir_json == al_ir::emit(edited)? { return Ok(false); }
+    let merged = al_ir::parse(&merged.ir_json)?;
+    if merged.ast.trivia != edited.ast.trivia { return Err("Merged file comments differ".into()); }
+    let mut actual: BTreeMap<_, _> = typed_items(&merged)?.map(|(item, types)| (item_name(item), (item, types))).collect();
+    for (item, types) in typed_items(edited)? {
+        let name = item_name(item);
+        let Some((other, other_types)) = actual.remove(&name) else { return Err(format!("Merge omitted {name}")); };
+        let same = match (&item.kind, &other.kind) {
+            (ItemKind::Cell { members: a, .. }, ItemKind::Cell { members: b, .. }) => {
+                item.trivia == other.trivia && state(a) == state(b) && caps(a).eq(caps(b))
+                    && invariants(a).eq(invariants(b))
+            }
+            _ => item == other,
+        };
+        if !same || types != other_types { return Err(format!("Merged definition of {name} differs from the edit")); }
+    }
+    if let Some(name) = actual.keys().next() { return Err(format!("Merge retained unexpected definition {name}")); }
+    Ok(true)
+}
+
+fn located<T, U>(node: &Node<T>, kind: U) -> Node<U> {
+    Node { kind, span: node.span.clone(), focus: node.focus.clone(), cap_locations: node.cap_locations.clone(),
+        parts: node.parts.clone(), trivia: node.trivia.clone() }
+}
+
+fn synthetic<T>(span: &Span, kind: T) -> Node<T> {
+    Node { kind, span: span.clone(), focus: None, cap_locations: None, parts: None, trivia: Default::default() }
+}
+
+fn items(ir: &ProgramIr) -> Result<&[Item], String> {
+    match &ir.ast.kind {
+        FileKind::Program(items) => Ok(items),
+        FileKind::Patch(_) => Err("Expected a checked complete program".into()),
+    }
+}
+
+fn cell(items: &[Item]) -> Result<(&Item, &str, &[CellMember]), String> {
+    items.iter().find_map(|item| match &item.kind {
+        ItemKind::Cell { name, members } => Some((item, name.as_str(), members.as_slice())),
+        _ => None,
+    }).ok_or_else(|| "Expected a checked program with a cell".into())
+}
+
+fn item_name(item: &Item) -> String {
+    match &item.kind {
+        ItemKind::Struct(decl) => decl.name.clone(),
+        ItemKind::Enum(decl) => decl.name.clone(),
+        ItemKind::Function(decl) => qname(&decl.signature.name),
+        ItemKind::Extern(decl) => qname(&decl.signature.name),
+        ItemKind::Cell { name, .. } => name.clone(),
+    }
+}
+
+fn state(members: &[CellMember]) -> Option<&CellMember> {
+    members.iter().find(|member| matches!(member.kind, CellMemberKind::State(_)))
+}
+
+fn caps(members: &[CellMember]) -> impl DoubleEndedIterator<Item = &CellMember> {
+    members.iter().filter(|member| matches!(member.kind, CellMemberKind::Caps(_)))
+}
+
+fn invariants(members: &[CellMember]) -> impl Iterator<Item = &CellMember> {
+    members.iter().filter(|member| matches!(member.kind, CellMemberKind::Invariant(_)))
+}
+
+// Expression slots follow source order, so compare them with their declaration after reordering.
+fn typed_items(ir: &ProgramIr) -> Result<impl Iterator<Item = (&Item, &[Option<String>])>, String> {
+    let mut types = ir.expression_types.as_slice();
+    Ok(items(ir)?.iter().map(move |item| {
+        let mut count = 0;
+        match &item.kind {
+            ItemKind::Function(fun) => visit_block_exprs(&fun.body, |_| count += 1),
+            ItemKind::Cell { members, .. } => for member in members {
+                if let CellMemberKind::Invariant(expr) = &member.kind { visit_exprs(expr, |_| count += 1); }
+            },
+            _ => {}
+        }
+        let (here, rest) = types.split_at(count);
+        types = rest;
+        (item, here)
+    }))
+}
