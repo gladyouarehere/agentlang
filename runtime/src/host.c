@@ -882,8 +882,17 @@ void al_host_stop_service(al_host_t *host)
     atomic_store(&host->exit_requested, true);
 }
 
+bool al_host_history_prepare_exec(al_host_t *host, al_host_history_entry_t *e,
+                                  al_json_t *record, al_host_error_t *err)
+{
+    const al_host_store_t *s = &host->cfg.store;
+    if (!s->prepare_exec) return true;
+    e->timestamp_ms = wall_ms();
+    return s->prepare_exec(s->user, host, e, record, err);
+}
+
 al_host_store_outcome_t al_host_history_publish(al_host_t *host, const al_host_history_entry_t *e,
-                                                al_host_error_t *err)
+                                                const al_json_t *record, al_host_error_t *err)
 {
     uint64_t next_seq = host->next_seq;
     size_t i = history_push(host, e, false);
@@ -892,7 +901,7 @@ al_host_store_outcome_t al_host_history_publish(al_host_t *host, const al_host_h
         return AL_HOST_STORE_VETO;
     }
     al_host_event_t ev = {.kind = AL_HOST_EV_HISTORY, .entry = &host->hist[i], .gen = host->hist[i].gen,
-                          .publish = err};
+                          .publish = err, .journal_record = al_json_data(record) ? record : NULL};
     for (uint32_t k = 0; k < host->cfg.observer_count && !err->code && !host->stopped; k++)
         if (host->cfg.observers[k].on_event)
             host->cfg.observers[k].on_event(host->cfg.observers[k].user, host, &ev);
@@ -968,7 +977,7 @@ static void ring_push(al_host_t *host, gen_rec_t rec, bool notify)
 }
 
 /* --snapshots N counts retained snapshots, newest first; a generation without one is a gap that
- * evicts nothing (DESIGN.md §7.6, A38). */
+ * evicts nothing (DESIGN.md §7.6, A40). */
 static void apply_snapshot_budget(al_host_t *host)
 {
     uint32_t kept = 0;
@@ -1740,11 +1749,14 @@ static bool write_domain(al_json_t *j, const al_domain_t *d)
            kv_u64(j, "blocks", al_domain_count(d)) && al_json_object_end(j);
 }
 
+/* The embedded manifest is an artifact, not a request: the 1 MiB request-line
+ * limit does not apply to it (DESIGN.md §6, §8.2). */
 static bool write_manifest(al_json_t *j, const char *manifest)
 {
     al_json_doc_t doc = {0};
     size_t len = manifest ? strlen(manifest) : 0;
-    bool valid = len && al_json_parse(&doc, manifest, len, NULL);
+    bool valid = len && al_json_parse_artifact(&doc, manifest, len, NULL) &&
+                 al_json_kind(al_json_root(&doc)) == AL_JSON_OBJECT;
     al_json_doc_destroy(&doc);
     return valid ? al_json_raw(j, manifest, len) : al_json_null(j);
 }

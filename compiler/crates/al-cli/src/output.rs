@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 use al_syntax::Diagnostic;
 use al_syntax::diag::Severity;
+use serde::ser::{Serialize, SerializeMap, Serializer};
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
 /// Success.
@@ -80,17 +82,98 @@ pub struct Success {
     /// Print `human` byte for byte, without the line terminator that text mode otherwise adds:
     /// the output is an artifact (canonical `ir.json` or `.al`) whose bytes are hashed (§3).
     pub verbatim: bool,
+    /// Top-level fields of `result` whose JSON is the host's bytes, written unchanged in place
+    /// of the parsed value: a typed value keeps its struct fields in declaration order (§8.7).
+    pub kept: Vec<(String, Box<RawValue>)>,
 }
 
 impl Success {
     pub fn with_human(result: Value, human: impl Into<String>) -> Self {
-        Success { result, human: Some(human.into()), verbatim: false }
+        Success { result, human: Some(human.into()), verbatim: false, kept: Vec::new() }
     }
 
     /// Text mode prints exactly `bytes`, so redirecting stdout reproduces the artifact.
     pub fn verbatim(result: Value, bytes: impl Into<String>) -> Self {
-        Success { result, human: Some(bytes.into()), verbatim: true }
+        Success { result, human: Some(bytes.into()), verbatim: true, kept: Vec::new() }
     }
+
+    /// Writes the result field `key` as `raw` (the same value, as the host encoded it).
+    pub fn keeping(mut self, key: &str, raw: Option<Box<RawValue>>) -> Self {
+        if let Some(raw) = raw && self.result.get(key).is_some() { self.kept.push((key.to_string(), raw)); }
+        self
+    }
+}
+
+/// An object whose members named in `kept` are written as their raw JSON; everything else is
+/// encoded exactly as `serde_json` encodes the [`Value`].
+struct Kept<'a> {
+    value: &'a Value,
+    kept: &'a [(String, Box<RawValue>)],
+}
+
+impl Serialize for Kept<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Some(object) = self.value.as_object().filter(|_| !self.kept.is_empty()) else {
+            return self.value.serialize(serializer);
+        };
+        let mut map = serializer.serialize_map(Some(object.len()))?;
+        for (key, value) in object {
+            match self.kept.iter().find(|(k, _)| k == key) {
+                Some((_, raw)) => map.serialize_entry(key, raw)?,
+                None => map.serialize_entry(key, value)?,
+            }
+        }
+        map.end()
+    }
+}
+
+/// The envelope as `serde_json` writes `envelope`, with the kept fields of `result` spliced in.
+fn encode_envelope(envelope: &Map<String, Value>, kept: &[(String, Box<RawValue>)]) -> serde_json::Result<String> {
+    struct Envelope<'a>(&'a Map<String, Value>, &'a [(String, Box<RawValue>)]);
+    impl Serialize for Envelope<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut map = serializer.serialize_map(Some(self.0.len()))?;
+            for (key, value) in self.0 {
+                if key == "result" { map.serialize_entry(key, &Kept { value, kept: self.1 })?; }
+                else { map.serialize_entry(key, value)?; }
+            }
+            map.end()
+        }
+    }
+    serde_json::to_string(&Envelope(envelope, kept))
+}
+
+/// `serde_json`'s pretty layout (two-space indent) of the JSON text `text`, changing only
+/// whitespace: member order and the spelling of every scalar stay as they are.
+pub fn pretty_raw(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 2);
+    let mut depth = 0usize;
+    let mut chars = text.chars().peekable();
+    let newline = |out: &mut String, depth: usize| { out.push('\n'); out.push_str(&"  ".repeat(depth)); };
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                out.push('"');
+                while let Some(c) = chars.next() {
+                    out.push(c);
+                    if c == '\\' { if let Some(e) = chars.next() { out.push(e); } } else if c == '"' { break; }
+                }
+            }
+            '{' | '[' => {
+                out.push(c);
+                while chars.peek().is_some_and(|c| c.is_ascii_whitespace()) { chars.next(); }
+                if matches!(chars.peek(), Some('}' | ']')) { out.push(chars.next().unwrap_or(c)); continue; }
+                depth += 1;
+                newline(&mut out, depth);
+            }
+            '}' | ']' => { depth = depth.saturating_sub(1); newline(&mut out, depth); out.push(c); }
+            ',' => { out.push(','); newline(&mut out, depth); }
+            ':' => out.push_str(": "),
+            c if c.is_ascii_whitespace() => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 pub type Outcome = Result<Success, Failure>;
@@ -141,7 +224,8 @@ pub fn emit(ctx: &Ctx, command: &str, outcome: &Outcome) -> u8 {
             }
         }
         envelope.insert("diagnostics".into(), diagnostics);
-        let text = serde_json::to_string(&Value::Object(envelope)).unwrap_or_else(|_| {
+        let kept = outcome.as_ref().map_or(&[][..], |s| &s.kept[..]);
+        let text = encode_envelope(&envelope, kept).unwrap_or_else(|_| {
             r#"{"ok":false,"command":"","error":{"code":"E_INTERNAL","message":"cannot encode the result","details":{}},"diagnostics":[]}"#.into()
         });
         let mut out = io::stdout().lock();
@@ -154,7 +238,8 @@ pub fn emit(ctx: &Ctx, command: &str, outcome: &Outcome) -> u8 {
             Ok(s) => {
                 let text = match &s.human {
                     Some(h) => h.clone(),
-                    None => serde_json::to_string_pretty(&s.result).unwrap_or_default(),
+                    None if s.kept.is_empty() => serde_json::to_string_pretty(&s.result).unwrap_or_default(),
+                    None => serde_json::to_string(&Kept { value: &s.result, kept: &s.kept }).map(|t| pretty_raw(&t)).unwrap_or_default(),
                 };
                 let mut out = io::stdout().lock();
                 if s.verbatim || text.ends_with('\n') {
@@ -195,4 +280,45 @@ pub fn render_diagnostic(d: &Diagnostic, source: Option<&String>) -> String {
         out.push_str(&format!("  = fix: {} (replace {}:{} with `{}`)\n", fix.description, fix.span.line, fix.span.col, fix.replacement));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw(text: &str) -> Box<RawValue> { RawValue::from_string(text.into()).unwrap() }
+
+    #[test]
+    fn pretty_raw_matches_serde_layout_and_keeps_member_order() {
+        // Keys already in sorted order: exactly serde_json's pretty layout.
+        for text in [r#"{"a":[1,2,{}],"b":1,"c":{"x":null,"y":[]}}"#, "[]", "{}", "7", r#"[{"k":"v"}]"#] {
+            let value: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(pretty_raw(text), serde_json::to_string_pretty(&value).unwrap());
+        }
+        // Otherwise the same layout with the members in their original order.
+        assert_eq!(pretty_raw(r#"{"z":1,"a":{"q":true,"p":[]}}"#), "{\n  \"z\": 1,\n  \"a\": {\n    \"q\": true,\n    \"p\": []\n  }\n}");
+        // Structural characters and escapes inside strings are left alone; scalars keep their spelling.
+        assert_eq!(pretty_raw(r#"{"k\"{,":"a,b:[]\\","f":1.50e3}"#), "{\n  \"k\\\"{,\": \"a,b:[]\\\\\",\n  \"f\": 1.50e3\n}");
+        assert_eq!(pretty_raw("{ \"a\" : [ ] , \"b\":{ } }"), "{\n  \"a\": [],\n  \"b\": {}\n}");
+    }
+
+    #[test]
+    fn kept_fields_are_spliced_verbatim_and_nothing_else_changes() {
+        let result = json!({"value": {"a": 1, "z": 2}, "type": "S", "truncated": false});
+        let mut envelope = Map::new();
+        envelope.insert("ok".into(), json!(true));
+        envelope.insert("command".into(), json!("state"));
+        envelope.insert("result".into(), result.clone());
+        envelope.insert("diagnostics".into(), json!([]));
+        let plain = serde_json::to_string(&Value::Object(envelope.clone())).unwrap();
+        assert_eq!(encode_envelope(&envelope, &[]).unwrap(), plain);
+        let kept = vec![("value".to_string(), raw(r#"{"z":2,"a":1}"#))];
+        assert_eq!(encode_envelope(&envelope, &kept).unwrap(), plain.replace(r#"{"a":1,"z":2}"#, r#"{"z":2,"a":1}"#));
+        // A kept field is used only when the result has that member.
+        let s = Success::with_human(json!({"type": "S"}), "").keeping("value", Some(raw("1")));
+        assert!(s.kept.is_empty());
+        let s = Success::with_human(result, "").keeping("value", Some(raw(r#"{"z":2,"a":1}"#)));
+        assert_eq!(serde_json::to_string(&Kept { value: &s.result, kept: &s.kept }).unwrap(),
+            r#"{"truncated":false,"type":"S","value":{"z":2,"a":1}}"#);
+    }
 }
