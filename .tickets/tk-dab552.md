@@ -1,11 +1,11 @@
 ---
 id: tk-dab552
 type: task
-status: open
+status: done
 priority: medium
 title: Tests: ABI header descriptor layouts, include allow-list and _Noreturn placement (v0.1 audit, round 2)
 created_at: 2026-12-04T05:35:24Z
-updated_at: 2026-12-04T05:35:24Z
+updated_at: 2026-12-04T05:56:16Z
 created_by: claude
 tags: testing, v0.1, abi
 depends_on:
@@ -30,3 +30,5 @@ runtime/tests/test_abi.c; runtime/Makefile only for one declared line if a heade
 
 ## Log
 - 2026-12-04T05:35:24Z [claude] created
+- 2026-12-04T05:53:25Z [codex-abi] claimed (ttl=45m, pid=4029441)
+- 2026-12-04T05:56:16Z [codex-abi] done: Implemented in db0a237a05. make -C runtime test asan check-compilers passed. GCC and Clang rejected mutations removing wrapper _Noreturn, applying it to the callback, or reordering field offsets; the header check rejected an extra and a missing include. Check names recorded on tk-b23522.
