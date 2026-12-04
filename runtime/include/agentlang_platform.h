@@ -24,9 +24,30 @@ bool al_platform_resolve(const al_import_t *wanted, uint32_t wanted_count,
                          const char *const *granted, uint32_t granted_count,
                          al_fnptr_t *slots_out, al_platform_error_t *err);
 
-/* One counted record per call, without its terminating newline. Configure the
- * process-wide sink before starting cells or while quiescent; NULL restores stderr. */
+/* Log. The al_log_* providers never call the sink: each appends one typed
+ * record to a fixed 64 KiB buffer of the calling thread, and a record that does
+ * not fit is dropped and counted. A record is committed atomically with respect
+ * to a nonlocal exit (a trap), so an interrupted call leaves no partial record. */
 typedef void (*al_platform_log_sink_t)(void *user, const char *bytes, size_t len);
+
+/* Configure the process-wide sink before starting cells or while quiescent;
+ * NULL restores stderr. The sink receives one record per call, without its
+ * terminating newline, and is called only from al_platform_log_flush. */
 void al_platform_set_log_sink(al_platform_log_sink_t fn, void *user);
+
+/* Host side, never from cell code: deliver the calling thread's buffered
+ * records in order through the sink (integers as "%" PRId64, floats as "%.*g"
+ * with DBL_DECIMAL_DIG), then, if any were dropped, one record
+ * "agentlang: <N> log records dropped"; then empty the buffer and reset the
+ * count. The host calls it after every guarded activation. */
+void al_platform_log_flush(void);
+
+/* Clock. al_clock_now_ns returns a process-wide published reading of
+ * CLOCK_MONOTONIC (a lock-free load, never a system call or a trap). This
+ * raises it to the current reading and never lowers it; on clock failure the
+ * old value stays. The host refreshes before every activation and at least
+ * every millisecond during one, so the clock's resolution is that refresh
+ * period; it reads 0 before the first refresh. */
+void al_platform_clock_refresh(void);
 
 #endif

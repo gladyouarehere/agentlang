@@ -55,9 +55,11 @@ $(archive): $(rt_objects) $(wildcard src) Makefile
 	$(RM) $@
 	$(AR) rcs $@ $(rt_objects)
 
+# Cell-reachable providers: sqrt must compile to an instruction, not a libm call.
+$(BUILD)/src/platform.o: provider_cflags := -fno-math-errno
 $(BUILD)/%.o: %.c Makefile
 	@mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) -Iinclude $(CFLAGS) $(strict_cflags) -pthread $(SANITIZE) -MMD -MP -c $< -o $@
+	$(CC) $(CPPFLAGS) -Iinclude $(CFLAGS) $(strict_cflags) $(provider_cflags) -pthread $(SANITIZE) -MMD -MP -c $< -o $@
 
 ifneq ($(host),)
 $(host): $(BUILD)/src/main.o $(archive) $(BUILD)/qualification/profile.o

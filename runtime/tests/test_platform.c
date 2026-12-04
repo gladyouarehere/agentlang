@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <float.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -99,15 +100,36 @@ static void pure_math(void) {
 typedef struct {
     size_t calls, len;
     char bytes[64];
+    char first[64];
+    size_t first_len;
 } capture_t;
 
 static void capture_log(void *user, const char *bytes, size_t len) {
     capture_t *capture = user;
-    assert(len < sizeof capture->bytes);
-    if (len) memcpy(capture->bytes, bytes, len);
-    capture->bytes[len] = '\0';
+    size_t kept = len < sizeof capture->bytes ? len : sizeof capture->bytes - 1;
+    if (kept) memcpy(capture->bytes, bytes, kept);
+    capture->bytes[kept] = '\0';
     capture->len = len;
+    if (capture->calls == 0) {
+        memcpy(capture->first, capture->bytes, kept + 1);
+        capture->first_len = len;
+    }
     ++capture->calls;
+}
+
+/* Records every delivery in order for the ordering checks. */
+typedef struct {
+    size_t calls;
+    char text[8][64];
+    size_t len[8];
+} ordered_t;
+
+static void ordered_log(void *user, const char *bytes, size_t len) {
+    ordered_t *o = user;
+    assert(o->calls < 8 && len < sizeof o->text[0]);
+    if (len) memcpy(o->text[o->calls], bytes, len);
+    o->text[o->calls][len] = '\0';
+    o->len[o->calls++] = len;
 }
 
 static uint64_t monotonic_ns(void) {
@@ -134,32 +156,152 @@ static void grant_contexts(void) {
     reject(&clock_import, log_grants, 1, "E_CAP_NOT_GRANTED");
 
     uint64_t (*clock_now)(al_ctx_t *) = (uint64_t (*)(al_ctx_t *))clock_ctx.imports[0];
+    uint64_t published = clock_now(&clock_ctx);
     uint64_t before = monotonic_ns();
+    al_platform_clock_refresh();
     uint64_t now = clock_now(&clock_ctx);
-    assert(before <= now && now <= monotonic_ns());
+    assert(published <= now && before <= now && now <= monotonic_ns());
+    for (int i = 0; i < 1000; ++i) {
+        al_platform_clock_refresh();
+        uint64_t next = clock_now(&clock_ctx);
+        assert(now <= next && next <= monotonic_ns());
+        now = next;
+    }
 
     void (*log_str)(al_ctx_t *, al_str_t) = (void (*)(al_ctx_t *, al_str_t))log_ctx.imports[LOG_STR];
     void (*log_i64)(al_ctx_t *, int64_t) = (void (*)(al_ctx_t *, int64_t))log_ctx.imports[LOG_I64];
     void (*log_f64)(al_ctx_t *, double) = (void (*)(al_ctx_t *, double))log_ctx.imports[LOG_F64];
     const char bytes[] = {'a', '\0', 'b', 'x'};
     const char integer[] = "-9223372036854775808";
+
+    /* Providers buffer; only the flush delivers, in order. */
+    ordered_t o = {0};
+    al_platform_set_log_sink(ordered_log, &o);
+    al_platform_log_flush();
+    assert(o.calls == 0);
+    log_str(&log_ctx, (al_str_t){bytes, 3});
+    log_str(&log_ctx, (al_str_t){bytes, 0});
+    log_str(&log_ctx, (al_str_t){NULL, 0});
+    log_i64(&log_ctx, INT64_MIN);
+    log_f64(&log_ctx, -1.25);
+    log_i64(&log_ctx, 42);
+    assert(o.calls == 0);
+    al_platform_log_flush();
+    assert(o.calls == 6);
+    assert(o.len[0] == 3 && memcmp(o.text[0], bytes, 3) == 0);
+    assert(o.len[1] == 0 && o.len[2] == 0);
+    assert(o.len[3] == sizeof integer - 1 && strcmp(o.text[3], integer) == 0);
+    char *end;
+    assert(strtod(o.text[4], &end) == -1.25 && end == o.text[4] + o.len[4]);
+    assert(strcmp(o.text[5], "42") == 0);
+    al_platform_log_flush();
+    assert(o.calls == 6);
+
+    /* Overflow: records that do not fit are dropped and reported once, last. */
     capture_t log = {0};
     al_platform_set_log_sink(capture_log, &log);
-    log_str(&log_ctx, (al_str_t){bytes, 3});
-    assert(log.calls == 1 && log.len == 3 && memcmp(log.bytes, bytes, 3) == 0);
-    log_str(&log_ctx, (al_str_t){bytes, 0});
-    assert(log.calls == 2 && log.len == 0);
-    log_i64(&log_ctx, INT64_MIN);
-    assert(log.calls == 3 && log.len == sizeof integer - 1);
-    assert(memcmp(log.bytes, integer, sizeof integer - 1) == 0);
-    log_f64(&log_ctx, -1.25);
+    static char big[1000];
+    memset(big, 'z', sizeof big);
+    size_t sent = 0;
+    for (; sent < 200; ++sent) log_str(&log_ctx, (al_str_t){big, sizeof big});
+    log_i64(&log_ctx, 7); /* fits in the tail */
+    static char huge[70000];
+    log_str(&log_ctx, (al_str_t){huge, sizeof huge});
+    assert(log.calls == 0);
+    al_platform_log_flush();
+    /* 65536 / 1005 = 65 strings fit, then the i64 (9 + 5 bytes) in the 211-byte tail. */
+    const size_t kept = 65536 / 1005;
+    assert(log.calls == kept + 2);
+    assert(log.first_len == sizeof big && log.first[0] == 'z' && log.first[62] == 'z');
+    char expected[64];
+    snprintf(expected, sizeof expected, "agentlang: %zu log records dropped", sent - kept + 1);
+    assert(strcmp(log.bytes, expected) == 0);
+    log = (capture_t){0};
+    al_platform_log_flush();
+    assert(log.calls == 0);
     al_platform_set_log_sink(NULL, NULL);
-    char *end;
-    assert(log.calls == 4 && strtod(log.bytes, &end) == -1.25 && end == log.bytes + log.len);
+}
+
+/* floor/ceil against libm, bit for bit (any NaN for a NaN). */
+static void check_f32(float (*fl)(al_ctx_t *, float), float (*ce)(al_ctx_t *, float),
+                      al_ctx_t *ctx, uint32_t bits) {
+    float x;
+    memcpy(&x, &bits, sizeof x);
+    float a = fl(ctx, x), b = ce(ctx, x), ea = floorf(x), eb = ceilf(x);
+    if (isnan(x)) {
+        assert(isnan(a) && isnan(b));
+    } else {
+        assert(memcmp(&a, &ea, sizeof a) == 0 && memcmp(&b, &eb, sizeof b) == 0);
+    }
+}
+
+/* An exhaustive sweep takes about ten seconds: instead a dense stride over all
+ * bit patterns, plus every sign and exponent with the mantissas around each
+ * rounding boundary (2^k - 1, 2^k, 2^k + 1). */
+static void sweep_f32(float (*fl)(al_ctx_t *, float), float (*ce)(al_ctx_t *, float), al_ctx_t *ctx) {
+    for (uint64_t bits = 0; bits <= UINT32_MAX; bits += 61) check_f32(fl, ce, ctx, (uint32_t)bits);
+    for (uint32_t sign = 0; sign < 2; ++sign) {
+        for (uint32_t e = 0; e < 256; ++e) {
+            const uint32_t head = sign << 31 | e << 23;
+            check_f32(fl, ce, ctx, head | 0x7fffffu);
+            for (uint32_t k = 0; k < 23; ++k) {
+                const uint32_t p = UINT32_C(1) << k;
+                check_f32(fl, ce, ctx, head | (p - 1));
+                check_f32(fl, ce, ctx, head | p);
+                check_f32(fl, ce, ctx, head | (p + 1));
+                check_f32(fl, ce, ctx, head | (0x7fffffu & ~(p - 1)));
+            }
+        }
+    }
+}
+
+static void check_f64(double (*fl)(al_ctx_t *, double), double (*ce)(al_ctx_t *, double),
+                      al_ctx_t *ctx, uint64_t bits) {
+    double x;
+    memcpy(&x, &bits, sizeof x);
+    double a = fl(ctx, x), b = ce(ctx, x), ea = floor(x), eb = ceil(x);
+    if (isnan(x)) {
+        assert(isnan(a) && isnan(b));
+    } else {
+        assert(memcmp(&a, &ea, sizeof a) == 0 && memcmp(&b, &eb, sizeof b) == 0);
+    }
+}
+
+static void rounding_sweeps(void) {
+    al_fnptr_t slots[sizeof math_imports / sizeof math_imports[0]] = {0};
+    al_ctx_t ctx = {.imports = slots};
+    assert(al_platform_resolve(math_imports, sizeof slots / sizeof slots[0], NULL, 0, slots, NULL));
+    sweep_f32((float (*)(al_ctx_t *, float))slots[FLOOR_F32],
+              (float (*)(al_ctx_t *, float))slots[CEIL_F32], &ctx);
+
+    double (*fl)(al_ctx_t *, double) = (double (*)(al_ctx_t *, double))slots[FLOOR_F64];
+    double (*ce)(al_ctx_t *, double) = (double (*)(al_ctx_t *, double))slots[CEIL_F64];
+    /* Every exponent with sign, edge mantissas, and neighbours of each. */
+    const uint64_t mantissas[] = {0, 1, 2, UINT64_C(0x0008000000000000), UINT64_C(0x0008000000000001),
+                                  UINT64_C(0x0007ffffffffffff), UINT64_C(0x000ffffffffffffe),
+                                  UINT64_C(0x000fffffffffffff), UINT64_C(0x0004000000000000)};
+    for (uint64_t sign = 0; sign < 2; ++sign)
+        for (uint64_t e = 0; e < 2048; ++e)
+            for (size_t m = 0; m < sizeof mantissas / sizeof mantissas[0]; ++m)
+                check_f64(fl, ce, &ctx, sign << 63 | e << 52 | mantissas[m]);
+    /* Randomized: uniform bit patterns, and patterns biased to |x| in [2^-2, 2^54). */
+    uint64_t state = UINT64_C(0x9e3779b97f4a7c15);
+    for (int i = 0; i < 1000000; ++i) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        uint64_t bits = state;
+        if (i & 1) {
+            uint64_t e = 1021 + (state >> 32) % 56;
+            bits = (state & UINT64_C(0x800fffffffffffff)) | e << 52;
+        }
+        check_f64(fl, ce, &ctx, bits);
+    }
 }
 
 int main(void) {
     pure_math();
+    rounding_sweeps();
     grant_contexts();
     diagnostics();
     return 0;

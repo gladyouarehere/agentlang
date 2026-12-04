@@ -1,19 +1,44 @@
 #define _XOPEN_SOURCE 700
 #include "agentlang_platform.h"
 
+#include <float.h>
 #include <inttypes.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 
+/* Every provider below is reachable from cell code, so its native stack use
+ * must be boundable from machine code: no libc call except memcpy/memmove/
+ * memset (which the production host defines with bounded code), no recursion,
+ * no VLA and no indirect call. Formatting, stdio, the replaceable sink and the
+ * system clock are confined to the host-side functions al_platform_log_flush
+ * and al_platform_clock_refresh. */
+
+/* ==== Clock ================================================================== */
+
+static _Atomic uint64_t clock_published;
+
 static uint64_t al_clock_now_ns(al_ctx_t *ctx)
 {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
-        al_trap(ctx, AL_TRAP_INVALID_STATE, 0);
-    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+    (void)ctx;
+    return atomic_load_explicit(&clock_published, memory_order_acquire);
 }
+
+void al_platform_clock_refresh(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return;
+    uint64_t now = (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+    uint64_t old = atomic_load_explicit(&clock_published, memory_order_relaxed);
+    while (old < now &&
+           !atomic_compare_exchange_weak_explicit(&clock_published, &old, now,
+                                                  memory_order_release, memory_order_relaxed)) {
+    }
+}
+
+/* ==== Log ==================================================================== */
 
 static void stderr_sink(void *user, const char *bytes, size_t len)
 {
@@ -33,36 +58,154 @@ void al_platform_set_log_sink(al_platform_log_sink_t fn, void *user)
     sink_user = user;
 }
 
+/* Per-thread record buffer: 64 KiB in all, each record taking a 5-byte header
+ * (kind, then the payload length as a native-endian uint32_t) followed by its
+ * payload: the string bytes, or the raw 8-byte int64_t/double. */
+enum { LOG_CAPACITY = 64 * 1024, LOG_HEADER = 5 };
+enum { LOG_REC_STR = 1, LOG_REC_I64, LOG_REC_F64 };
+
+static _Thread_local struct {
+    size_t used; /* committed bytes; updated last */
+    uint64_t dropped;
+    unsigned char bytes[LOG_CAPACITY];
+} log_buf;
+
+static void log_append(unsigned char kind, const void *payload, size_t len)
+{
+    size_t room = LOG_CAPACITY - log_buf.used;
+    if (room < LOG_HEADER || len > room - LOG_HEADER) {
+        ++log_buf.dropped;
+        return;
+    }
+    unsigned char *p = log_buf.bytes + log_buf.used;
+    uint32_t n = (uint32_t)len;
+    p[0] = kind;
+    memcpy(p + 1, &n, sizeof n);
+    if (len != 0) memcpy(p + LOG_HEADER, payload, len);
+    /* A nonlocal exit before this store leaves only uncommitted bytes. */
+    atomic_signal_fence(memory_order_release);
+    log_buf.used += LOG_HEADER + len;
+}
+
 static void al_log_str(al_ctx_t *ctx, al_str_t str)
 {
     (void)ctx;
-    log_sink(sink_user, str.ptr, str.len);
+    log_append(LOG_REC_STR, str.ptr, str.len);
 }
 
 static void al_log_i64(al_ctx_t *ctx, int64_t n)
 {
-    char buf[32];
-    int len = snprintf(buf, sizeof buf, "%" PRId64, n);
-    if (len < 0 || (size_t)len >= sizeof buf) al_trap(ctx, AL_TRAP_INVALID_STATE, 0);
-    log_sink(sink_user, buf, (size_t)len);
+    (void)ctx;
+    log_append(LOG_REC_I64, &n, sizeof n);
 }
 
 static void al_log_f64(al_ctx_t *ctx, double x)
 {
-    char buf[64];
-    int len = snprintf(buf, sizeof buf, "%.*g", DBL_DECIMAL_DIG, x);
-    if (len < 0 || (size_t)len >= sizeof buf) al_trap(ctx, AL_TRAP_INVALID_STATE, 0);
-    log_sink(sink_user, buf, (size_t)len);
+    (void)ctx;
+    log_append(LOG_REC_F64, &x, sizeof x);
 }
 
-#define MATH_PROVIDER(op) \
-    static float al_##op##_f32(al_ctx_t *ctx, float x) \
-    { (void)ctx; return op##f(x); } \
-    static double al_##op##_f64(al_ctx_t *ctx, double x) \
-    { (void)ctx; return op(x); }
-MATH_PROVIDER(sqrt)
-MATH_PROVIDER(floor)
-MATH_PROVIDER(ceil)
+static void deliver_formatted(const char *buf, int len, size_t cap)
+{
+    if (len >= 0 && (size_t)len < cap) log_sink(sink_user, buf, (size_t)len);
+}
+
+void al_platform_log_flush(void)
+{
+    const size_t used = log_buf.used;
+    const uint64_t dropped = log_buf.dropped;
+    size_t at = 0;
+    while (used - at >= LOG_HEADER) {
+        const unsigned char *p = log_buf.bytes + at;
+        uint32_t n;
+        memcpy(&n, p + 1, sizeof n);
+        const unsigned char *payload = p + LOG_HEADER;
+        char buf[64];
+        if (p[0] == LOG_REC_STR) {
+            log_sink(sink_user, (const char *)payload, n);
+        } else if (p[0] == LOG_REC_I64) {
+            int64_t v;
+            memcpy(&v, payload, sizeof v);
+            deliver_formatted(buf, snprintf(buf, sizeof buf, "%" PRId64, v), sizeof buf);
+        } else if (p[0] == LOG_REC_F64) {
+            double v;
+            memcpy(&v, payload, sizeof v);
+            deliver_formatted(buf, snprintf(buf, sizeof buf, "%.*g", DBL_DECIMAL_DIG, v), sizeof buf);
+        }
+        at += LOG_HEADER + (size_t)n;
+    }
+    if (dropped != 0) {
+        char buf[64];
+        deliver_formatted(buf, snprintf(buf, sizeof buf, "agentlang: %" PRIu64 " log records dropped",
+                                        dropped), sizeof buf);
+    }
+    log_buf.used = 0;
+    log_buf.dropped = 0;
+}
+
+/* ==== Math =================================================================== */
+
+/* floor/ceil on the IEEE representation: bit-exact with C floor/ceil for every
+ * non-NaN input (signed zeros preserved), and a NaN for a NaN. */
+static float bits_to_f32(uint32_t u)
+{
+    float x;
+    memcpy(&x, &u, sizeof x);
+    return x;
+}
+
+static double bits_to_f64(uint64_t u)
+{
+    double x;
+    memcpy(&x, &u, sizeof x);
+    return x;
+}
+
+/* up selects ceil; otherwise floor. */
+static float round_f32(float x, bool up)
+{
+    uint32_t u;
+    memcpy(&u, &x, sizeof u);
+    const bool neg = (u >> 31) != 0;
+    const int e = (int)((u >> 23) & 0xffu) - 127;
+    if (e >= 23) return x; /* integral, infinite or NaN */
+    if (e < 0) {           /* |x| < 1 */
+        if ((u << 1) == 0) return x;
+        if (neg) return up ? -0.0f : -1.0f;
+        return up ? 1.0f : 0.0f;
+    }
+    const uint32_t frac = UINT32_C(0x007fffff) >> e;
+    if ((u & frac) == 0) return x;
+    if (neg != up) u += frac; /* away from zero; a carry into the exponent is exact */
+    return bits_to_f32(u & ~frac);
+}
+
+static double round_f64(double x, bool up)
+{
+    uint64_t u;
+    memcpy(&u, &x, sizeof u);
+    const bool neg = (u >> 63) != 0;
+    const int e = (int)((u >> 52) & 0x7ffu) - 1023;
+    if (e >= 52) return x;
+    if (e < 0) {
+        if ((u << 1) == 0) return x;
+        if (neg) return up ? -0.0 : -1.0;
+        return up ? 1.0 : 0.0;
+    }
+    const uint64_t frac = UINT64_C(0x000fffffffffffff) >> e;
+    if ((u & frac) == 0) return x;
+    if (neg != up) u += frac;
+    return bits_to_f64(u & ~frac);
+}
+
+static float al_floor_f32(al_ctx_t *ctx, float x) { (void)ctx; return round_f32(x, false); }
+static float al_ceil_f32(al_ctx_t *ctx, float x) { (void)ctx; return round_f32(x, true); }
+static double al_floor_f64(al_ctx_t *ctx, double x) { (void)ctx; return round_f64(x, false); }
+static double al_ceil_f64(al_ctx_t *ctx, double x) { (void)ctx; return round_f64(x, true); }
+
+/* platform.o is compiled with -fno-math-errno, so these are single instructions. */
+static float al_sqrt_f32(al_ctx_t *ctx, float x) { (void)ctx; return sqrtf(x); }
+static double al_sqrt_f64(al_ctx_t *ctx, double x) { (void)ctx; return sqrt(x); }
 
 #define LOG_IMPORT(type, param, mode, doc) \
     {"al_log_" #type, "fn al_log_" #type "(" param ") caps [log] -> void", "log", \
