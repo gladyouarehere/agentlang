@@ -37,7 +37,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-9328fb](.tickets/tk-9328fb.md) | open | medium | task | Reconcile manual tick failure postconditions and the exit-4 error table |  |
 | [tk-a353f8](.tickets/tk-a353f8.md) | open | medium | bug | Round JSON call argument decimals directly to the declared binary32 type |  |
 | [tk-fb8ddf](.tickets/tk-fb8ddf.md) | open | medium | bug | Preserve declaration order for typed struct JSON through CLI output |  |
-| [tk-a395a0](.tickets/tk-a395a0.md) | open | medium | task | Score the 50 ns guard target on measured thread CPU time, not maximum-clock projection |  |
 | [tk-0355a2](.tickets/tk-0355a2.md) | open | low | idea | &#91;v0.2&#93; Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | open | low | idea | &#91;v0.2&#93; Language: modules, generics &#38; second-class closures |  |
 | [tk-549aab](.tickets/tk-549aab.md) | open | low | idea | &#91;v0.2&#93; Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |
@@ -164,6 +163,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-c60c93](.tickets/tk-c60c93.md) | done | medium | bug | Report bundle destination failures as E&#95;IO rather than E&#95;CC&#95;FAILED |  |
 | [tk-ddb0e8](.tickets/tk-ddb0e8.md) | done | medium | task | Check state and history after a rollback trial invariant failure |  |
 | [tk-f9a2f9](.tickets/tk-f9a2f9.md) | done | medium | bug | Use the supported IR decoding depth in the ir command |  |
+| [tk-a395a0](.tickets/tk-a395a0.md) | done | medium | task | Score the 50 ns guard target on measured thread CPU time, not maximum-clock projection |  |
 | [tk-810680](.tickets/tk-810680.md) | done | medium | bug | Reject mistyped budget verdicts when validating saved benchmark reports |  |
 | [tk-35cb33](.tickets/tk-35cb33.md) | done | low | bug | Remove the unneeded mut in compiler/crates/al-cli/tests/cli.rs |  |
 | [tk-dcffa5](.tickets/tk-dcffa5.md) | done | low | bug | test&#95;guard: test&#95;fast&#95;path CPU-time bound fails under ASan on a loaded machine |  |
