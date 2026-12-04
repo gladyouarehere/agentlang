@@ -158,9 +158,9 @@ static void grant_contexts(void) {
     uint64_t (*clock_now)(al_ctx_t *) = (uint64_t (*)(al_ctx_t *))clock_ctx.imports[0];
     uint64_t published = clock_now(&clock_ctx);
     uint64_t before = monotonic_ns();
-    al_platform_clock_refresh();
+    uint64_t sample = al_platform_clock_refresh();
     uint64_t now = clock_now(&clock_ctx);
-    assert(published <= now && before <= now && now <= monotonic_ns());
+    assert(published <= now && before <= sample && sample <= now && now <= monotonic_ns());
     for (int i = 0; i < 1000; ++i) {
         al_platform_clock_refresh();
         uint64_t next = clock_now(&clock_ctx);

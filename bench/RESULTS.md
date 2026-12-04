@@ -36,10 +36,20 @@ also pays for `Option` handles and slot address computation) run within 6 % of C
 
 ## Guard cost (item 3)
 
-| Compiler | ns per guarded call | Budget 50 ns |
-|---|---:|---|
-| gcc | 95.1 | **over** |
-| clang | 88.7 | **over** |
+Guard timing before and after `tk-a6740c`, in ns per empty guarded step (budget: 50 ns).
+
+| Compiler | Reference run | After: quick run | After: full guard sample |
+|---|---:|---:|---:|
+| gcc 16.2.1 | 95.1 | 53.8 | 41.5 |
+| clang 23.1.3 | 88.7 | 51.9 | 41.2 |
+
+Both post-change measurements used CPU 5 on the reference machine: `bench/run.sh --quick`
+uses 5 × 200,000 calls; the guard-only rerun used the same `bench_host guard` binaries
+with `--calls 1000000 --samples 9` (full sample size). The full medians meet the budget;
+the shorter run did not. Two monotonic clock reads alone measured 20.7 ns per pair.
+The guard also publishes the entry sample, sets the jump target, runs the checked step,
+and synchronizes with interrupt delivery on exit. Reusing the previous exit as the next
+entry would incorrectly charge idle time to `inspect` step timings.
 
 ## Patch latency (item 4)
 
@@ -103,7 +113,7 @@ Budget (≤ one tick period up to 1 MiB): met in every case.
   call-heavy recursive code (`calls`). Integer-heavy straight loops (`arith` with gcc,
   `arrays`) are within 1.21–1.45×; the overflow check is their dominant cost. Without any
   check, generated code reaches C speed, so the code generator's lowering itself costs nothing.
-- **The fixed cost of a tick is ~90 ns**, mostly three `clock_gettime` calls per guarded call.
+- **Guard timing** now uses two clock reads instead of three; see the guard measurements above.
 
 ## Follow-up tickets (exceeded budgets)
 

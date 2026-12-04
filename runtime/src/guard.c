@@ -277,9 +277,8 @@ AL_SERVICE void al_guard_safepoint(al_ctx_t *ctx, uint32_t site)
 AL_SERVICE void al_guard_run(al_guard_t *g, al_guard_fn fn, void *arg, uint32_t deadline_ms,
                              al_guard_result_t *out)
 {
-    uint64_t start = now_ns();
-    uint64_t epoch = atomic_load(&g->epoch) + 1;
-    al_platform_clock_refresh();
+    uint64_t start = al_platform_clock_refresh();
+    uint64_t epoch = atomic_load_explicit(&g->epoch, memory_order_relaxed) + 1;
     g->signo = g->forced = g->smashed = 0;
     g->code = g->site = 0;
     g->escalate_at = 0;
@@ -289,21 +288,23 @@ AL_SERVICE void al_guard_run(al_guard_t *g, al_guard_fn fn, void *arg, uint32_t 
         atomic_store_explicit(&g->period, period, memory_order_relaxed);
     }
     if (AL_LANDING_SET(g->landing) == 0) {
-        atomic_store(&g->jump_ready, true);
-        atomic_store(&g->deadline, deadline_ms ? start + NS_PER_MS * deadline_ms : 0);
-        atomic_store(&g->ctx->poll, 0);
-        atomic_store(&g->epoch, epoch);
+        atomic_store_explicit(&g->jump_ready, true, memory_order_release);
+        if (deadline_ms)
+            atomic_store_explicit(&g->deadline, start + NS_PER_MS * deadline_ms, memory_order_relaxed);
+        atomic_store_explicit(&g->ctx->poll, 0, memory_order_relaxed);
+        /* Readers that observe this activation must see its initialized deadline and poll. */
+        atomic_store_explicit(&g->epoch, epoch, memory_order_release);
         /* al_stack_check, with a direct call: the dispatcher's trap edge is
          * part of the qualified native closure. */
         if ((uintptr_t)__builtin_frame_address(0) < g->ctx->stack_limit)
             al_guard_trap(g->ctx, AL_TRAP_STACK_OVERFLOW, AL_GUARD_DISPATCH_SITE);
         fn(g->ctx, arg);
-        atomic_store(&g->jump_ready, false);
+        atomic_store_explicit(&g->jump_ready, false, memory_order_release);
     }
     if (g->signo && !g->smashed) pthread_sigmask(SIG_SETMASK, &g->interrupted_mask, NULL);
     pthread_mutex_lock(&g->delivery);
-    atomic_store(&g->epoch, epoch + 1);
-    atomic_store(&g->deadline, 0);
+    atomic_store_explicit(&g->epoch, epoch + 1, memory_order_release);
+    if (deadline_ms) atomic_store_explicit(&g->deadline, 0, memory_order_relaxed);
     pthread_mutex_unlock(&g->delivery);
     /* A queued force belongs to this epoch, even if native code blocked it. */
     if (atomic_load(&g->force_pending)) {

@@ -116,8 +116,10 @@ static void test_watchdog(al_guard_t *guard) {
     unsigned entered = 0;
     al_guard_run(guard, healthy, &entered, 50, &out);
     assert(out.kind == AL_GUARD_OK && entered == 1);
+    uint64_t before = clock_ns(CLOCK_MONOTONIC);
     al_guard_run(guard, past_old_deadline, NULL, 0, &out);
     assert(out.kind == AL_GUARD_OK && !out.tainted && !out.forced);
+    assert(out.elapsed_ns >= 75 * MS && out.elapsed_ns <= clock_ns(CLOCK_MONOTONIC) - before);
 }
 
 typedef struct requests {

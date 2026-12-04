@@ -44,10 +44,10 @@ void al_platform_log_flush(void);
 
 /* Clock. al_clock_now_ns returns a process-wide published reading of
  * CLOCK_MONOTONIC (a lock-free load, never a system call or a trap). This
- * raises it to the current reading and never lowers it; on clock failure the
- * old value stays. The host refreshes before every activation and at least
- * every millisecond during one, so the clock's resolution is that refresh
- * period; it reads 0 before the first refresh. */
-void al_platform_clock_refresh(void);
+ * publishes and returns the calling thread's sample; a later sample from
+ * another thread is never overwritten. On clock failure it returns the last
+ * published reading. The host refreshes before every activation and at least
+ * every millisecond during one; the clock reads 0 before the first refresh. */
+uint64_t al_platform_clock_refresh(void);
 
 #endif

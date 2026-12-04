@@ -27,16 +27,18 @@ AL_SERVICE static uint64_t al_clock_now_ns(al_ctx_t *ctx)
     return atomic_load_explicit(&clock_published, memory_order_acquire);
 }
 
-void al_platform_clock_refresh(void)
+uint64_t al_platform_clock_refresh(void)
 {
     struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return atomic_load_explicit(&clock_published, memory_order_relaxed);
     uint64_t now = (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
     uint64_t old = atomic_load_explicit(&clock_published, memory_order_relaxed);
     while (old < now &&
            !atomic_compare_exchange_weak_explicit(&clock_published, &old, now,
                                                   memory_order_release, memory_order_relaxed)) {
     }
+    return now;
 }
 
 /* ==== Log ==================================================================== */
