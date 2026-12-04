@@ -304,6 +304,11 @@ const char *const *al_host_grants(const al_host_t *host, uint32_t *count);
 size_t al_host_images_loaded(const al_host_t *host);
 bool al_host_tainted(const al_host_t *host);
 
+/* Validate the affected live state after a unit signal. Park if invalid and not
+ * about to be replaced by the unit's independent snapshot. */
+void al_host_after_unit_trap(al_host_t *host, const al_guard_result_t *result,
+                             bool restores_state, al_host_fault_t *fault);
+
 /* Clone the live state (E_STATE_INVALID if quarantined, E_OOM on allocation failure). */
 al_host_snapshot_t *al_host_snapshot_take(al_host_t *host, al_host_error_t *err);
 /* Make the snapshot the live state again; consumes it and allocates nothing. */

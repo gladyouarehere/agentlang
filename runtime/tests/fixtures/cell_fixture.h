@@ -605,6 +605,7 @@ static void al_mg_flock(al_ctx_t *ctx, const void *old_state, void *new_state)
 #elif FLOCK_MIGRATE == FMIG_SLOW
     for (;;) al_safepoint(ctx, FS_MIG_LOOP);
 #elif FLOCK_MIGRATE == FMIG_FORCED
+    v_new->f_items.len = UINT32_MAX;
     for (;;) {} /* no safepoint: only the forced backstop can stop this */
 #endif
     int64_t v_total = 0;
