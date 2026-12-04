@@ -35,7 +35,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-4b79c2](.tickets/tk-4b79c2.md) | open | medium | bug | Do not discard a valid embedded manifest at the request size boundary |  |
 | [tk-4e8f96](.tickets/tk-4e8f96.md) | open | medium | bug | Reconcile shortest round-trip float JSON with the fixed minimum precision algorithm |  |
 | [tk-9328fb](.tickets/tk-9328fb.md) | open | medium | task | Reconcile manual tick failure postconditions and the exit-4 error table |  |
-| [tk-a353f8](.tickets/tk-a353f8.md) | open | medium | bug | Round JSON call argument decimals directly to the declared binary32 type |  |
 | [tk-fb8ddf](.tickets/tk-fb8ddf.md) | open | medium | bug | Preserve declaration order for typed struct JSON through CLI output |  |
 | [tk-0355a2](.tickets/tk-0355a2.md) | open | low | idea | &#91;v0.2&#93; Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | open | low | idea | &#91;v0.2&#93; Language: modules, generics &#38; second-class closures |  |
@@ -158,6 +157,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-cae30d](.tickets/tk-cae30d.md) | done | medium | bug | Enforce integer-literal suffix ranges on array counts |  |
 | [tk-1052f7](.tickets/tk-1052f7.md) | done | medium | task | Prove the ALSTATE arena capacity saturation boundary without a huge allocation |  |
 | [tk-4d695a](.tickets/tk-4d695a.md) | done | medium | task | Test trapping invariants at fresh start, not only after restore |  |
+| [tk-a353f8](.tickets/tk-a353f8.md) | done | medium | bug | Round JSON call argument decimals directly to the declared binary32 type |  |
 | [tk-ac62b2](.tickets/tk-ac62b2.md) | done | medium | bug | Emit the canonical IR bytes without adding whitespace in plain ir and source --ir |  |
 | [tk-acf62c](.tickets/tk-acf62c.md) | done | medium | bug | Keep later state containers paged at maximum public limit |  |
 | [tk-c60c93](.tickets/tk-c60c93.md) | done | medium | bug | Report bundle destination failures as E&#95;IO rather than E&#95;CC&#95;FAILED |  |
