@@ -49,7 +49,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-1052f7](.tickets/tk-1052f7.md) | open | medium | task | Prove the ALSTATE arena capacity saturation boundary without a huge allocation |  |
 | [tk-2c6613](.tickets/tk-2c6613.md) | open | medium | task | Inject independent host-side snapshot restore allocation failure |  |
 | [tk-4b79c2](.tickets/tk-4b79c2.md) | open | medium | bug | Do not discard a valid embedded manifest at the request size boundary |  |
-| [tk-4d695a](.tickets/tk-4d695a.md) | open | medium | task | Test trapping invariants at fresh start, not only after restore |  |
 | [tk-4e8f96](.tickets/tk-4e8f96.md) | open | medium | bug | Reconcile shortest round-trip float JSON with the fixed minimum precision algorithm |  |
 | [tk-9328fb](.tickets/tk-9328fb.md) | open | medium | task | Reconcile manual tick failure postconditions and the exit-4 error table |  |
 | [tk-a353f8](.tickets/tk-a353f8.md) | open | medium | bug | Round JSON call argument decimals directly to the declared binary32 type |  |
@@ -160,6 +159,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-dab552](.tickets/tk-dab552.md) | done | medium | task | Tests: ABI header descriptor layouts, include allow-list and &#95;Noreturn placement (v0.1 audit, round 2) |  |
 | [tk-4af212](.tickets/tk-4af212.md) | done | medium | task | Do not round integer expectations in the native conformance oracle |  |
 | [tk-cae30d](.tickets/tk-cae30d.md) | done | medium | bug | Enforce integer-literal suffix ranges on array counts |  |
+| [tk-4d695a](.tickets/tk-4d695a.md) | done | medium | task | Test trapping invariants at fresh start, not only after restore |  |
 | [tk-c60c93](.tickets/tk-c60c93.md) | done | medium | bug | Report bundle destination failures as E&#95;IO rather than E&#95;CC&#95;FAILED |  |
 | [tk-35cb33](.tickets/tk-35cb33.md) | done | low | bug | Remove the unneeded mut in compiler/crates/al-cli/tests/cli.rs |  |
 | [tk-dcffa5](.tickets/tk-dcffa5.md) | done | low | bug | test&#95;guard: test&#95;fast&#95;path CPU-time bound fails under ASan on a loaded machine |  |
