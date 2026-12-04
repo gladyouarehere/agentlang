@@ -1,4 +1,5 @@
 #include "agentlang_unit.h"
+#include "agentlang_native.h"
 #include "agentlang_platform.h"
 #include "agentlang_reflect.h"
 
@@ -110,13 +111,13 @@ typedef struct unit_call {
 } unit_call_t;
 
 /* Keep separate native dispatch edges so qualification can bound each frame. */
-static void call_eval(al_ctx_t *ctx, void *arg)
+AL_SERVICE static void call_eval(al_ctx_t *ctx, void *arg)
 {
     unit_call_t *c = arg;
     c->unit->run_eval(ctx, c->state, c->result);
 }
 
-static void call_exec(al_ctx_t *ctx, void *arg)
+AL_SERVICE static void call_exec(al_ctx_t *ctx, void *arg)
 {
     unit_call_t *c = arg;
     c->unit->run_exec(ctx, c->state, c->result);
