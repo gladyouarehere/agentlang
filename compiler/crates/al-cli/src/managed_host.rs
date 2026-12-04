@@ -304,12 +304,13 @@ impl ManagedHost {
     }
 
     /// Sends one verified patch to the private host under the managed policy. The caller holds
-    /// the mutation gate and has durably recorded the dispatch; `note` names the proposal.
-    pub fn patch(&mut self, so_path: &Path, ir_hash: &Hash, base_ir_hash: &Hash, note: &str)
+    /// the mutation gate and has durably recorded the dispatch; `note` names the proposal
+    /// and `added_caps` is its exact approved extension (empty when no approval is needed).
+    pub fn patch(&mut self, so_path: &Path, ir_hash: &Hash, base_ir_hash: &Hash, note: &str, added_caps: &[String])
         -> io::Result<Result<PatchOutcome, RpcError>>
     {
         let Phase::Ready(h) = &mut self.phase else { return Err(busy()); };
-        h.rpc.patch(so_path, ir_hash, base_ir_hash, note)
+        h.rpc.patch(so_path, ir_hash, base_ir_hash, note, added_caps)
     }
 
     /// Call after exclusive restart for lost-reply reconciliation. No store facts are

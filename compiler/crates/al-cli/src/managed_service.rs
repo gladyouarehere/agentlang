@@ -7,9 +7,8 @@
 //! [`managed_host`] child. One mutex is the single mutation gate: it owns the host and its ledger.
 //! Builds run outside it; the bases are rechecked under it immediately before dispatch.
 //!
-//! Requests with added capabilities need operator approval (`tk-718612`); on this path they are
-//! refused with `E_CAP_NOT_GRANTED` and nothing is recorded or granted. Reconciling an interrupted
-//! dispatch is recovery work (`tk-160b7e`): an outcome that is not proven stays `dispatching`.
+//! Added capabilities remain pending until an operator approves that exact proposal.
+//! A dispatch without a proven outcome stays `dispatching` for exclusive recovery.
 
 use std::fs;
 use std::io::{self, BufReader, Write};
@@ -33,6 +32,9 @@ use crate::managed_wire::{
     Success, VerifyResult,
 };
 use crate::output::{EXIT_REFUSED, EXIT_TARGET, EXIT_USAGE, Failure};
+
+#[path = "managed_grants.rs"]
+mod grants;
 
 pub const USAGE: &str = "agentlangd --cell NAME --store DIR --runtime-dir DIR --agent-fd FD [--initial FILE] [--grant a,b]";
 /// The operator endpoint inside the runtime directory.
@@ -333,7 +335,7 @@ impl Daemon {
     }
 
     /// Base source, its commit and grants as one sample, checked against the request.
-    fn patch_job(&self, base_commit: u64, base_ir_hash: &Hash, source: &str) -> Result<(Base, Job), RpcError> {
+    fn patch_job(&self, base_commit: u64, base_ir_hash: &Hash, source: impl Into<String>) -> Result<(Base, Job), RpcError> {
         let mut guard = self.lock();
         let host = guard.as_mut().ok_or_else(|| busy(ServiceStatus::Recovering, "shutting_down"))?;
         let base = Self::base(host)?;
@@ -342,7 +344,7 @@ impl Daemon {
         // `source` samples the same durable head; only this gate could have moved it.
         Self::stale(&base, text.commit_id, &text.ir_hash)?;
         let job = Job::Patch { base_source: text.text, base_ir_hash: base.ir_hash.clone(),
-            granted: base.grants.clone(), source: source.to_string() };
+            granted: base.grants.clone(), source: source.into() };
         Ok((base, job))
     }
 
@@ -361,7 +363,7 @@ impl Daemon {
                 AgentResult::State(state.map_err(|e| self.scrub(e))?)
             }
             AgentMethod::Verify(p) => {
-                let (_, job) = self.patch_job(p.base_commit, &p.base_ir_hash, &p.source)?;
+                let (_, job) = self.patch_job(p.base_commit, &p.base_ir_hash, p.source)?;
                 AgentResult::Verify(facts(&self.build(&job, None)?)?)
             }
             AgentMethod::Submit(p) => AgentResult::Submit(self.submit(&p)?),
@@ -396,50 +398,12 @@ impl Daemon {
         }
     }
 
-    /// A grant-free proposal: build outside the gate, then recheck, record `dispatching`,
-    /// dispatch once and correlate the host-authored commit before acknowledging.
-    fn submit(&self, p: &SubmitParams) -> Result<Receipt, RpcError> {
-        let id = p.proposal_id(&self.cell);
-        {
-            // A known ID answers with its receipt before any stale-base rejection.
-            let mut guard = self.lock();
-            let host = guard.as_mut().ok_or_else(|| busy(ServiceStatus::Recovering, "shutting_down"))?;
-            if let Some(receipt) = Self::existing(host, &id)? { return Ok(receipt); }
-        }
-        let (base, job) = self.patch_job(p.base_commit, &p.base_ir_hash, &p.source)?;
-        let bundle = Bundle(self.bundle_path());
-        let built = self.build(&job, Some(&bundle.0))?;
-        let checked = facts(&built)?;
-        if !checked.added_caps.is_empty() {
-            return Err(rpc("E_CAP_NOT_GRANTED", "the candidate needs capabilities the cell has not been granted; operator approval is required",
-                details(json!({"missing": checked.added_caps, "reason": "approval_required", "proposal_id": id}))));
-        }
-        let binary = bundle_binary(built.bundle.as_deref().unwrap_or(&bundle.0)).map_err(|e| {
-            rpc("E_CC_FAILED", format!("the verified bundle is unusable: {e}"), details(json!({"reason": "isolation_unavailable"})))
-        })?;
-
-        let mut guard = self.lock();
-        let host = guard.as_mut().ok_or_else(|| busy(ServiceStatus::Recovering, "shutting_down"))?;
-        if let Some(receipt) = Self::existing(host, &id)? { return Ok(receipt); }
-        let live = Self::base(host)?;
-        Self::stale(&live, base.commit_id, &base.ir_hash)?;
-        if live.grants != base.grants {
-            return Err(rpc("E_PATCH_STALE_BASE", "the cell's grants changed since the proposal was checked",
-                details(json!({"base_commit": base.commit_id, "commit_id": live.commit_id}))));
-        }
-        match host.ledger().submit(p, checked.clone()) {
-            Ok(Publication::Recorded(_)) => (),
-            Ok(Publication::Existing(receipt)) => return Ok(receipt),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(busy(host.status(), "dispatch_unresolved")),
-            Err(e) => {
-                eprintln!("agentlangd: control ledger write failed before dispatch: {e}");
-                return Err(rpc("E_STORE_WRITE", "the proposal could not be recorded; nothing was dispatched",
-                    details(json!({"reason": "control_ledger", "proposal_id": id}))));
-            }
-        }
+    /// Only a newly synced `dispatching` transition authorizes this call, under the same gate.
+    fn dispatch(&self, host: &mut ManagedHost, id: &Hash, mut base: Base, binary: &Path,
+        checked: VerifyResult) -> Result<Receipt, RpcError> {
         let dispatching = Receipt::Dispatching { proposal_id: id.clone() };
         let note = format!("managed:{id}");
-        let outcome = match host.patch(&binary, &checked.ir_hash, &base.ir_hash, &note) {
+        let outcome = match host.patch(binary, &checked.ir_hash, &base.ir_hash, &note, &checked.added_caps) {
             Ok(outcome) => outcome,
             Err(e) => {
                 // The host may or may not have committed. Recovery decides, never a resend.
@@ -454,6 +418,10 @@ impl Daemon {
                 return Ok(dispatching);
             }
         };
+        if !checked.added_caps.is_empty() {
+            base.grants.extend(checked.added_caps);
+            base.grants.sort_unstable();
+        }
         let mine: Vec<_> = commits.iter().filter(|c| c.note == note).collect();
         let receipt = match (outcome, mine.as_slice()) {
             (Ok(reply), [c]) if commits.last() == Some(*c) && c.parent == Some(base.commit_id)
@@ -473,14 +441,6 @@ impl Daemon {
                 Ok(dispatching)
             }
         }
-    }
-
-    fn decided(host: &mut ManagedHost, id: &Hash) -> Result<Receipt, RpcError> {
-        let receipt = host.ledger().proposal(id).map_err(ledger_error)?.clone();
-        if matches!(receipt, Receipt::Pending { .. }) {
-            return Err(busy(host.status(), "approval_unavailable"));
-        }
-        Ok(receipt)
     }
 
     /// Asks the main thread for an explicit restart and waits for its outcome.
@@ -522,9 +482,16 @@ impl Daemon {
         let host = guard.as_mut().ok_or_else(|| busy(ServiceStatus::Recovering, "shutting_down"))?;
         let result = match method {
             OperatorMethod::Review(p) => OperatorResult::Review(host.ledger().review(&p.proposal_id).map_err(ledger_error)?),
-            // Only grant-free proposals exist on this path; a repeat reports the recorded outcome.
-            OperatorMethod::Approve(p) => OperatorResult::Approve(Self::decided(host, &p.proposal_id)?),
-            OperatorMethod::Deny(p) => OperatorResult::Deny(Self::decided(host, &p.proposal_id)?),
+            OperatorMethod::Approve(p) => {
+                let receipt = host.ledger().proposal(&p.proposal_id).map_err(ledger_error)?;
+                if matches!(receipt, Receipt::Pending { .. }) {
+                    let review = host.ledger().review(&p.proposal_id).map_err(ledger_error)?;
+                    drop(guard);
+                    return Ok(Success::Operator(OperatorResult::Approve(self.approve(&p.proposal_id, review)?)));
+                }
+                OperatorResult::Approve(receipt.clone())
+            }
+            OperatorMethod::Deny(p) => OperatorResult::Deny(Self::deny(host, &p.proposal_id)?),
             OperatorMethod::Checkpoint(_) => OperatorResult::Checkpoint(
                 host.checkpoint().map_err(|e| Self::host_unavailable(host, &e))?),
             OperatorMethod::Resume(_) => OperatorResult::Resume(

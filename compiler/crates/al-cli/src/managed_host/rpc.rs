@@ -291,18 +291,19 @@ impl Rpc {
     }
 
     /// §7.3 `patch` with the managed fixed policy: full snapshot, one probation tick, the
-    /// normal 200 ms deadline and no grant extension.
+    /// normal 200 ms deadline and only the proposal's approved grant extension.
     pub(super) fn patch(
         &mut self,
         so_path: &Path,
         ir_hash: &Hash,
         base_ir_hash: &Hash,
         note: &str,
+        added_caps: &[String],
     ) -> io::Result<Result<PatchOutcome, RpcError>> {
         self.call_checked(
             "patch",
             json!({"so_path": so_path, "ir_hash": ir_hash, "base_ir_hash": base_ir_hash,
-                "probation_ticks": 1, "deadline_ms": 200, "snapshot": "full", "grant": [], "note": note}),
+                "probation_ticks": 1, "deadline_ms": 200, "snapshot": "full", "grant": added_caps, "note": note}),
         )
     }
 
