@@ -100,8 +100,8 @@ struct Binding {
 
 enum Proj {
     Field(String),
-    Index { idx: String, len: u32, site: u32 },
-    Arena { handle: String, elem: String, site: u32 },
+    Index { idx: String, check: Option<(u32, u32)> },
+    Arena { handle: String, binding: Option<(String, usize)>, elem: String, site: u32 },
 }
 
 /// A place whose index expressions have been evaluated but whose checks have not run yet.
@@ -152,6 +152,10 @@ pub struct FnLower<'p, 'a> {
     loops: Vec<(String, bool)>,
     ret: Ret,
     migration: Option<&'p MigrationLowering>,
+    // Only pointers declared in a dominating C scope can be reused.
+    slot_scopes: Vec<HashMap<(String, String), String>>,
+    mutation: usize,
+    range_bounds: Vec<(String, u32)>,
 }
 
 /// A parameter of a lowered body, with its C declaration.
@@ -164,7 +168,8 @@ pub struct Param {
 impl<'p, 'a> FnLower<'p, 'a> {
     pub fn new(prog: &'p mut Program<'a>, func: &str, drops: &'p DropPlan) -> Self {
         FnLower { prog, func: func.into(), drops, out: String::new(), indent: 1, next_temp: 1, next_label: 1,
-            scopes: vec![Vec::new()], loops: Vec::new(), ret: Ret::Void, migration: None }
+            scopes: vec![Vec::new()], loops: Vec::new(), ret: Ret::Void, migration: None,
+            slot_scopes: vec![HashMap::new()], mutation: 0, range_bounds: Vec::new() }
     }
 
     /// The body of a user conversion `void al_m_<n>(al_ctx_t *ctx, const Old *v_<old>, New *al_ret)`:
@@ -248,9 +253,23 @@ impl<'p, 'a> FnLower<'p, 'a> {
         self.out.push('\n');
     }
 
-    fn open(&mut self, s: &str) { self.line(s); self.indent += 1; }
+    fn open(&mut self, s: &str) {
+        self.line(s);
+        self.indent += 1;
+        self.slot_scopes.push(HashMap::new());
+    }
 
-    fn close(&mut self, s: &str) { self.indent -= 1; self.line(s); }
+    fn close(&mut self, s: &str) {
+        self.slot_scopes.pop();
+        self.indent -= 1;
+        self.line(s);
+    }
+
+    fn forget_slots(&mut self) {
+        for scope in &mut self.slot_scopes { scope.clear(); }
+        // A delayed borrow plan may still hold a handle captured before this mutation.
+        self.mutation += 1;
+    }
 
     fn temp(&mut self) -> String {
         let t = names::temp(self.next_temp);
@@ -408,6 +427,8 @@ impl<'p, 'a> FnLower<'p, 'a> {
     }
 
     fn loop_open(&mut self, site: u32) -> usize {
+        // A write later in the body can invalidate a preheader fact on the next iteration.
+        self.forget_slots();
         let label = self.next_label;
         self.next_label += 1;
         self.loops.push((format!("al_g_brk{label}"), false));
@@ -435,6 +456,8 @@ impl<'p, 'a> FnLower<'p, 'a> {
     /// the loop and none on its back-edge (DESIGN.md §7.4). An enclosing loop therefore still
     /// polls at least once per iteration of its own.
     fn short_open(&mut self, site: u32, i: &str, h: &str) -> (usize, bool) {
+        // As in `loop_open`: a write later in the body can invalidate a preheader fact.
+        self.forget_slots();
         self.line(&format!("al_safepoint(ctx, {site}u);"));
         let label = self.next_label;
         self.next_label += 1;
@@ -466,6 +489,7 @@ impl<'p, 'a> FnLower<'p, 'a> {
         match otherwise {
             None => self.close("}"),
             Some(e) => {
+                self.slot_scopes.last_mut().unwrap().clear();
                 self.indent -= 1;
                 self.line("} else {");
                 self.indent += 1;
@@ -504,7 +528,12 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 self.line(&format!("{i} = al_wrapping_add_{tag}({i}, 1);"));
                 self.scopes.push(Vec::new());
                 self.bind(name, names::local(name), &ty);
+                let upper = if ty == "usize" && let ExprKind::Integer(lit) = &hi.kind {
+                    integer_value(lit).and_then(|n| u32::try_from(n).ok())
+                } else { None };
+                if let Some(n) = upper { self.range_bounds.push((name.into(), n)); }
                 self.block(body);
+                if upper.is_some() { self.range_bounds.pop(); }
                 self.scopes.pop();
                 self.counted_close(label);
             }
@@ -523,7 +552,12 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 self.line(&format!("al_handle_t {h} = {{{i}, {g}}};"));
                 self.line(&format!("{i} = al_wrapping_add_u32({i}, 1u);"));
                 self.open(&format!("if (al_and_u32({g}, 1u) != 0u) {{"));
-                let ty = format!("Handle<{}>", self.ct().elem(&self.ty(place)));
+                let elem = self.ct().elem(&self.ty(place));
+                let ty = format!("Handle<{elem}>");
+                let ptr = self.temp();
+                let c = self.c_ty(elem);
+                self.line(&format!("{c} *{ptr} = al_arena_slot({a}, {h}.index);"));
+                self.slot_scopes.last_mut().unwrap().insert((lv, name.into()), ptr);
                 self.scopes.push(Vec::new());
                 self.bind(name, h, &ty);
                 self.scopes.push(Vec::new());
@@ -641,6 +675,9 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 self.line(&format!("*{p} = {r};"));
             }
         }
+        if self.ct().is_aggregate(&ty) || self.ct().try_layout(&ty).is_some_and(|t| t.kind == "handle") {
+            self.forget_slots();
+        }
     }
 
     // ----- places ------------------------------------------------------------------------------
@@ -666,9 +703,16 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 let site = self.site(&e.span);
                 let layout = self.ct().layout(&base_ty);
                 if layout.kind == "arena" {
-                    p.projs.push(Proj::Arena { handle: i, elem: layout.elem.clone().unwrap_or_default(), site });
+                    let binding = match &idx.kind {
+                        ExprKind::Name(n) => Some((n.clone(), self.mutation)),
+                        _ => None,
+                    };
+                    p.projs.push(Proj::Arena { handle: i, binding, elem: layout.elem.clone().unwrap_or_default(), site });
                 } else {
-                    p.projs.push(Proj::Index { idx: i, len: layout.count.unwrap_or(0), site });
+                    let len = layout.count.unwrap_or(0);
+                    let bounded = matches!(&idx.kind, ExprKind::Name(n)
+                        if self.range_bounds.iter().any(|(var, upper)| var == n && *upper <= len));
+                    p.projs.push(Proj::Index { idx: i, check: (!bounded).then_some((len, site)) });
                 }
                 p
             }
@@ -689,15 +733,24 @@ impl<'p, 'a> FnLower<'p, 'a> {
         for proj in &plan.projs {
             match proj {
                 Proj::Field(f) => cur = format!("{cur}.{f}"),
-                Proj::Index { idx, len, site } => {
-                    let t = self.let_temp("usize", &format!("al_index(ctx, {idx}, {len}u, {site}u)"));
-                    cur = format!("{cur}.e[{t}]");
+                Proj::Index { idx, check } => {
+                    cur = if let Some((len, site)) = check {
+                        let t = self.let_temp("usize", &format!("al_index(ctx, {idx}, {len}u, {site}u)"));
+                        format!("{cur}.e[{t}]")
+                    } else { format!("{cur}.e[{idx}]") };
                 }
-                Proj::Arena { handle, elem, site } => {
+                Proj::Arena { handle, binding, elem, site } => {
+                    let key = binding.as_ref().filter(|(_, stamp)| *stamp == self.mutation)
+                        .map(|(name, _)| (cur.clone(), name.clone()));
+                    if let Some(ptr) = key.as_ref().and_then(|k| self.slot_scopes.iter().rev().find_map(|s| s.get(k))) {
+                        cur = format!("(*{ptr})");
+                        continue;
+                    }
                     let t = self.temp();
                     let c = self.c_ty(elem);
                     self.line(&format!("{c} *{t} = ({c} *)al_arena_at(ctx, &({cur}), {handle}, {site}u);"));
                     cur = format!("(*{t})");
+                    if let Some(k) = key { self.slot_scopes.last_mut().unwrap().insert(k, t); }
                 }
             }
         }
@@ -866,8 +919,7 @@ impl<'p, 'a> FnLower<'p, 'a> {
     }
 
     fn int_lit(&mut self, ty: &str, lit: &IntegerLiteral, negate: bool) -> String {
-        let radix = match lit.radix { Radix::Binary => 2, Radix::Decimal => 10, Radix::Hex => 16 };
-        let parsed = i128::from_str_radix(&lit.digits, radix).ok();
+        let parsed = integer_value(lit);
         if names::is_float(ty) {
             // An integer literal never has a float type; be safe anyway.
             self.prog.fail(format!("integer literal of type {ty}"));
@@ -950,7 +1002,11 @@ impl<'p, 'a> FnLower<'p, 'a> {
     /// expressions of `in` / `inout` places); the borrowed places are resolved afterwards,
     /// immediately before control transfers (§4.7). Returns the result, if any.
     fn call(&mut self, e: &Expr, name: &str, args: &[Arg], later: bool, dest: Option<&str>) -> Option<String> {
-        if !name.contains('.') && BUILTINS.contains(&name) { return self.builtin(e, name, args, later, dest); }
+        if !name.contains('.') && BUILTINS.contains(&name) {
+            let result = self.builtin(e, name, args, later, dest);
+            self.forget_slots();
+            return result;
+        }
         let Some(callee) = self.prog.callees.get(name).cloned() else {
             self.prog.fail(format!("unknown callee {name}"));
             return None;
@@ -1012,6 +1068,7 @@ impl<'p, 'a> FnLower<'p, 'a> {
             let stmt = ct.drop_stmt(&ty, &t);
             self.line(&stmt);
         }
+        self.forget_slots();
         result
     }
 
@@ -1138,15 +1195,16 @@ pub fn mutates(e: &Expr) -> bool {
 /// The value of an integer literal, possibly negated: the bounds of a range whose trip count is
 /// known when the loop is generated.
 fn const_int(e: &Expr) -> Option<i128> {
-    let lit = |l: &IntegerLiteral| {
-        let radix = match l.radix { Radix::Binary => 2, Radix::Decimal => 10, Radix::Hex => 16 };
-        i128::from_str_radix(&l.digits, radix).ok()
-    };
     match &e.kind {
-        ExprKind::Integer(l) => lit(l),
-        ExprKind::Unary(UnaryOp::Neg, inner) => match &inner.kind { ExprKind::Integer(l) => lit(l).map(|v| -v), _ => None },
+        ExprKind::Integer(l) => integer_value(l),
+        ExprKind::Unary(UnaryOp::Neg, inner) => match &inner.kind { ExprKind::Integer(l) => integer_value(l).map(|v| -v), _ => None },
         _ => None,
     }
+}
+
+fn integer_value(lit: &IntegerLiteral) -> Option<i128> {
+    let radix = match lit.radix { Radix::Binary => 2, Radix::Decimal => 10, Radix::Hex => 16 };
+    i128::from_str_radix(&lit.digits, radix).ok()
 }
 
 fn relation(op: BinaryOp) -> Option<&'static str> {
