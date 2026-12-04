@@ -8,15 +8,12 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
-| [tk-c10d3a](.tickets/tk-c10d3a.md) | open | high | task | Settle log visibility and loss at a guarded activation boundary |  |
-| [tk-060fa2](.tickets/tk-060fa2.md) | open | high | bug | Preserve indeterminate patch and apply outcomes in the CLI |  |
-| [tk-983171](.tickets/tk-983171.md) | open | high | bug | Publish the live recovery checkpoint before replacing faulted state |  |
-| [tk-15c4d9](.tickets/tk-15c4d9.md) | open | high | bug | Reserve in-memory history resources before publishing a generation |  |
-| [tk-2d5c09](.tickets/tk-2d5c09.md) | open | high | bug | Validate affected state after tier-2 events in units and migration |  |
-| [tk-895f3c](.tickets/tk-895f3c.md) | open | high | bug | Account for frame-relative memory accesses in host stack qualification |  |
-| [tk-c97cfe](.tickets/tk-c97cfe.md) | open | high | bug | Materialize earlier by-value aggregate arguments before later ownership transfers |  |
-| [tk-d16802](.tickets/tk-d16802.md) | open | high | bug | Qualify and record the effective compiler arguments consistently |  |
+| [tk-c10d3a](.tickets/tk-c10d3a.md) | in_progress | high | task | Settle log visibility and loss at a guarded activation boundary | claude until 2026-12-04T19:24:22Z |
+| [tk-15c4d9](.tickets/tk-15c4d9.md) | in_progress | high | bug | Reserve in-memory history resources before publishing a generation | claude until 2026-12-04T19:21:28Z |
+| [tk-2d5c09](.tickets/tk-2d5c09.md) | in_progress | high | bug | Validate affected state after tier-2 events in units and migration | codex until 2026-12-04T18:08:07Z |
 | [tk-f32a0c](.tickets/tk-f32a0c.md) | open | high | task | Requalify the v0.1 release candidate at one post-fix commit |  |
+| [tk-6a6f0b](.tickets/tk-6a6f0b.md) | in_progress | high | bug | Update the measured-dt launcher test for the nominal first scheduled step | claude until 2026-12-04T18:23:33Z |
+| [tk-4ab4ed](.tickets/tk-4ab4ed.md) | in_progress | high | bug | Update live&#95;run&#95;measured&#95;dt&#95;reaches&#95;the&#95;cell for nominal first scheduled dt (tk-d6f45c) | claude until 2026-12-04T18:23:33Z |
 | [tk-d2563c](.tickets/tk-d2563c.md) | open | medium | task | Decide whether apply --migrate admits a same-source state repair |  |
 | [tk-a6dc79](.tickets/tk-a6dc79.md) | open | medium | task | Specify how apply handles valid full-source edits its patch grammar cannot express |  |
 | [tk-205a09](.tickets/tk-205a09.md) | open | medium | bug | Record the active invariant instead of inferring it from a substring |  |
@@ -29,7 +26,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-d546b4](.tickets/tk-d546b4.md) | open | medium | bug | Validate complete durable event records on store open |  |
 | [tk-04e1c9](.tickets/tk-04e1c9.md) | open | medium | task | Specify contextual f32 presentation as part of program identity |  |
 | [tk-13cdfa](.tickets/tk-13cdfa.md) | open | medium | task | Settle derived composite conversions for Handle retargeting |  |
-| [tk-c32d7d](.tickets/tk-c32d7d.md) | open | medium | bug | Fold known integer conversions for mandatory division/index diagnostics |  |
+| [tk-c32d7d](.tickets/tk-c32d7d.md) | in_progress | medium | bug | Fold known integer conversions for mandatory division/index diagnostics | codex until 2026-12-04T18:07:02Z |
 | [tk-ee9e6e](.tickets/tk-ee9e6e.md) | open | medium | bug | Accept combined legal block and expression depth throughout canonical IR |  |
 | [tk-2c6613](.tickets/tk-2c6613.md) | open | medium | task | Inject independent host-side snapshot restore allocation failure |  |
 | [tk-4b79c2](.tickets/tk-4b79c2.md) | open | medium | bug | Do not discard a valid embedded manifest at the request size boundary |  |
@@ -50,6 +47,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-3c9d49](.tickets/tk-3c9d49.md) | open | low | improvement | Address Clang overflow-check cost in the arith workload without relaxing traps |  |
 | [tk-581455](.tickets/tk-581455.md) | open | low | improvement | Separate remaining Clang particle-handle and representation cost before optimizing |  |
 | [tk-766da5](.tickets/tk-766da5.md) | open | low | improvement | Resolve the recursive calls benchmark budget without weakening entry or overflow checks |  |
+| [tk-b309d4](.tickets/tk-b309d4.md) | open | low | improvement | Track stack addresses copied into general registers in host stack qualification |  |
 
 ## Closed tickets
 
@@ -106,16 +104,21 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-21993b](.tickets/tk-21993b.md) | done | high | bug | Charge materialized non-place in arguments at the 64 KiB source-frame limit |  |
 | [tk-d45976](.tickets/tk-d45976.md) | done | high | task | Assert fixed ABI descriptor member widths even when padding hides a change |  |
 | [tk-00b51b](.tickets/tk-00b51b.md) | done | high | bug | Checkpoint at each due tick inside a paused tick batch |  |
+| [tk-060fa2](.tickets/tk-060fa2.md) | done | high | bug | Preserve indeterminate patch and apply outcomes in the CLI |  |
 | [tk-12ef45](.tickets/tk-12ef45.md) | done | high | bug | Check active invariants when resuming a paused cell |  |
 | [tk-3ab953](.tickets/tk-3ab953.md) | done | high | bug | Keep failed restart cleanup from writing a shutdown anchor |  |
 | [tk-96a0fe](.tickets/tk-96a0fe.md) | done | high | bug | Sync the surviving journal prefix before advertising a recovered head |  |
+| [tk-983171](.tickets/tk-983171.md) | done | high | bug | Publish the live recovery checkpoint before replacing faulted state |  |
 | [tk-a061b5](.tickets/tk-a061b5.md) | done | high | bug | Do not treat explicitly requested generation zero as an omitted rollback target |  |
 | [tk-a881a9](.tickets/tk-a881a9.md) | done | high | bug | Reject a cell name that does not match the explicit store |  |
 | [tk-c42191](.tickets/tk-c42191.md) | done | high | bug | Do not report a clean shutdown if its final checkpoint failed |  |
+| [tk-895f3c](.tickets/tk-895f3c.md) | done | high | bug | Account for frame-relative memory accesses in host stack qualification |  |
 | [tk-c68dca](.tickets/tk-c68dca.md) | done | high | bug | Make surviving new store directory entries durable on retry |  |
 | [tk-32b0e7](.tickets/tk-32b0e7.md) | done | high | bug | Recheck place lifetime after evaluating an index |  |
 | [tk-4ad2a8](.tickets/tk-4ad2a8.md) | done | high | bug | Resolve historical type annotations on migration locals before C lowering |  |
 | [tk-b68e6c](.tickets/tk-b68e6c.md) | done | high | bug | Apply the loop ownership rule to a while condition |  |
+| [tk-c97cfe](.tickets/tk-c97cfe.md) | done | high | bug | Materialize earlier by-value aggregate arguments before later ownership transfers |  |
+| [tk-d16802](.tickets/tk-d16802.md) | done | high | bug | Qualify and record the effective compiler arguments consistently |  |
 | [tk-f2b6f7](.tickets/tk-f2b6f7.md) | done | high | bug | Use scalar return ABI for an enum-root cell initializer |  |
 | [tk-6e79b2](.tickets/tk-6e79b2.md) | done | high | task | Integrate and verify the completed ticket-run branches together on main |  |
 | [tk-610494](.tickets/tk-610494.md) | done | high | bug | Compare enum and structured state correctly in the live conformance runner |  |
