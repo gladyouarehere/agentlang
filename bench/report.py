@@ -71,12 +71,16 @@ def validate(doc, mode):
     if sorted(g.get("compiler") for g in guard) != compilers:
         raise Invalid("guard: expected one row per compiler %s" % compilers)
     for g in guard:
-        need(g, "ns_per_call", "guard", "num")
-        need(g, "budget_ns", "guard", "num")
-        need(g, "within_budget", "guard")
-        if g.get("budget_basis") == "max_clock":
+        where = "guard[%s]" % g["compiler"]
+        for k in ("ns_per_call", "wall_ns_per_call", "budget_ns"):
+            need(g, k, where, "num")
+        need(g, "within_budget", where)
+        basis = need(g, "budget_basis", where)
+        if basis == "max_clock":
             for k in ("cpu_mhz", "cpu_max_mhz", "cycles_per_call", "ns_at_max_clock"):
-                need(g, k, "guard", "num")
+                need(g, k, where, "num")
+        elif basis != "measured":
+            raise Invalid("%s: unknown budget_basis %r" % (where, basis))
     states = states_for(mode)
     clone = need(doc, "snapshot_clone", "document")
     for s in states:
@@ -98,7 +102,7 @@ def validate(doc, mode):
                 need(phases, p, where + ".phases_ms", "stat")
     pause = need(doc, "pause", "document")
     for case in PAUSE_CASES:
-        for s in ("1KiB", "1MiB"):
+        for s in states:
             match = [r for r in pause if r.get("case") == case and r.get("state") == s]
             if len(match) != 1:
                 raise Invalid("pause: %d rows for %s/%s" % (len(match), case, s))
@@ -106,7 +110,8 @@ def validate(doc, mode):
             for k in ("tick_ms", "repeats", "max_gap_ms", "median_max_gap_ms", "pause_ms"):
                 need(match[0], k, where, "num")
     ev = need(doc, "eval", "document")
-    need(ev, "cli_roundtrip_ms", "eval", "stat")
+    for k in ("cli_roundtrip_ms", "host_roundtrip_ms"):
+        need(ev, k, "eval", "stat")
     cp = need(doc, "checkpoint", "document")
     for s in states:
         match = [r for r in cp if r.get("state") == s]
@@ -205,10 +210,9 @@ def table(doc):
             k["restore_ms"]["median"], k["fresh_start_ms"]["median"]))
     out.append("")
     ev = doc["eval"]
-    host = ev.get("host_roundtrip_ms")
-    out.append("eval round trip: CLI %.1f ms median (p95 %.1f)%s" % (
-        ev["cli_roundtrip_ms"]["median"], ev["cli_roundtrip_ms"]["p95"],
-        "; host only %.2f ms median (p95 %.2f)" % (host["median"], host["p95"]) if host else ""))
+    cli, host = ev["cli_roundtrip_ms"], ev["host_roundtrip_ms"]
+    out.append("eval round trip: CLI %.1f ms median (p95 %.1f); host only %.2f ms median (p95 %.2f)" % (
+        cli["median"], cli["p95"], host["median"], host["p95"]))
     return "\n".join(out)
 
 
@@ -240,6 +244,8 @@ def main():
                 return 1
             doc[k] = v
     try:
+        if doc["mode"] != args.mode:
+            raise Invalid("document mode %r differs from --mode %s" % (doc["mode"], args.mode))
         validate(doc, args.mode)
     except Invalid as e:
         print("bench: invalid results: %s" % e, file=sys.stderr)
