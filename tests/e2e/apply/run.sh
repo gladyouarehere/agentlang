@@ -99,14 +99,36 @@ assert_exit 2
 assert_field "$AL_OUT" error.code E_APPLY_BASE_REQUIRED
 assert_field "$AL_OUT" error.details.ir_hash "$original"
 
-# A pure reorder cannot be applied, even though its ir_hash differs.
+# Without a migration, identical source and a pure reorder are both no-ops.
 {
     sed -n '/^fn legacy(/,$p' "$base_source"
     sed '/^fn legacy(/,$d' "$base_source"
 } > "$E2E_TMP/reordered.al"
-al apply counter "$E2E_TMP/reordered.al" --base "#$original"
-assert_exit 1
-assert_field "$AL_OUT" error.code E_PATCH_NOOP
+for source in "$base_source" "$E2E_TMP/reordered.al"; do
+    al apply counter "$source" --base "#$original"
+    assert_exit 1
+    assert_field "$AL_OUT" error.code E_PATCH_NOOP
+done
+
+al inspect "$first" --brief
+assert_exit 0
+state_hash=$(json_field "$AL_OUT" result.state_type_hash)
+repair=$E2E_TMP/repair.al
+cat > "$repair" <<AL
+patch counter base #$original {
+    migrate CounterState#$state_hash -> CounterState (old) {
+        return CounterState { count: old.count + 7, ..old };
+    }
+}
+AL
+emitted_repair=$E2E_TMP/emitted-repair.al
+al apply "$first" "$E2E_TMP/reordered.al" --base "#$original" --migrate "$repair" \
+    --dry-run --emit-patch "$emitted_repair"
+assert_exit 0
+assert_field "$AL_OUT" result.ir_hash "$original"
+assert_field "$AL_OUT" result.reordered true
+assert_conversion CounterState user
+assert_unchanged 'dry-run repair or no-op edit'
 
 # These edits check as a complete program but cannot be expressed as a patch.
 unsupported=$E2E_TMP/unsupported.patch.al
@@ -174,6 +196,9 @@ assert_exit 1
 assert_field "$AL_OUT" error.code E_PATCH_STALE_BASE
 assert_field "$AL_OUT" error.details.expected "$merge_hash"
 assert_field "$AL_OUT" error.details.actual "$original_prefix"
+al apply "$first" "$base_source" --base "#$original" --migrate "$repair" --probation-ticks 0
+assert_exit 1
+assert_field "$AL_OUT" error.code E_PATCH_STALE_BASE
 # Staleness wins even if the edited source cannot be read.
 al apply counter "$E2E_TMP/nonexistent.al" --base "#$original" --dry-run
 assert_exit 1
@@ -184,9 +209,33 @@ assert_field "$AL_OUT" error.code E_APPLY_BASE_REQUIRED
 assert_field "$AL_OUT" error.details.ir_hash "$merge_hash"
 assert_unchanged 'stale or unanchored edit'
 
-# The emitted patch is a normal patch, replayed against a second process at the identical base.
+# The emitted patches are ordinary patches. Compare repair submission through both commands
+# without probation, so a change of seven proves that each commit runs the repair once.
 e2e_start counter.al --paused
 replay=$E2E_ID
+al patch "$replay" "$emitted_repair" --probation-ticks 0
+assert_exit 0
+assert_field "$AL_OUT" result.ir_hash "$original"
+assert_field "$AL_OUT" result.new_gen 2
+assert_field "$AL_OUT" result.migrated true
+assert_state "$replay" count 7
+
+al apply "$replay" "$base_source" --base "#$original" --migrate "$repair" --probation-ticks 0
+assert_exit 0
+assert_field "$AL_OUT" result.ir_hash "$original"
+assert_field "$AL_OUT" result.new_gen 3
+assert_field "$AL_OUT" result.migrated true
+assert_field "$AL_OUT" result.reordered false
+assert_state "$replay" count 14
+
+al apply "$replay" "$E2E_TMP/reordered.al" --base "#$original" --migrate "$repair" --probation-ticks 0
+assert_exit 0
+assert_field "$AL_OUT" result.ir_hash "$original"
+assert_field "$AL_OUT" result.new_gen 4
+assert_field "$AL_OUT" result.migrated true
+assert_field "$AL_OUT" result.reordered true
+assert_state "$replay" count 21
+
 al patch "$replay" "$emitted" --grant log
 assert_exit 0
 assert_field "$AL_OUT" result.ir_hash "$merge_hash"

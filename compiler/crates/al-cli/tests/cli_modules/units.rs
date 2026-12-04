@@ -155,3 +155,161 @@ fn invalid_call_arguments_are_rejected_without_dispatch() {
     }
     assert!(matches!(requests.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
 }
+
+// ---- Declaration order of typed values (DESIGN.md §8.3, §8.7) --------------------------------
+
+/// A JSON value whose object members stay in document order; scalars keep their spelling class.
+#[derive(Debug, PartialEq)]
+enum Ordered {
+    Object(Vec<(String, Ordered)>),
+    Array(Vec<Ordered>),
+    Scalar(String),
+}
+
+impl<'de> serde::Deserialize<'de> for Ordered {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Ordered;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("JSON") }
+            fn visit_bool<E>(self, v: bool) -> Result<Ordered, E> { Ok(Ordered::Scalar(v.to_string())) }
+            fn visit_i64<E>(self, v: i64) -> Result<Ordered, E> { Ok(Ordered::Scalar(v.to_string())) }
+            fn visit_u64<E>(self, v: u64) -> Result<Ordered, E> { Ok(Ordered::Scalar(v.to_string())) }
+            fn visit_f64<E>(self, v: f64) -> Result<Ordered, E> { Ok(Ordered::Scalar(format!("{v:?}"))) }
+            fn visit_str<E>(self, v: &str) -> Result<Ordered, E> { Ok(Ordered::Scalar(format!("{v:?}"))) }
+            fn visit_unit<E>(self) -> Result<Ordered, E> { Ok(Ordered::Scalar("null".into())) }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Ordered, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element()? { items.push(item); }
+                Ok(Ordered::Array(items))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Ordered, A::Error> {
+                let mut members = Vec::new();
+                while let Some(member) = map.next_entry()? { members.push(member); }
+                Ok(Ordered::Object(members))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+impl Ordered {
+    fn parse(text: &str) -> Ordered { serde_json::from_str(text).unwrap_or_else(|e| panic!("not JSON ({e}): {text}")) }
+
+    fn get(&self, key: &str) -> &Ordered {
+        match self {
+            Ordered::Object(members) => members.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+                .unwrap_or_else(|| panic!("no member {key} in {self:?}")),
+            _ => panic!("not an object: {self:?}"),
+        }
+    }
+
+    fn at(&self, i: usize) -> &Ordered {
+        match self { Ordered::Array(items) => &items[i], _ => panic!("not an array: {self:?}") }
+    }
+
+    fn keys(&self) -> Vec<&str> {
+        match self { Ordered::Object(members) => members.iter().map(|(k, _)| k.as_str()).collect(), _ => panic!("not an object: {self:?}") }
+    }
+
+    /// Every object, at any depth, lists its keys in UTF-8 byte order.
+    fn sorted_everywhere(&self) -> bool {
+        match self {
+            Ordered::Object(members) => members.windows(2).all(|w| w[0].0.as_bytes() < w[1].0.as_bytes())
+                && members.iter().all(|(_, v)| v.sorted_everywhere()),
+            Ordered::Array(items) => items.iter().all(Ordered::sorted_everywhere),
+            Ordered::Scalar(_) => true,
+        }
+    }
+}
+
+/// The host's reply line to one request, exactly as it is on the wire.
+fn wire(socket: &str, method: &str, params: Value) -> String {
+    let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    writeln!(writer, "{}", json!({"v": 1, "id": "wire", "method": method, "params": params})).unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).unwrap();
+    line
+}
+
+const INNER_KEYS: [&str; 3] = ["zeta", "alpha", "mid"];
+
+fn assert_inner(v: &Ordered) { assert_eq!(v.keys(), INNER_KEYS, "{v:?}"); }
+
+#[test]
+fn typed_values_keep_declaration_order_through_cli_output() {
+    let t = Tmp::new("ordered");
+    let Some(started) = start(&t, "ordered_state.al", &["--paused"]) else { return skip_note() };
+    let socket = started["socket"].as_str().unwrap();
+
+    // `state`: the CLI's stdout carries the wire value's members in the same order.
+    for (args, params) in [
+        (&["state", "ordered"][..], json!({})),
+        (&["state", "ordered", "--path", "inner"], json!({"path": "inner"})),
+        (&["state", "ordered", "--path", "beta", "--offset", "1"], json!({"path": "beta", "offset": 1})),
+        (&["state", "ordered", "--depth", "2"], json!({"depth": 2})),
+    ] {
+        let mut argv = vec!["--json"];
+        argv.extend_from_slice(args);
+        let run = t.run(&argv);
+        let envelope = run.envelope("state");
+        assert_eq!(run.code, Some(0), "{envelope}");
+        let cli = Ordered::parse(&run.stdout);
+        let host = Ordered::parse(&wire(socket, "state", params.clone()));
+        assert_eq!(cli.get("result").get("value"), host.get("result").get("value"), "{args:?}");
+        // The envelope and the other result members keep their usual (sorted) encoding.
+        assert_eq!(cli.keys(), ["command", "diagnostics", "ok", "result"]);
+        let mut wire_keys = host.get("result").keys();
+        wire_keys.sort_unstable();
+        assert_eq!(cli.get("result").keys(), wire_keys, "{args:?}");
+        assert_eq!(envelope["result"], serde_json::from_str::<Value>(&wire(socket, "state", params))
+            .unwrap()["result"], "{args:?}");
+    }
+    let run = t.run(&["--json", "state", "ordered"]);
+    let value = Ordered::parse(&run.stdout);
+    let value = value.get("result").get("value");
+    assert_eq!(value.keys(), ["zulu", "inner", "beta", "alpha"]);
+    assert_inner(value.get("inner"));
+    assert_inner(value.get("beta").at(0));
+    assert_inner(value.get("beta").at(1));
+    assert_inner(value.get("alpha").get("some"));
+    assert_eq!(value.get("zulu"), &Ordered::Scalar("9".into()));
+
+    // Text mode pretty-prints the same members in the same order.
+    let run = t.run(&["state", "ordered"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let (head, body) = run.stdout.split_once('\n').unwrap();
+    assert!(head.starts_with("OrderedState #"), "{}", run.stdout);
+    assert!(body.contains("\n  \"zulu\": 9,\n  \"inner\": {\n    \"zeta\": 1,"), "{}", run.stdout);
+    assert_eq!(&Ordered::parse(body), value);
+
+    // eval, exec and call return struct values in declaration order too.
+    for (command, args) in [
+        ("eval", &["eval", "ordered", "state.inner"][..]),
+        ("exec", &["exec", "ordered", "return state.inner;", "--returns", "Inner"]),
+        ("call", &["call", "ordered", "pair"]),
+    ] {
+        let mut argv = vec!["--json"];
+        argv.extend_from_slice(args);
+        let run = t.run(&argv);
+        let envelope = run.envelope(command);
+        assert_eq!(run.code, Some(0), "{envelope}");
+        let reply = Ordered::parse(&run.stdout);
+        assert_inner(reply.get("result").get("value"));
+        assert_eq!(envelope["result"]["value"], json!({"zeta": 1, "alpha": true, "mid": 2}));
+        let text = t.run(args);
+        assert_eq!(text.code, Some(0), "{}", text.stderr);
+        assert_eq!(text.stdout, "{\"zeta\":1,\"alpha\":true,\"mid\":2}\n", "{args:?}");
+    }
+
+    // The canonical IR still sorts every object key, and its bytes still hash to the ir_hash.
+    let path = fixture("ordered_state.al");
+    let ir = t.run(&["ir", path.to_str().unwrap()]);
+    assert_eq!(ir.code, Some(0), "{}", ir.stderr);
+    assert!(Ordered::parse(&ir.stdout).sorted_everywhere(), "canonical IR keys must stay sorted");
+    assert_eq!(sha256_hex(ir.stdout.as_bytes()), started["ir_hash"].as_str().unwrap());
+
+    t.json(&["stop", "ordered"], 0);
+    t.assert_clean();
+}

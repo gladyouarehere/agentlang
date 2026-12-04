@@ -162,17 +162,21 @@ fn reordered_definitions_and_new_members_report_the_merge_order() {
 }
 
 #[test]
-fn identical_and_order_only_edits_are_noops_even_with_migrate() {
+fn identical_and_order_only_edits_require_a_migration() {
     let live = program(BASE);
     let (rest, last) = BASE.trim_end().rsplit_once('\n').unwrap();
     let reordered = format!("{last}\n{rest}");
     let reordered = program(&reordered.replace("state: State; caps: [];", "caps: []; state: State;"));
     let anchor = finalize(&live, None).unwrap();
-    let supplied = patch(&format!("patch c base #{} {{ migrate State#{} -> State (old) {{ return State {{ ..old }}; }} }}",
+    let supplied = patch(&format!("patch c base #{} {{ migrate State#{} -> State (old) {{ return State {{ n: old.n + 1, ..old }}; }} }}",
         anchor.ir_hash, live.types["State"].type_hash));
-    for edited in [&live, &reordered] {
-        let diagnostics = derive_patch(&live, edited, &supplied.kind.items).unwrap_err();
-        assert_eq!(diagnostics[0].code, "E_PATCH_NOOP");
+    for (edited, order_only) in [(&live, false), (&reordered, true)] {
+        assert_eq!(derive_patch(&live, edited, &[]).unwrap_err()[0].code, "E_PATCH_NOOP");
+        let derived = derive_patch(&live, edited, &supplied.kind.items).unwrap();
+        let outcome = verify_patch(&live, &[], &[], &derived.patch, Platform::base(), &OPTIONS);
+        let merged = exact(outcome, edited, order_only);
+        assert_eq!(merged.ir_hash, anchor.ir_hash);
+        assert_eq!(merged.manifest.migration.unwrap().plan.last().unwrap().kind, MigrationKind::User);
     }
 }
 
