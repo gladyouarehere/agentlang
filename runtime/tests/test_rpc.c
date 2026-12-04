@@ -1422,7 +1422,9 @@ static void test_exits(void)
     start(&h, &spin);
     wait_ping(&h, 0, 1);
     CHECK(kill(h.pid, SIGTERM) == 0);
-    call_ok(&h, "ping"); /* the RPC thread still answers while the step spins */
+    /* The RPC thread still answers while the step spins, and its reply implies that the first
+     * signal was counted, so the second one cannot merge with it while it is pending. */
+    call_ok(&h, "ping");
     CHECK(kill(h.pid, SIGTERM) == 0);
     CHECK(wait_exit(&h) == 0);
     check_clean(&h);

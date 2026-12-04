@@ -889,6 +889,45 @@ uint64_t al_host_history_append(al_host_t *host, const al_host_history_entry_t *
     return i == SIZE_MAX ? 0 : host->hist[i].seq;
 }
 
+
+void al_host_stop_service(al_host_t *host)
+{
+    host->stopped = true;
+    atomic_store(&host->exit_status, AL_HOST_EXIT_FAULT);
+    atomic_store(&host->exit_requested, true);
+}
+
+al_host_store_outcome_t al_host_history_publish(al_host_t *host, const al_host_history_entry_t *e,
+                                                al_host_error_t *err)
+{
+    uint64_t next_seq = host->next_seq;
+    size_t i = history_push(host, e, false);
+    if (i == SIZE_MAX) {
+        al_host_error_set(err, "E_OOM", "cannot record the entry in history");
+        return AL_HOST_STORE_VETO;
+    }
+    al_host_event_t ev = {.kind = AL_HOST_EV_HISTORY, .entry = &host->hist[i], .gen = host->hist[i].gen,
+                          .publish = err};
+    for (uint32_t k = 0; k < host->cfg.observer_count && !err->code && !host->stopped; k++)
+        if (host->cfg.observers[k].on_event)
+            host->cfg.observers[k].on_event(host->cfg.observers[k].user, host, &ev);
+    if (host->stopped) {
+        if (!err->code)
+            al_host_error_set(err, "E_STORE_WRITE", "whether the record is durable is unknown; service stopped");
+        al_host_error_bool(err, "indeterminate", true);
+        return AL_HOST_STORE_INDETERMINATE;
+    }
+    if (!err->code) return AL_HOST_STORE_COMMITTED;
+    /* Not published: the entry never happened (it is the last one; observers do not append). */
+    al_host_history_entry_t *n = &host->hist[i];
+    free(n->note);
+    free(n->source);
+    free(n->grant);
+    host->hist_len = i;
+    host->next_seq = next_seq;
+    return AL_HOST_STORE_VETO;
+}
+
 const al_host_history_entry_t *al_host_history(const al_host_t *host, size_t *count)
 {
     *count = host->hist_len;
@@ -1071,8 +1110,7 @@ static vote_t decide(al_host_t *host, const al_host_commit_t *c, al_host_error_t
     al_host_error_set(err, "E_STORE_WRITE",
                       "the store could not determine whether the commit is durable; service stopped");
     al_host_error_bool(err, "indeterminate", true);
-    host->stopped = true;
-    request_exit(host, AL_HOST_EXIT_FAULT);
+    al_host_stop_service(host);
     return VOTE_UNCERTAIN;
 }
 
@@ -1521,6 +1559,7 @@ static void orderly_shutdown(al_host_t *host)
     host->shutdown_done = true;
     if (host->stopped || !host->live.state || host->live.invalid) return;
     if (host->cfg.store.before_destroy) host->cfg.store.before_destroy(host->cfg.store.user, host);
+    if (host->stopped) return; /* an uncertain shutdown checkpoint: no further mutations */
     const al_cell_descriptor_t *d = host->active.code->d;
     if (host->status == AL_HOST_PARKED || !d->destroy) return;
     call_t c = {.state = host->live.state};
