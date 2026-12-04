@@ -8,11 +8,9 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
-| [tk-c10d3a](.tickets/tk-c10d3a.md) | in_progress | high | task | Settle log visibility and loss at a guarded activation boundary | claude until 2026-12-04T19:34:22Z |
+| [tk-c10d3a](.tickets/tk-c10d3a.md) | in_progress | high | task | Settle log visibility and loss at a guarded activation boundary | claude until 2026-12-04T20:06:39Z |
 | [tk-15c4d9](.tickets/tk-15c4d9.md) | in_progress | high | bug | Reserve in-memory history resources before publishing a generation | claude until 2026-12-04T18:56:53Z |
 | [tk-f32a0c](.tickets/tk-f32a0c.md) | open | high | task | Requalify the v0.1 release candidate at one post-fix commit |  |
-| [tk-d546b4](.tickets/tk-d546b4.md) | in_progress | medium | bug | Validate complete durable event records on store open | claude until 2026-12-04T18:48:38Z |
-| [tk-9328fb](.tickets/tk-9328fb.md) | in_progress | medium | task | Reconcile manual tick failure postconditions and the exit-4 error table | claude until 2026-12-04T18:58:57Z |
 | [tk-0355a2](.tickets/tk-0355a2.md) | open | low | idea | &#91;v0.2&#93; Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | open | low | idea | &#91;v0.2&#93; Language: modules, generics &#38; second-class closures |  |
 | [tk-549aab](.tickets/tk-549aab.md) | open | low | idea | &#91;v0.2&#93; Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |
@@ -101,6 +99,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-610494](.tickets/tk-610494.md) | done | high | bug | Compare enum and structured state correctly in the live conformance runner |  |
 | [tk-6a6f0b](.tickets/tk-6a6f0b.md) | done | high | bug | Update the measured-dt launcher test for the nominal first scheduled step |  |
 | [tk-4ab4ed](.tickets/tk-4ab4ed.md) | done | high | bug | Update live&#95;run&#95;measured&#95;dt&#95;reaches&#95;the&#95;cell for nominal first scheduled dt (tk-d6f45c) |  |
+| [tk-bd161d](.tickets/tk-bd161d.md) | done | high | bug | make test fails: bench/latency/Cargo.lock is stale after serde&#95;stacker/stacker were added to the compiler crates |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
@@ -141,6 +140,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-73aac6](.tickets/tk-73aac6.md) | done | medium | task | Decide whether --snapshots N counts commits or available snapshots |  |
 | [tk-783682](.tickets/tk-783682.md) | done | medium | bug | Reclaim abandoned local arenas even under cleanup allocation pressure |  |
 | [tk-a2494c](.tickets/tk-a2494c.md) | done | medium | bug | Retain full accepted exec source in durable history and skipped&#95;exec |  |
+| [tk-d546b4](.tickets/tk-d546b4.md) | done | medium | bug | Validate complete durable event records on store open |  |
 | [tk-e6a783](.tickets/tk-e6a783.md) | done | medium | bug | Report the probationary instance tick on candidate failure |  |
 | [tk-04e1c9](.tickets/tk-04e1c9.md) | done | medium | task | Specify contextual f32 presentation as part of program identity |  |
 | [tk-13cdfa](.tickets/tk-13cdfa.md) | done | medium | task | Settle derived composite conversions for Handle retargeting |  |
@@ -155,6 +155,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-4b79c2](.tickets/tk-4b79c2.md) | done | medium | bug | Do not discard a valid embedded manifest at the request size boundary |  |
 | [tk-4d695a](.tickets/tk-4d695a.md) | done | medium | task | Test trapping invariants at fresh start, not only after restore |  |
 | [tk-4e8f96](.tickets/tk-4e8f96.md) | done | medium | bug | Reconcile shortest round-trip float JSON with the fixed minimum precision algorithm |  |
+| [tk-9328fb](.tickets/tk-9328fb.md) | done | medium | task | Reconcile manual tick failure postconditions and the exit-4 error table |  |
 | [tk-a353f8](.tickets/tk-a353f8.md) | done | medium | bug | Round JSON call argument decimals directly to the declared binary32 type |  |
 | [tk-ac62b2](.tickets/tk-ac62b2.md) | done | medium | bug | Emit the canonical IR bytes without adding whitespace in plain ir and source --ir |  |
 | [tk-acf62c](.tickets/tk-acf62c.md) | done | medium | bug | Keep later state containers paged at maximum public limit |  |
@@ -164,6 +165,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-fb8ddf](.tickets/tk-fb8ddf.md) | done | medium | bug | Preserve declaration order for typed struct JSON through CLI output |  |
 | [tk-a395a0](.tickets/tk-a395a0.md) | done | medium | task | Score the 50 ns guard target on measured thread CPU time, not maximum-clock projection |  |
 | [tk-810680](.tickets/tk-810680.md) | done | medium | bug | Reject mistyped budget verdicts when validating saved benchmark reports |  |
+| [tk-51f6c4](.tickets/tk-51f6c4.md) | cancelled | medium | bug | Refresh bench/latency/Cargo.lock after al-ir gained serde&#95;stacker |  |
 | [tk-35cb33](.tickets/tk-35cb33.md) | done | low | bug | Remove the unneeded mut in compiler/crates/al-cli/tests/cli.rs |  |
 | [tk-dcffa5](.tickets/tk-dcffa5.md) | done | low | bug | test&#95;guard: test&#95;fast&#95;path CPU-time bound fails under ASan on a loaded machine |  |
 | [tk-69f0da](.tickets/tk-69f0da.md) | done | low | task | Spec: state the unit of the history entry timestamp (DESIGN.md §7.6, §8.2) |  |
