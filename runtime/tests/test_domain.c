@@ -124,11 +124,12 @@ static void retain_only(void) {
     keep[3] = discard + 1;
     keep[4] = &foreign;
     keep[5] = NULL;
-    assert(al_domain_retain_only(domain, keep, KEEP_SIZE) == 2);
+    for (size_t i = 0; i < KEEP_SIZE; ++i) al_domain_keep_block(domain, keep[i], true);
+    assert(al_domain_release_unkept(domain) == 2);
     usage(domain, 16, 2);
     filled(first, 5, 0x51);
     filled(last, 11, 0x61);
-    assert(al_domain_retain_only(domain, NULL, 0) == 2);
+    assert(al_domain_release_unkept(domain) == 2);
     usage(domain, 0, 0);
     al_domain_destroy(domain);
 }
@@ -276,15 +277,17 @@ static void many_blocks(void) {
         filled(blocks[i], size, (unsigned char)(i & 0xff));
     }
     /* Keep every other block plus the pointer array that lists them. */
-    size_t kept = 0;
-    for (size_t i = 0; i < MANY; i += 2) blocks[kept++] = blocks[i];
-    blocks[kept++] = (unsigned char *)blocks;
-    assert(al_domain_retain_only(domain, (void *const *)blocks, kept) == MANY / 2);
-    usage(domain, al_domain_bytes(domain), MANY / 2 + 1);
-    for (size_t j = 0; j + 1 < kept; ++j) {
-        const size_t i = 2 * j;
+    size_t kept_bytes = MANY * sizeof(*blocks);
+    for (size_t i = 0; i < MANY; i += 2) {
+        al_domain_keep_block(domain, blocks[i], false);
+        kept_bytes += i % 97 + (i % 7 == 0 ? 9000 : 0);
+    }
+    al_domain_keep_block(domain, blocks, false);
+    assert(al_domain_release_unkept(domain) == MANY / 2);
+    usage(domain, kept_bytes, MANY / 2 + 1);
+    for (size_t i = 0; i < MANY; i += 2) {
         const size_t size = i % 97 + (i % 7 == 0 ? 9000 : 0);
-        filled(blocks[j], size, (unsigned char)(i & 0xff));
+        filled(blocks[i], size, (unsigned char)(i & 0xff));
     }
     al_domain_destroy(domain);
 }
