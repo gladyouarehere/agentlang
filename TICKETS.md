@@ -13,7 +13,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-34b36b](.tickets/tk-34b36b.md) | open | high | task | &#91;v0.2 S1&#93; Verify and build seed or patch source inside a disposable worker |  |
 | [tk-3b0a05](.tickets/tk-3b0a05.md) | open | high | task | &#91;v0.2 S2&#93; Bootstrap and monitor the private host and its managed store |  |
 | [tk-ccd1a2](.tickets/tk-ccd1a2.md) | open | high | task | &#91;v0.2 S2&#93; Confine the entire managed verification and native-build job |  |
-| [tk-f12c03](.tickets/tk-f12c03.md) | open | high | task | &#91;v0.2 S0&#93; Implement the managed wire contract and proposal identity |  |
 | [tk-160b7e](.tickets/tk-160b7e.md) | open | high | task | &#91;v0.2 S5&#93; Reconcile interrupted submissions and restore acknowledged state without replay |  |
 | [tk-718612](.tickets/tk-718612.md) | open | high | task | &#91;v0.2 S4&#93; Enforce durable, proposal-scoped operator approval and denial |  |
 | [tk-76f647](.tickets/tk-76f647.md) | open | high | task | &#91;v0.2 S6&#93; Prove the managed release boundary and recovery in real processes |  |
@@ -102,6 +101,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-6a6f0b](.tickets/tk-6a6f0b.md) | done | high | bug | Update the measured-dt launcher test for the nominal first scheduled step |  |
 | [tk-4ab4ed](.tickets/tk-4ab4ed.md) | done | high | bug | Update live&#95;run&#95;measured&#95;dt&#95;reaches&#95;the&#95;cell for nominal first scheduled dt (tk-d6f45c) |  |
 | [tk-bd161d](.tickets/tk-bd161d.md) | done | high | bug | make test fails: bench/latency/Cargo.lock is stale after serde&#95;stacker/stacker were added to the compiler crates |  |
+| [tk-f12c03](.tickets/tk-f12c03.md) | done | high | task | &#91;v0.2 S0&#93; Implement the managed wire contract and proposal identity |  |
 | [tk-fe4fe6](.tickets/tk-fe4fe6.md) | done | high | task | &#91;v0.2 S0&#93; Run a managed host on an inherited stream without publishing a socket |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
