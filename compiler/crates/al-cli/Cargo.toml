@@ -4,6 +4,9 @@ default-run = "agentlang"
 version.workspace = true
 edition.workspace = true
 
+[features]
+bench-managed = []
+
 [[bin]]
 name = "agentlang"
 path = "src/main.rs"

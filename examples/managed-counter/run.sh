@@ -24,8 +24,9 @@ quota=${MANAGED_COUNTER_QUOTA:-64m}
 launcher=$example/launcher.py
 case ${1-} in
     --test-managed) launcher=$repo/tests/e2e/managed/qualify.py ;;
+    --bench-managed) launcher=$repo/bench/managed_latency.py ;;
     '') ;;
-    *) echo "usage: $0 [--test-managed]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--test-managed|--bench-managed]" >&2; exit 2 ;;
 esac
 
 fail() {

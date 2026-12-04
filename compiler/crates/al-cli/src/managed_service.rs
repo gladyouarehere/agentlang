@@ -303,7 +303,12 @@ impl Daemon {
 
     fn build(&self, job: &Job, publish: Option<&Path>) -> Result<Built, RpcError> {
         let excluded: Vec<&Path> = self.excluded.iter().map(PathBuf::as_path).collect();
-        managed_build::run(&self.profile, job, publish, &excluded).map_err(|r| self.scrub(rejected(r)))
+        #[cfg(feature = "bench-managed")]
+        let start = Instant::now();
+        let result = managed_build::run(&self.profile, job, publish, &excluded);
+        #[cfg(feature = "bench-managed")]
+        eprintln!("bench build_ns {}", start.elapsed().as_nanos());
+        result.map_err(|r| self.scrub(rejected(r)))
     }
 
     fn bundle_path(&self) -> PathBuf {
@@ -403,7 +408,11 @@ impl Daemon {
         checked: VerifyResult) -> Result<Receipt, RpcError> {
         let attempt = (|| -> io::Result<Receipt> {
             let note = format!("managed:{id}");
+            #[cfg(feature = "bench-managed")]
+            let start = Instant::now();
             let outcome = host.patch(binary, &checked.ir_hash, &base.ir_hash, &note, &checked.added_caps)?;
+            #[cfg(feature = "bench-managed")]
+            eprintln!("bench host_ns {}", start.elapsed().as_nanos());
             let commits = host.commits()?;
             let proof = recovery::evidence(&commits, &note, base.commit_id, &base.ir_hash, &checked.ir_hash, &checked.added_caps)?;
             let receipt = match (outcome, proof) {
