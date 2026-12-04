@@ -9,7 +9,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
 | [tk-b23522](.tickets/tk-b23522.md) | open | high | task | Verify v0.1 test coverage against the specification and run the complete suite |  |
-| [tk-1c42fc](.tickets/tk-1c42fc.md) | open | high | task | Tests: model replay rows, sidecar store&#95;dir, root-runner foreign-uid probe and update-point thread (v0.1 audit, round 2) |  |
 | [tk-8b1cfe](.tickets/tk-8b1cfe.md) | open | high | task | Spec: settle the round-2 readings of the v0.1 audit (trap text length, checkpoint-fallback tick, §4.6 order, readings kept only in ticket logs) |  |
 | [tk-9dad93](.tickets/tk-9dad93.md) | open | high | task | Tests: host timing, parking, reclaim, history and unit-deadline gaps (v0.1 audit, round 2) |  |
 | [tk-9e9689](.tickets/tk-9e9689.md) | open | high | task | Tests: store default directory, attempt records, committed grants, clean-stop arena handles and fault-restore evidence (v0.1 audit, round 2) |  |
@@ -68,6 +67,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-02f360](.tickets/tk-02f360.md) | done | high | task | Tests: durable store and checkpoint codec gaps from the v0.1 audit |  |
 | [tk-395c9c](.tickets/tk-395c9c.md) | done | high | task | Tests: host run-loop, swap and history gaps from the v0.1 audit |  |
 | [tk-7a1ff7](.tickets/tk-7a1ff7.md) | done | high | task | Spec: settle the implementation readings found by the v0.1 audit |  |
+| [tk-1c42fc](.tickets/tk-1c42fc.md) | done | high | task | Tests: model replay rows, sidecar store&#95;dir, root-runner foreign-uid probe and update-point thread (v0.1 audit, round 2) |  |
 | [tk-2dc702](.tickets/tk-2dc702.md) | done | high | task | Tests: CLI failure envelopes, run flag forwarding, apply --assume-current race and warning explain (v0.1 audit, round 2) |  |
 | [tk-8dd4c2](.tickets/tk-8dd4c2.md) | done | high | task | Tests: independent IR hash vectors, manifest target checks and structured checker details (v0.1 audit, round 2) |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
