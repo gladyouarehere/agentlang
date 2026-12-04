@@ -2052,8 +2052,9 @@ static void m_tick(al_host_t *host, const al_host_req_t *req, al_host_reply_t *r
         reply_error_text(reply, "E_NOT_PAUSED", "tick runs steps only while the cell is paused");
         return;
     }
+    /* A step that reaches --max-ticks requests the exit: stop the batch at that boundary. */
     uint32_t ran = 0;
-    for (; ran < count; ran++) {
+    for (; ran < count && !atomic_load(&host->exit_requested); ran++) {
         al_host_fault_t f;
         if (!do_step(host, true, &f)) {
             const char *code = strcmp(f.kind, "invariant") == 0 ? "E_INVARIANT_VIOLATION"

@@ -1272,6 +1272,39 @@ static void test_lifecycle(void)
     CHECK(al_host_tick_count(l.h) == 3);
     stop(&l);
 
+    /* max ticks inside a paused tick batch: the batch stops at the limit (tk-18a66f) */
+    config(&cfg);
+    cfg.max_ticks = 3;
+    cfg.start_paused = true;
+    l = start(&cfg, "cell_counter_v1");
+    r = call(l.h, "tick", "{\"count\":5}");
+    EXPECT(r, ok(&r) && num(&r, "result.ticks_run") == 3 && num(&r, "result.tick") == 3);
+    EXPECT(r, is_str(&r, "result.status", "paused"));
+    drop(&r);
+    CHECK(al_host_should_exit(l.h, &status) && status == 0);
+    CHECK(al_host_tick_count(l.h) == 3 && state_i64(l.h, "ticks") == 3); /* no fourth step */
+    r = call(l.h, "tick", "{\"count\":2}");
+    EXPECT(r, ok(&r) && num(&r, "result.ticks_run") == 0 && num(&r, "result.tick") == 3);
+    drop(&r);
+    CHECK(state_i64(l.h, "ticks") == 3);
+    stop(&l);
+
+    /* ... and a batch that ends exactly on the limit runs every requested step */
+    config(&cfg);
+    cfg.max_ticks = 3;
+    cfg.start_paused = true;
+    l = start(&cfg, "cell_counter_v1");
+    r = call(l.h, "tick", "{\"count\":2}");
+    EXPECT(r, ok(&r) && num(&r, "result.ticks_run") == 2 && num(&r, "result.tick") == 2);
+    drop(&r);
+    CHECK(!al_host_should_exit(l.h, &status));
+    r = call(l.h, "tick", "{\"count\":1}");
+    EXPECT(r, ok(&r) && num(&r, "result.ticks_run") == 1 && num(&r, "result.tick") == 3);
+    drop(&r);
+    CHECK(al_host_should_exit(l.h, &status) && status == 0);
+    CHECK(state_i64(l.h, "ticks") == 3);
+    stop(&l);
+
     /* shutdown order: final checkpoint, then destroy once; never on a parked cell */
     reset_recorder();
     config(&cfg);
