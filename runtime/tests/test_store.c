@@ -2777,8 +2777,10 @@ static void uncertain_event(event_kind_t kind, const char *point, int mode, bool
         ticks(se.h, 4);
         arm(point, mode, 0);
         r = exec_unit(se.h, "unit_exec");
-        /* The exec ran; its record is what is uncertain. The reply is not asserted:
-         * the host replies before the observer journals the record. */
+        /* The exec ran; its record is uncertain: no success and no rollback reply. */
+        if (ok(&r) || !is_str(&r, "error.code", "E_STORE_WRITE") || !flag(&r, "error.details.indeterminate") ||
+            at(&r, "error.details.restored") != NULL)
+            FAIL("uncertain.exec(%s, %d): %s", point, mode, r.text);
         drop(&r);
     } else if (kind == EV_FAULT) {
         ticks(se.h, 13);
@@ -2795,18 +2797,21 @@ static void uncertain_event(event_kind_t kind, const char *point, int mode, bool
         CHECK(exists(ckpt(store.p, 3)));
     }
     if (armed_left()) FAIL("uncertain.%s(%s, %d): point not reached", names[kind], point, mode);
-    /* The writer stops: no further store mutation is accepted. */
+    /* The writer and the service stop (DESIGN.md §7.8): no further request or tick. */
+    int status = -1;
+    if (!al_host_should_exit(se.h, &status) || status != AL_HOST_EXIT_FAULT)
+        FAIL("uncertain.%s(%s, %d): the service did not stop", names[kind], point, mode);
+    uint64_t stopped_at = al_host_tick_count(se.h);
     r = call(se.h, "checkpoint", NULL);
-    if (ok(&r) || !flag(&r, "error.details.writer_stopped"))
-        FAIL("uncertain.%s(%s, %d): writer still accepts: %s", names[kind], point, mode, r.text);
+    if (!is_str(&r, "error.code", "E_SHUTTING_DOWN"))
+        FAIL("uncertain.%s(%s, %d): still serving: %s", names[kind], point, mode, r.text);
     drop(&r);
-    if (kind == EV_CHECKPOINT) {
-        r = patch(se.h, "cell_counter_v2", IR_C2, IR_C1, 0);
-        EXPECT(r, !ok(&r) && flag(&r, "error.details.writer_stopped"));
-        drop(&r);
-        CHECK(al_host_generation(se.h) == 1);
-    }
-    close_session(&se); /* the stopped writer writes no shutdown checkpoint */
+    r = patch(se.h, "cell_counter_v2", IR_C2, IR_C1, 0);
+    expect_error(&r, "E_SHUTTING_DOWN");
+    drop(&r);
+    ticks(se.h, 2);
+    CHECK(al_host_tick_count(se.h) == stopped_at && al_host_generation(se.h) == 1);
+    close_session(&se); /* the stopped service writes no shutdown checkpoint */
     CHECK(journal_count(store.p) == 3);
     reply_t last = journal_rec(store.p, -1);
     EXPECT(last, is_str(&last, "type", names[kind]) && num(&last, "seq") == 3);
