@@ -70,4 +70,6 @@ Checkpoint at 100 MiB: write 710 ms, restore 833 ms. `eval` round trip 85 ms thr
 Exceeded budgets and their tickets: `matrix` → `tk-6d7506`; `particles` → `tk-06326c`;
 `calls` and `arith` with clang → `tk-c3bac3`; code-only submit-to-commit at 100 MiB →
 `tk-85eba6`; guard cost, which `bench/RESULTS.md` reports as met after `tk-a6740c` → `tk-8c305e`.
-A budget is a measurement, not a correctness result.
+A budget is a measurement, not a correctness result. `tk-06326c` and `tk-85eba6` were closed
+after this run (`f27a630`); their new measurements are in `bench/RESULTS.md`, and the next run
+record replaces the numbers above.
