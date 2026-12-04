@@ -27,7 +27,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-b68e6c](.tickets/tk-b68e6c.md) | open | high | bug | Apply the loop ownership rule to a while condition |  |
 | [tk-c97cfe](.tickets/tk-c97cfe.md) | open | high | bug | Materialize earlier by-value aggregate arguments before later ownership transfers |  |
 | [tk-d16802](.tickets/tk-d16802.md) | open | high | bug | Qualify and record the effective compiler arguments consistently |  |
-| [tk-f2b6f7](.tickets/tk-f2b6f7.md) | open | high | bug | Use scalar return ABI for an enum-root cell initializer |  |
 | [tk-f32a0c](.tickets/tk-f32a0c.md) | open | high | task | Requalify the v0.1 release candidate at one post-fix commit |  |
 | [tk-d2563c](.tickets/tk-d2563c.md) | open | medium | task | Decide whether apply --migrate admits a same-source state repair |  |
 | [tk-0ced9d](.tickets/tk-0ced9d.md) | open | medium | bug | Make the full benchmark validator reject missing measurements |  |
@@ -134,6 +133,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-640128](.tickets/tk-640128.md) | done | high | task | Replay the two remaining model schedules against the real RPC queue |  |
 | [tk-21993b](.tickets/tk-21993b.md) | done | high | bug | Charge materialized non-place in arguments at the 64 KiB source-frame limit |  |
 | [tk-d45976](.tickets/tk-d45976.md) | done | high | task | Assert fixed ABI descriptor member widths even when padding hides a change |  |
+| [tk-f2b6f7](.tickets/tk-f2b6f7.md) | done | high | bug | Use scalar return ABI for an enum-root cell initializer |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
