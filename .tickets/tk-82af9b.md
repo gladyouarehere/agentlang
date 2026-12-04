@@ -1,11 +1,11 @@
 ---
 id: tk-82af9b
 type: task
-status: open
+status: done
 priority: medium
 title: Tests: code generator and bundle gaps from the v0.1 audit
 created_at: 2026-12-04T03:49:28Z
-updated_at: 2026-12-04T03:59:46Z
+updated_at: 2026-12-04T04:51:00Z
 created_by: claude
 tags: testing, v0.1, codegen
 depends_on:
@@ -39,3 +39,5 @@ compiler/crates/al-codegen-c/tests/** (including harness/ and numeric_differenti
 ## Log
 - 2026-12-04T03:49:28Z [claude] created
 - 2026-12-04T03:59:46Z [claude] note: Also from the audit: UNIT-check — show that a compiled eval/exec unit does not depend on symbols of the active cell .so (al-codegen-c/tests/unit_codegen.rs).
+- 2026-12-04T04:39:07Z [codex-codegen] claimed (ttl=1h)
+- 2026-12-04T04:51:00Z [codex-codegen] done: Implemented in a6d6891; cargo test -p al-codegen-c --locked: 63 passed. Named cases recorded on tk-b23522.

@@ -75,6 +75,7 @@
 #define STEP_LOG_TRAP 1
 #define STEP_NULL 2
 #define STEP_SPIN 3
+#define STEP_BARRIER 4
 #define IMPORT_NONE 0
 #define IMPORT_LOG 1
 #define IMPORT_CLOCK 2
@@ -253,6 +254,10 @@ static void al_ce_7_counter_step(al_ctx_t *ctx, void *state, double v_dt)
     int64_t t1_ = al_mul_i64(ctx, v_s->f_step_size, COUNTER_MULT, S_STEP_MUL);
     int64_t t2_ = al_add_i64(ctx, v_s->f_count, t1_, S_STEP_ADD);
     v_s->f_count = t2_;
+#if COUNTER_STEP == STEP_BARRIER
+    al_fn_log(ctx, "barrier-step", sizeof("barrier-step") - 1);
+    if (!v_s->f_ticks) step_barrier(ctx, S_STEP_ASSERT);
+#endif
     v_s->f_ticks = al_add_i64(ctx, v_s->f_ticks, 1, S_STEP_TICKS);
     v_s->f_last_dt = v_dt;
 #if COUNTER_STEP == STEP_LOG_TRAP
@@ -303,7 +308,11 @@ static void al_mg_counter(al_ctx_t *ctx, const void *old_state, void *new_state)
 static void al_ce_7_counter_destroy(al_ctx_t *ctx, void *state)
 {
     AL_ENTER(ctx, S_DESTROY);
+#if COUNTER_STEP == STEP_BARRIER
+    ((al_t_CounterState *)state)->f_count = -1;
+#else
     (void)state;
+#endif
     al_fn_log(ctx, "destroy", 7);
 }
 #endif

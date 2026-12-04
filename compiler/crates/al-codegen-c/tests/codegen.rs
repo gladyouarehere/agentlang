@@ -29,15 +29,18 @@ fn counter_builds_cleanly_with_each_compiler() {
         let r = build(&ir, dir.path(), cc, "-O2", &[]).unwrap_or_else(|e| panic!("{cc}: {e} {}", e.details));
         assert_eq!(r.cc_output, "", "{cc} printed diagnostics");
         assert!(r.flags.join(" ").starts_with("-std=c17 -O2 -fPIC -shared -fvisibility=hidden -fno-strict-aliasing -ffp-contract=off -Wall -Wextra -Wpedantic -Werror"));
-        if r.symbols.checked {
-            assert_eq!(r.symbols.exported, ["al_cell_describe"]);
-            for s in &r.symbols.undefined {
-                assert!(SYMBOL_ALLOW_LIST.contains(&s.as_str()) || s.starts_with("__cxa_finalize") || s.starts_with("_ITM_")
-                    || s == "__gmon_start__", "{cc}: unexpected undefined symbol {s}");
-            }
-        } else {
-            eprintln!("notice: nm not found; symbol check skipped");
+        assert!(r.symbols.checked, "{cc}: nm is required to verify the generated cell's symbols");
+        assert_eq!(r.symbols.exported, ["al_cell_describe"]);
+        for s in &r.symbols.undefined {
+            assert!(SYMBOL_ALLOW_LIST.contains(&s.as_str()) || s.starts_with("__cxa_finalize") || s.starts_with("_ITM_")
+                || s == "__gmon_start__", "{cc}: unexpected undefined symbol {s}");
         }
+        // The compiler's own startup objects contribute writable symbols even to an empty DSO.
+        let control = compile_object(dir.path(), cc, "-O2", "int control; _Thread_local int tls_control;");
+        let mut startup = writable_symbols(&control);
+        assert!(startup.remove("control") && startup.remove("tls_control"), "{cc}: incomplete object symbol table");
+        let symbols = writable_symbols(&r.binary);
+        assert!(symbols.is_subset(&startup), "{cc}: writable cell symbols: {:?}", symbols.difference(&startup));
         let stack = r.stack.as_ref().expect("qualified build has a stack report");
         assert!(stack.max_bound <= stack.limit && !stack.checked.is_empty());
         for f in ["manifest.json", "ir.json", "source.al", "generated.c", "agentlang_rt.h"] {
@@ -52,6 +55,18 @@ fn counter_builds_cleanly_with_each_compiler() {
         assert_eq!(run.json["status"], "running", "{}", run.stderr);
         assert_eq!(run.json["state"]["count"], 3);
     }
+}
+
+fn writable_symbols(so: &std::path::Path) -> std::collections::BTreeSet<String> {
+    let out = Command::new("objdump").arg("-t").arg(so).output().expect("objdump is required");
+    assert!(out.status.success(), "objdump: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().lines().filter_map(|line| {
+        let mut cols = line.split_whitespace().rev();
+        let name = cols.next()?;
+        cols.next()?; // symbol size
+        let section = cols.next()?;
+        matches!(section, ".data" | ".bss" | ".tdata" | ".tbss").then(|| name.to_owned())
+    }).collect()
 }
 
 #[test]
@@ -345,6 +360,42 @@ fn compiler_failure_is_e_cc_failed_with_output() {
 }
 
 #[test]
+fn failed_rebuild_preserves_published_binary() {
+    use std::os::unix::fs::MetadataExt;
+    let ir = program(COUNTER);
+    let dir = TempDir::new("preserve");
+    let cc = compilers()[0];
+    let binary = build(&ir, dir.path(), cc, "-O2", &[]).unwrap().binary;
+    let before = std::fs::read(&binary).unwrap();
+    let inode = std::fs::metadata(&binary).unwrap().ino();
+    let failing_cc = format!("{cc} -DAL_RT_ABI_VERSION=al_missing_helper");
+    let e = build(&ir, dir.path(), &failing_cc, "-O2", &[]).unwrap_err();
+    assert_eq!(e.code, "E_CC_FAILED");
+    assert!(e.details["output"].as_str().unwrap().contains("AL_RT_ABI_VERSION"));
+    assert_eq!(std::fs::metadata(&binary).unwrap().ino(), inode);
+    assert!(std::fs::read(binary).unwrap() == before, "failed rebuild modified the published binary");
+}
+
+fn query(so: &std::path::Path, ticks: u32, method: &str, params: Value) -> Value {
+    let run = run_cell(so, false, &["--ticks".into(), ticks.to_string(), "--query".into(), method.into(), params.to_string()]);
+    assert_eq!(run.code, Some(0), "{}: {}", run.json, run.stderr);
+    assert_eq!(run.json["query"]["ok"], true, "{}", run.json);
+    run.json
+}
+
+#[test]
+fn bundle_ir_and_source_match_the_loaded_descriptor_bytes() {
+    let dir = TempDir::new("embedded");
+    let bundle = build(&program(COUNTER), dir.path(), compilers()[0], "-O2", &[]).unwrap();
+    for (format, file) in [("ir", "ir.json"), ("al", "source.al")] {
+        let bytes = std::fs::read(dir.path().join(file)).unwrap();
+        std::fs::remove_file(dir.path().join(file)).unwrap();
+        let host = query(&bundle.binary, 0, "source", serde_json::json!({"format":format}));
+        assert_eq!(host["query"]["result"]["text"].as_str().unwrap().as_bytes(), bytes, "{file}");
+    }
+}
+
+#[test]
 fn unknown_profiles_are_unsupported() {
     let ir = program(COUNTER);
     let dir = TempDir::new("profile");
@@ -594,4 +645,43 @@ fn counter.step(inout s: State, dt: f64) -> void {
     assert_eq!(chunks.len(), 3, "{body}");
     assert!(chunks.iter().all(|l| l.ends_with(", 4096u);")), "{chunks:?}");
     assert!(chunks.iter().any(|l| l.contains("al_strip_end_u32(")), "{chunks:?}");
+}
+
+#[test]
+fn owned_loop_exits_and_trap_keep_only_the_transferred_arena() {
+    let ir = program("\
+struct State { saved: Arena<i32>, ticks: i32 }
+cell counter { state: State; caps: []; }
+fn fresh(n: i32) -> Arena<i32> {
+    let mut a: Arena<i32> = arena_new();
+    arena_alloc(inout a, n);
+    return move a;
+}
+fn work(inout s: State) -> void {
+    let outer = fresh(11);
+    for i in 0..3 {
+        let local = fresh(22);
+        if i == 0 { continue; }
+        if i == 1 { break; }
+    }
+    let kept = fresh(s.ticks);
+    s.saved = move kept;
+    if s.ticks == 1 { return; }
+    assert false;
+}
+fn counter.init() -> State { return State { saved: arena_new(), ticks: 0 }; }
+fn counter.step(inout s: State, dt: f64) -> void { s.ticks += 1; work(inout s); }
+");
+    let dir = TempDir::new("owned-trap");
+    let bundle = build(&ir, dir.path(), compilers()[0], "-O2", &[]).unwrap();
+    for (ticks, status) in [(1, "running"), (2, "parked")] {
+        let host = query(&bundle.binary, ticks, "inspect", serde_json::json!({"brief":true}));
+        let info = &host["query"]["result"];
+        assert_eq!(info["status"], status, "{info}");
+        if ticks == 2 { assert_eq!(info["last_fault"]["trap"], "TRAP_ASSERT"); }
+        assert_eq!(info["memory"]["live"]["blocks"], 3, "{info}");
+        let value = &host["before"]["result"]["value"];
+        assert_eq!(value["ticks"], ticks);
+        assert_eq!(value["saved"]["items"][0]["value"], ticks, "{value}");
+    }
 }
