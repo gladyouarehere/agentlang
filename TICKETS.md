@@ -45,7 +45,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-04e1c9](.tickets/tk-04e1c9.md) | open | medium | task | Specify contextual f32 presentation as part of program identity |  |
 | [tk-13cdfa](.tickets/tk-13cdfa.md) | open | medium | task | Settle derived composite conversions for Handle retargeting |  |
 | [tk-1c9c1b](.tickets/tk-1c9c1b.md) | open | medium | bug | Report overflow of an inferred array layout during ordinary checking |  |
-| [tk-4af212](.tickets/tk-4af212.md) | open | medium | task | Do not round integer expectations in the native conformance oracle |  |
 | [tk-a991b4](.tickets/tk-a991b4.md) | open | medium | bug | Charge the counted-string descriptor in the source frame budget |  |
 | [tk-c32d7d](.tickets/tk-c32d7d.md) | open | medium | bug | Fold known integer conversions for mandatory division/index diagnostics |  |
 | [tk-cae30d](.tickets/tk-cae30d.md) | open | medium | bug | Enforce integer-literal suffix ranges on array counts |  |
@@ -162,6 +161,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-5e72ba](.tickets/tk-5e72ba.md) | done | medium | bug | Store: exec replies ok before its journal record is synced; uncertain event append does not stop service |  |
 | [tk-3aff40](.tickets/tk-3aff40.md) | done | medium | bug | Host: the update point takes the request mutex on every pass; DESIGN.md §2 and §7.2 specify one predicted-not-taken atomic load |  |
 | [tk-dab552](.tickets/tk-dab552.md) | done | medium | task | Tests: ABI header descriptor layouts, include allow-list and &#95;Noreturn placement (v0.1 audit, round 2) |  |
+| [tk-4af212](.tickets/tk-4af212.md) | done | medium | task | Do not round integer expectations in the native conformance oracle |  |
 | [tk-35cb33](.tickets/tk-35cb33.md) | done | low | bug | Remove the unneeded mut in compiler/crates/al-cli/tests/cli.rs |  |
 | [tk-dcffa5](.tickets/tk-dcffa5.md) | done | low | bug | test&#95;guard: test&#95;fast&#95;path CPU-time bound fails under ASan on a loaded machine |  |
 | [tk-69f0da](.tickets/tk-69f0da.md) | done | low | task | Spec: state the unit of the history entry timestamp (DESIGN.md §7.6, §8.2) |  |
