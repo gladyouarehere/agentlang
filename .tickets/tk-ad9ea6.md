@@ -1,11 +1,11 @@
 ---
 id: tk-ad9ea6
 type: task
-status: open
+status: done
 priority: medium
 title: Tests: guard, arena, reflection and ABI-header gaps from the v0.1 audit
 created_at: 2026-12-04T03:49:28Z
-updated_at: 2026-12-04T03:59:46Z
+updated_at: 2026-12-04T04:23:08Z
 created_by: claude
 tags: testing, v0.1, runtime
 depends_on:
@@ -40,3 +40,6 @@ runtime/tests/test_guard.c, runtime/tests/test_arena.c, runtime/tests/test_refle
 ## Log
 - 2026-12-04T03:49:28Z [claude] created
 - 2026-12-04T03:59:46Z [claude] note: Also from the audit: stack.host-profile — provider/allocator stack extent, imports resolved before entry and no provider callback into cells (runtime/qualification/test_check.py); TRUST-platform — invoke imports requested in shuffled order by resolved index, and log multi-byte UTF-8 (runtime/tests/test_platform.c). Shared touch of those two files is part of this ticket.
+- 2026-12-04T04:05:09Z [claude] claimed (ttl=2h)
+- 2026-12-04T04:23:08Z [claude] note: Readings chosen (DESIGN.md silent/explicit): (1) abi.integer-helpers 'bool cast bounds': §4.8 has no int->bool cast, so tests pin bool->int = exactly 0/1 for every width and feeding checked ops; no int->bool helper added. (2) guard.return-trap: al_guard_fn returns void, there is no return-code channel for entries (§7.1/7.2/7.4); tested as normal return -> OK vs raw ctx->api->trap == al_trap wrapper result for every code, depth 0 and 3. (3) reflect.window: 'truncated' = page returned fewer than the first container's total (same as existing page_checks), so a window ending on the last occupied slot is still truncated; slots=high and total = first container follow tk-22f831 (open question in coverage.md, owner tk-7a1ff7 scope). -NaN serializes as "NaN". (4) stack.host-profile: check.py has no separate provider-callback check; tests pin its refusal of any indirect transfer outside dispatch entries. Not covered directly: 'no-deadline empty invocations do not arm via a system call' (still only test_fast_pa
+- 2026-12-04T04:23:08Z [claude] done: Implemented in 52cc7c5 (merged to main as c03b3df); make -C runtime test asan check-compilers passes (default, ASan/UBSan, gcc, clang), test_guard 20x repeat clean
