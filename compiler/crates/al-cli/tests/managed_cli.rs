@@ -24,7 +24,11 @@ fn cli(args: &[&str], fd: Option<&UnixStream>, params: &str, dir: Option<&Path>,
         }); }
     }
     let mut child = cmd.spawn().unwrap();
-    child.stdin.take().unwrap().write_all(params.as_bytes()).unwrap();
+    // A CLI that rejects its arguments may exit before it reads stdin; the
+    // exit code and envelope below decide the test, so a closed pipe is fine.
+    if let Err(e) = child.stdin.take().unwrap().write_all(params.as_bytes()) {
+        assert_eq!(e.kind(), io::ErrorKind::BrokenPipe, "{e}");
+    }
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(exit), "{} {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -161,6 +165,8 @@ fn roles_and_explicit_addresses_never_fall_back_to_discovery() {
     let socket = op.to_str().unwrap();
     for (args, input, exit) in [
         (vec!["managed", "inspect"], "{}", 2),
+        // Rejected before stdin is read: more input than a pipe buffer holds.
+        (vec!["managed", "inspect"], &" ".repeat(2 * REQUEST_LINE_LIMIT), 2),
         (vec!["managed", "--fd", "999999", "inspect"], "{}", 3),
         (vec!["managed", "--fd", "999999", "approve"], "{}", 2),
         (vec!["operator", "--socket", socket, "submit"], "{}", 2),
