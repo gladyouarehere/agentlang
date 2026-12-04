@@ -54,6 +54,19 @@ if v != want:
 ' "$2" "$3" || e2e_fail "$2 (reply: $1)"
 }
 
+assert_exec_source() {
+    printf '%s' "$1" | python3 -c '
+import json, sys
+from pathlib import Path
+
+entry = json.load(sys.stdin)
+for part in sys.argv[1].split("."):
+    entry = entry[int(part)] if isinstance(entry, list) else entry[part]
+assert entry["source"] == Path(sys.argv[2]).read_bytes().decode("utf-8"), "exec source differs from file"
+assert "source_truncated" not in entry
+' "$2" "$exec_file" || e2e_fail "exec source at $2"
+}
+
 # journal_last DIR TYPE: the last journal record of TYPE, as JSON.
 journal_last() {
     python3 -c '
@@ -424,16 +437,39 @@ assert_json "$STORE" checkpoint.seq "$commit2"
 # Uncheckpointed ordinary steps and an exec after the anchor, then kill -9.
 tick "$E2E_ID" 3
 assert_json "$(state_value "$E2E_ID")" . '{"count": 49, "step_size": 1}'
-exec_src='state.count = state.count + 1000; state.step_size = 5;'
-al exec "$E2E_ID" "$exec_src"
+exec_file=$E2E_TMP/long-exec.al
+oversized_exec=$E2E_TMP/oversized-exec.al
+python3 - "$exec_file" "$oversized_exec" <<'PY' || e2e_fail "writing exec sources"
+import sys
+from pathlib import Path
+
+# The old byte limit cut the multibyte character in half.
+Path(sys.argv[1]).write_bytes(b"//" + b"x" * (512 * 1024 - 3) + "é\n".encode()
+                             + b"state.count = state.count + 1000; state.step_size = 5;\n")
+# Raw text fits, but JSON escaping doubles the backslashes. The trap detects any execution.
+Path(sys.argv[2]).write_bytes(b"//" + b"\\" * (512 * 1024) + b"\nassert false;\n")
+PY
+al exec "$E2E_ID" -f "$oversized_exec"
+assert_exit 4
+assert_field "$AL_OUT" error.code E_STORE_WRITE
+assert_json "$AL_OUT" error.details.max_record_bytes 1048575
+assert_json "$(state_value "$E2E_ID")" . '{"count": 49, "step_size": 1}'
+al history "$E2E_ID"
+assert_exit 0
+printf '%s' "$AL_OUT" | python3 -c 'import json, sys; assert len(json.load(sys.stdin)["result"]["entries"]) == 2' \
+    || e2e_fail "oversized exec was recorded"
+
+al exec "$E2E_ID" -f "$exec_file"
 assert_exit 0
 assert_json "$(state_value "$E2E_ID")" . '{"count": 1049, "step_size": 5}'
 exec_rec=$(journal_last "$s6" exec)
 assert_field "$exec_rec" status applied
 assert_field "$exec_rec" gen 2
 assert_field "$exec_rec" tick 5
-assert_field "$exec_rec" source "$exec_src"
 exec_seq=$(json_field "$exec_rec" seq)
+al history "$E2E_ID"
+assert_exit 0
+assert_exec_source "$AL_OUT" result.entries.2
 tick "$E2E_ID" 1
 assert_json "$(state_value "$E2E_ID")" . '{"count": 1051, "step_size": 5}'
 # Neither the ticks nor the exec published a checkpoint or a commit: the exec is the last record.
@@ -453,7 +489,10 @@ assert_json "$STORE" tick 2
 assert_json "$STORE" checkpoint.seq "$commit2"
 assert_json "$STORE" checkpoint.tick 2
 assert_json "$STORE" replayed '[]'
-assert_json "$STORE" skipped_exec "[{\"seq\": $exec_seq, \"gen\": 2, \"tick\": 5, \"source\": \"$exec_src\"}]"
+assert_field "$STORE" skipped_exec.0.seq "$exec_seq"
+assert_field "$STORE" skipped_exec.0.gen 2
+assert_field "$STORE" skipped_exec.0.tick 5
+assert_exec_source "$STORE" skipped_exec.0
 # The journal proves the ticks up to the exec (tick 5) were lost; the last tick left no record.
 assert_json "$STORE" skipped_ticks 3
 inspect_brief "$E2E_ID"
@@ -466,7 +505,7 @@ al history "$E2E_ID"
 assert_exit 0
 assert_field "$AL_OUT" result.entries.2.kind exec
 assert_field "$AL_OUT" result.entries.2.seq "$exec_seq"
-assert_field "$AL_OUT" result.entries.2.source "$exec_src"
+assert_exec_source "$AL_OUT" result.entries.2
 # Gen 2 code with the anchored step_size: +2 per tick from count 43.
 tick "$E2E_ID" 1
 assert_json "$(state_value "$E2E_ID")" . '{"count": 45, "step_size": 1}'

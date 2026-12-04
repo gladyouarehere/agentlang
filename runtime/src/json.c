@@ -1,5 +1,6 @@
 #include "agentlang_json.h"
 
+#include <fenv.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -187,19 +188,41 @@ bool al_json_u64(al_json_t *w, uint64_t value) {
     return write_value(w, text, (size_t)n);
 }
 
+static bool float_roundtrips(const char *text, double value, bool single) {
+    double roundtrip = single ? strtof(text, NULL) : strtod(text, NULL);
+    return memcmp(&roundtrip, &value, sizeof(value)) == 0;
+}
+
 static bool write_float(al_json_t *w, double value, bool single) {
     if (isnan(value)) return al_json_string(w, "NaN");
     if (isinf(value)) return al_json_string(w, value < 0 ? "-Infinity" : "Infinity");
-    char text[32];
-    for (int digits = single ? 6 : 15; digits <= (single ? 9 : 17); ++digits) {
-        int n = snprintf(text, sizeof(text), "%.*g", digits, value);
-        if (n < 0 || (size_t)n >= sizeof(text)) return writer_fail(w);
-        double roundtrip = single ? strtof(text, NULL) : strtod(text, NULL);
-        if (memcmp(&roundtrip, &value, sizeof(value)) == 0) {
-            return write_value(w, text, (size_t)n);
+    if (value == 0) return signbit(value) ? write_value(w, "-0", 2) : write_value(w, "0", 1);
+    bool power_of_two = frexp(fabs(value), &(int){0}) == 0.5;
+    char text[2][32];
+    int lo = 1, hi = single ? 9 : 17, best = 0;
+    unsigned slot = 0;
+    while (lo <= hi) {
+        int digits = (lo + hi) / 2;
+        int n = snprintf(text[slot], sizeof(text[slot]), "%.*g", digits, value);
+        if (n < 0 || (size_t)n >= sizeof(text[slot])) return writer_fail(w);
+        bool matches = float_roundtrips(text[slot], value, single);
+        // A power of two can round back from farther away on the side away from zero.
+        if (!matches && power_of_two) {
+            int mode = fegetround();
+            if (mode < 0 || fesetround(value < 0 ? FE_DOWNWARD : FE_UPWARD)) return writer_fail(w);
+            n = snprintf(text[slot], sizeof(text[slot]), "%.*g", digits, value);
+            if (fesetround(mode) || n < 0 || (size_t)n >= sizeof(text[slot])) return writer_fail(w);
+            matches = float_roundtrips(text[slot], value, single);
+        }
+        if (matches) {
+            best = n;
+            slot ^= 1;
+            hi = digits - 1;
+        } else {
+            lo = digits + 1;
         }
     }
-    return writer_fail(w);
+    return best ? write_value(w, text[slot ^ 1], (size_t)best) : writer_fail(w);
 }
 
 bool al_json_f32(al_json_t *w, float value) { return write_float(w, value, true); }
@@ -397,7 +420,9 @@ static bool read_number(parser_t *p, al_json_value_t *v) {
         if (!minus) take(p, '+');
         if (!digit(peek(p))) return parse_fail(p, "expected exponent digit");
         do {
-            if (exponent < AL_JSON_MAX_INPUT * 2) exponent = exponent * 10 + peek(p) - '0';
+            /* Saturate beyond any representable value: the significand of the
+             * largest accepted input shifts the point by less than half of it. */
+            if (exponent < AL_JSON_MAX_ARTIFACT * 2) exponent = exponent * 10 + peek(p) - '0';
             ++p->pos;
         } while (digit(peek(p)));
         if (minus) exponent = -exponent;
@@ -504,11 +529,12 @@ static bool read_value(parser_t *p, unsigned depth) {
     return true;
 }
 
-bool al_json_parse(al_json_doc_t *doc, const char *bytes, size_t len, al_json_error_t *err) {
+static bool parse_bounded(al_json_doc_t *doc, const char *bytes, size_t len, size_t max,
+                          al_json_error_t *err) {
     if (err) *err = (al_json_error_t){0};
     parser_t p = {.input = (const unsigned char *)bytes, .len = len, .err = err};
-    if (len > AL_JSON_MAX_INPUT) {
-        p.pos = AL_JSON_MAX_INPUT;
+    if (len > max) {
+        p.pos = max;
         return parse_fail(&p, "input limit exceeded");
     }
     if (!bytes && len) return parse_fail(&p, "missing input");
@@ -523,6 +549,14 @@ bool al_json_parse(al_json_doc_t *doc, const char *bytes, size_t len, al_json_er
     }
     al_json_doc_destroy(&p.doc);
     return false;
+}
+
+bool al_json_parse(al_json_doc_t *doc, const char *bytes, size_t len, al_json_error_t *err) {
+    return parse_bounded(doc, bytes, len, AL_JSON_MAX_INPUT, err);
+}
+
+bool al_json_parse_artifact(al_json_doc_t *doc, const char *bytes, size_t len, al_json_error_t *err) {
+    return parse_bounded(doc, bytes, len, AL_JSON_MAX_ARTIFACT, err);
 }
 
 void al_json_doc_destroy(al_json_doc_t *doc) {

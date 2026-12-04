@@ -91,7 +91,7 @@ typedef struct al_host_api al_host_api_t;
 typedef struct al_ctx {
     const al_host_api_t *api;
     _Atomic uint32_t poll;
-    uint32_t reserved;
+    volatile uint32_t reserved; /* active invariant index + 1; zero when unset */
     uintptr_t stack_limit;
     const al_fnptr_t *imports;
     void *host;

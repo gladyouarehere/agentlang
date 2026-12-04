@@ -30,9 +30,29 @@ pub fn derive_patch(live: &ProgramIr, edited: &ProgramIr, migrations: &[PatchIte
         return Err(vec![error("E_PATCH_CELL_MISMATCH", new_cell.diagnostic_span(), "Edited source names a different cell",
             json!({"expected":expected,"actual":name}))]);
     }
-    if edited.ast.trivia != live.ast.trivia || new_cell.trivia != old_cell.trivia {
-        return Err(internal("Patch syntax cannot edit file or cell declaration comments".into()));
+    let unsupported = |span, edit, message| error("E_APPLY_UNREPRESENTABLE", span, message, json!({"edit":edit}));
+    let mut diagnostics = Vec::new();
+    if new_cell.trivia != old_cell.trivia {
+        diagnostics.push(unsupported(new_cell.diagnostic_span(), "cell_comments",
+            "A patch cannot edit cell declaration comments; keep them unchanged or put new comments on a cell member"));
     }
+
+    let mut old_caps = caps(before);
+    let mut new_caps = caps(after);
+    let old_cap = old_caps.next_back();
+    let new_cap = new_caps.next_back();
+    // Patch merge can append a caps member or replace the last one, but not remove one.
+    if (old_cap.is_some() && new_cap.is_none()) || old_caps.ne(new_caps) {
+        diagnostics.push(unsupported(new_cell.diagnostic_span(), "caps_members",
+            "A patch cannot remove caps members or edit earlier ones; keep them and edit only the last caps member (use caps: []; for an empty ceiling)"));
+    }
+    if edited.ast.trivia != live.ast.trivia {
+        let file = &edited.ast.span;
+        let eof = Span { start: file.end, line: file.end_line, col: file.end_col, ..file.clone() };
+        diagnostics.push(unsupported(&eof, "file_footer",
+            "A patch cannot edit file footer comments; keep the footer unchanged or put new comments on a definition"));
+    }
+    if !diagnostics.is_empty() { return Err(diagnostics); }
 
     let base = finalize(live, None).map_err(internal)?;
     let target = finalize(edited, None).map_err(internal)?;
@@ -84,14 +104,6 @@ pub fn derive_patch(live: &ProgramIr, edited: &ProgramIr, migrations: &[PatchIte
         removed.push(key);
     }
 
-    let mut old_caps = caps(before);
-    let mut new_caps = caps(after);
-    let old_cap = old_caps.next_back();
-    let new_cap = new_caps.next_back();
-    // Patch merge can append a caps member or replace the last one, but not remove one.
-    if (old_cap.is_some() && new_cap.is_none()) || old_caps.ne(new_caps) {
-        return Err(internal("Patch syntax cannot remove a caps member or edit an earlier caps member".into()));
-    }
     let changed_cap = new_cap.filter(|_| old_cap != new_cap);
     let changed_invariants = base.manifest.invariants != target.manifest.invariants
         || invariants(before).ne(invariants(after));
@@ -108,8 +120,8 @@ pub fn derive_patch(live: &ProgramIr, edited: &ProgramIr, migrations: &[PatchIte
         edits.push(synthetic(&new_cell.span, PatchItemKind::Remove(Removal::Invariants)));
     }
 
-    if edits.is_empty() {
-        return Err(vec![error("E_PATCH_NOOP", &edited.ast.span, "Edited source changes no definitions or cell members",
+    if edits.is_empty() && migrations.is_empty() {
+        return Err(vec![error("E_PATCH_NOOP", &edited.ast.span, "Edited source changes no definitions or cell members and no migration was supplied",
             json!({"ir_hash":base.ir_hash}))]);
     }
     if let Some(item) = migrations.iter().find(|item| !matches!(item.kind, PatchItemKind::Migrate { .. })) {

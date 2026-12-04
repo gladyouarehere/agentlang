@@ -1,11 +1,11 @@
 ---
 id: tk-6edbfe
 type: bug
-status: open
+status: done
 priority: medium
 title: Preserve E_OOM when the host cannot allocate a replay migration candidate
 created_at: 2026-12-04T07:03:15Z
-updated_at: 2026-12-04T07:11:55Z
+updated_at: 2026-12-04T17:35:08Z
 created_by: codex
 tags: v0.1-audit, implementation, pre-v0.2
 depends_on:
@@ -35,3 +35,6 @@ Closed tk-02f360, tk-9abf8f.
 ## Log
 - 2026-12-04T07:03:15Z [codex] created
 - 2026-12-04T07:11:55Z [codex] updated
+- 2026-12-04T17:29:17Z [codex] claimed (ttl=45m, pid=2284678)
+- 2026-12-04T17:31:20Z [codex] note: The existing Flock migration grows its root from 56 to 64 bytes, but the normal initial arena makes the anchor larger than both. Add a test-only empty-arena Flock fixture and a minimal opt-in in cell_fixture.h so the test can deny the migration root while still decoding the anchor. No production files beyond store.c.
+- 2026-12-04T17:35:08Z [codex] done: Implemented in 813d4a96de. Focused store cases replay_oom, replay and lineage_broken passed under strict GCC and Clang ASan/UBSan; low-quota failure preserves journal, checkpoint and HEAD, and retry restores the committed generation.
