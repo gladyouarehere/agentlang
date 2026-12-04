@@ -69,7 +69,12 @@ pub(super) fn submit(ctx: &mut Ctx, client: &mut Client, live: &Live,
         .map_err(pipeline::codegen_failure)?;
     let mut params = json!({"so_path": artifact.so_path, "base_ir_hash": live.ir_hash});
     if let Some(ms) = deadline { params["deadline_ms"] = json!(ms); }
-    let reply = client.call(method, params)?;
-    let human = reply.get("value").map_or_else(|| "applied".into(), |v| v.to_string());
-    Ok(Success::with_human(reply, human))
+    // The value keeps the host's bytes: struct fields in declaration order (DESIGN.md §8.7).
+    let (reply, raw) = client.call_keeping(method, params, "value")?;
+    let human = match (&raw, reply.get("value")) {
+        (Some(raw), _) => raw.get().to_string(),
+        (None, Some(v)) => v.to_string(),
+        (None, None) => "applied".into(),
+    };
+    Ok(Success::with_human(reply, human).keeping("value", raw))
 }
