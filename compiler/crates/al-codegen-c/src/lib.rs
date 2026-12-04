@@ -3,12 +3,15 @@
 //!
 //! The entry points are [`generate`] (the translation unit only) and [`build_bundle`] (generate,
 //! compile with the system C compiler, qualify the native stack use of the final object, check its
-//! symbols, and write the bundle directory).
+//! symbols, and write the bundle directory). Patch bundles, with their lineage and the lowered
+//! migration plan, come from [`generate_patch`] and [`build_patch_bundle`].
 
 mod bundle;
 mod generate;
 mod lower;
+mod migrate;
 mod names;
+mod patch_bundle;
 mod stack;
 mod types;
 
@@ -18,7 +21,8 @@ use serde_json::{Value, json};
 pub use bundle::{BuildOptions, BundleReport, CompilerProfile, StackPolicy, SymbolReport, Target, build_bundle,
     check_symbols, detect_profile, write_atomic, SYMBOL_ALLOW_LIST};
 pub use generate::{GenOptions, Generated, PRAGMA_BLOCK, canonical_program, generate};
-pub use lower::{Callee, FnLower, Param, Program, TrapSite, WHAT_LIMIT};
+pub use lower::{Callee, FnLower, MigrationLowering, Param, Program, TrapSite, WHAT_LIMIT};
+pub use patch_bundle::{PatchBuild, build_patch_bundle, generate_patch};
 pub use stack::{FrameBound, StackReport, qualify_stack};
 pub use types::CTypes;
 

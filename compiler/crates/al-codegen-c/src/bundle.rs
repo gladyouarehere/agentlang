@@ -242,6 +242,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// (created if needed). Building the same program twice gives an identical `generated.c` and
 /// `bundle_hash`.
 pub fn build_bundle(ir: &ProgramIr, platform: &Platform, out_dir: &Path, opts: &BuildOptions) -> Result<BundleReport, CodegenError> {
+    build_with(out_dir, opts, |triple| generate(ir, &GenOptions { platform, lineage: opts.lineage.as_ref(), triple }))
+}
+
+/// The builder shared by program and patch bundles: `generator` produces the translation unit for the
+/// detected target triple.
+pub(crate) fn build_with(out_dir: &Path, opts: &BuildOptions, generator: impl FnOnce(&str) -> Result<Generated, CodegenError>)
+    -> Result<BundleReport, CodegenError>
+{
     let cc = cc_command(opts);
     let profile = detect_profile(&cc)?;
     let qualify = opts.stack == StackPolicy::Qualify;
@@ -252,7 +260,7 @@ pub fn build_bundle(ir: &ProgramIr, platform: &Platform, out_dir: &Path, opts: &
     if qualify && !matches!(opts.opt.as_str(), "-O0" | "-O1" | "-O2" | "-O3" | "-Os") {
         return Err(unsupported(format!("optimization flag {} has no qualified profile", opts.opt), json!({"opt": opts.opt})));
     }
-    let generated = generate(ir, &GenOptions { platform, lineage: opts.lineage.as_ref(), triple: &profile.target.triple })?;
+    let generated = generator(&profile.target.triple)?;
     let bundle_hash = sha256_hex(generated.c_source.as_bytes());
     let binary_name = format!("cell-{}.so", &bundle_hash[..16]);
 

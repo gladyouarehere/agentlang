@@ -10,7 +10,20 @@
  * site, the domain accounting, and the state through the reflective walker.
  *
  * --poke writes a u32 into the state after init (to inject an impossible enum value);
- * --wait prints {"loaded":true} after loading and waits for a line on stdin before running. */
+ * --wait prints {"loaded":true} after loading and waits for a line on stdin before running.
+ *
+ * Patch mode (ticket tk-c935fa) drives the real in-process host instead:
+ *
+ *   mini_host BASE.so --patch PARAMS [--after N] [--patch PARAMS [--after N]]... [--ticks N]
+ *                     [--deadline-ms N] [--mem-limit BYTES]
+ *
+ * al_host_create starts BASE.so, al_host_tick runs --ticks steps (default 0), then every PARAMS
+ * (a JSON object of patch parameters, DESIGN.md §8.2) is sent as a "patch" request through
+ * al_host_request, followed by a "state" request and, with --after, N more ticks and another
+ * "state" request. So the gates, the migration, the invariant check, probation and rollback are
+ * the host's own. One JSON object is printed: the state before the first patch and, per patch, the
+ * replies and an FNV-1a digest of the raw bytes of the pre-patch state (arena buffers included),
+ * taken before and after the request, which proves that a migration never writes the old state. */
 #define _XOPEN_SOURCE 700
 #define _DEFAULT_SOURCE /* MAP_ANONYMOUS and MAP_STACK */
 #include "agentlang_guard.h"
@@ -19,6 +32,8 @@
 #include "agentlang_mem.h"
 #include "agentlang_platform.h"
 #include "agentlang_reflect.h"
+
+#include "agentlang_host.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -229,13 +244,180 @@ static int fail(const char *message, const char *detail)
     return 2;
 }
 
+/* ==== Patch mode ============================================================ */
+
+#define MAX_PATCHES 8
+/* The whole state, unpaginated. */
+#define STATE_PARAMS "{\"limit\":4294967295}"
+
+typedef struct {
+    const char *base_so;
+    const char *params[MAX_PATCHES];
+    unsigned long after[MAX_PATCHES];
+    int count;
+    unsigned long ticks;
+    unsigned deadline_ms;
+    size_t mem_limit;
+    char gen_dir[256];
+    al_json_t out;
+    const char *error;
+} patch_run_t;
+
+static uint64_t fnv(uint64_t h, const void *p, size_t n)
+{
+    const unsigned char *b = p;
+    for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * UINT64_C(1099511628211);
+    return h;
+}
+
+/* The raw bytes of a value and of every arena buffer it owns. */
+static uint64_t digest_value(uint64_t h, const al_type_desc_t *types, uint32_t type, const unsigned char *p)
+{
+    const al_type_desc_t *t = &types[type];
+    switch (t->kind) {
+    case AL_K_ARENA: {
+        const al_arena_t *a = (const al_arena_t *)(const void *)p;
+        if (a->cap) {
+            h = fnv(h, a->slots, (size_t)a->cap * a->stride);
+            h = fnv(h, a->gens, (size_t)a->cap * sizeof(uint32_t));
+        }
+        return h;
+    }
+    case AL_K_STRUCT:
+        for (uint32_t i = 0; i < t->count; i++)
+            h = digest_value(h, types, t->fields[i].type, p + t->fields[i].offset);
+        return h;
+    case AL_K_ARRAY:
+        for (uint32_t i = 0; i < t->count; i++)
+            h = digest_value(h, types, t->elem, p + (size_t)i * types[t->elem].size);
+        return h;
+    default:
+        return h;
+    }
+}
+
+static uint64_t digest(const al_cell_descriptor_t *d, const void *state)
+{
+    const al_type_desc_t *st = &d->types[d->state_type];
+    return digest_value(fnv(UINT64_C(14695981039346656037), state, st->size), d->types, d->state_type, state);
+}
+
+/* Sends one request and appends the raw reply under key. */
+static bool request(patch_run_t *r, al_host_t *h, const char *key, const char *method, const char *params)
+{
+    size_t n = strlen(method) + strlen(params) + 64;
+    char *text = malloc(n);
+    if (!text) return false;
+    snprintf(text, n, "{\"v\":1,\"id\":1,\"method\":\"%s\",\"params\":%s}", method, params);
+    al_json_doc_t doc = {0};
+    bool ok = al_json_parse(&doc, text, strlen(text), NULL);
+    free(text);
+    if (!ok) {
+        r->error = "patch parameters are not a JSON object";
+        return false;
+    }
+    al_json_t reply = {0};
+    al_host_request(h, &doc, al_json_root(&doc), &reply);
+    al_json_doc_destroy(&doc);
+    ok = al_json_data(&reply) && al_json_key(&r->out, key) &&
+         al_json_raw(&r->out, al_json_data(&reply), al_json_size(&reply));
+    al_json_destroy(&reply);
+    return ok;
+}
+
+static bool hex_digest(al_json_t *j, const char *key, uint64_t v)
+{
+    char buf[17];
+    snprintf(buf, sizeof buf, "%016llx", (unsigned long long)v);
+    return al_json_key(j, key) && al_json_string(j, buf);
+}
+
+static void *patch_thread(void *arg)
+{
+    patch_run_t *r = arg;
+    al_host_config_t cfg;
+    al_host_config_init(&cfg);
+    cfg.so_path = r->base_so;
+    cfg.gen_dir = r->gen_dir;
+    cfg.tick_ms = 16;
+    cfg.step_deadline_ms = r->deadline_ms;
+    cfg.mem_limit = r->mem_limit;
+    al_json_t err = {0};
+    al_host_t *h = al_host_create(&cfg, &err);
+    al_json_t *j = &r->out;
+    bool ok = al_json_object_begin(j);
+    if (!h) {
+        ok = ok && al_json_key(j, "create") &&
+             (al_json_data(&err) ? al_json_raw(j, al_json_data(&err), al_json_size(&err)) : al_json_null(j)) &&
+             al_json_object_end(j);
+        al_json_destroy(&err);
+        if (!ok) r->error = "cannot encode the result";
+        return NULL;
+    }
+    al_json_destroy(&err);
+    for (unsigned long i = 0; i < r->ticks; i++) al_host_tick(h);
+    ok = ok && request(r, h, "before", "state", STATE_PARAMS) && al_json_key(j, "patches") && al_json_array_begin(j);
+    for (int i = 0; ok && i < r->count; i++) {
+        const al_cell_descriptor_t *d = al_host_active_descriptor(h);
+        const void *old = al_host_live_state(h);
+        uint64_t before = digest(d, old);
+        ok = al_json_object_begin(j) && request(r, h, "reply", "patch", r->params[i]);
+        /* The pre-patch state is still mapped when it is live (rejected, rolled back, or a
+         * code-only swap that uses it in place) or when a migration superseded it: it is then
+         * the retained snapshot (cfg.snapshots == 1). A rolled-back code-only swap restores its
+         * clone and frees the state it used, so there is nothing to compare. */
+        bool live = al_host_live_state(h) == old;
+        const al_cell_descriptor_t *now = al_host_active_descriptor(h);
+        ok = ok && hex_digest(j, "old_digest_before", before);
+        if (live || (now != d && now->migrate)) ok = ok && hex_digest(j, "old_digest_after", digest(d, old));
+        else ok = ok && al_json_key(j, "old_digest_after") && al_json_null(j);
+        ok = ok && al_json_key(j, "old_state_is_live") && al_json_bool(j, live) && request(r, h, "state", "state", STATE_PARAMS);
+        if (ok && r->after[i]) {
+            for (unsigned long k = 0; k < r->after[i]; k++) al_host_tick(h);
+            ok = request(r, h, "state_later", "state", STATE_PARAMS);
+        }
+        ok = ok && al_json_key(j, "generation") && al_json_u64(j, al_host_generation(h)) &&
+             al_json_key(j, "status") && al_json_u64(j, (uint64_t)al_host_status(h)) && al_json_object_end(j);
+    }
+    ok = ok && al_json_array_end(j) && al_json_object_end(j);
+    if (!ok && !r->error) r->error = "cannot encode the result";
+    al_host_destroy(h);
+    return NULL;
+}
+
+static int patch_main(patch_run_t *r)
+{
+    const char *tmp = getenv("TMPDIR");
+    snprintf(r->gen_dir, sizeof r->gen_dir, "%s/mini_host-gen-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    if (!mkdtemp(r->gen_dir)) return fail("gen_dir", strerror(errno));
+    int rc = al_host_run_cell_thread(0, patch_thread, r, NULL);
+    rmdir(r->gen_dir);
+    if (rc) return fail("thread", strerror(rc));
+    if (r->error) {
+        al_json_destroy(&r->out);
+        return fail("patch", r->error);
+    }
+    fwrite(al_json_data(&r->out), 1, al_json_size(&r->out), stdout);
+    fputc('\n', stdout);
+    al_json_destroy(&r->out);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     run_t r = {.ticks = 1, .dt = 0.016, .invariant = -1};
+    static patch_run_t pr;
+    bool ticks_given = false;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         const char *next = i + 1 < argc ? argv[i + 1] : NULL;
-        if (!strcmp(a, "--ticks") && next) { r.ticks = strtoul(next, NULL, 10); i++; }
+        if (!strcmp(a, "--patch") && next) {
+            if (pr.count == MAX_PATCHES) return fail("usage", "too many --patch");
+            pr.params[pr.count++] = next;
+            i++;
+        }
+        else if (!strcmp(a, "--after") && next && pr.count) { pr.after[pr.count - 1] = strtoul(next, NULL, 10); i++; }
+        else if (!strcmp(a, "--ticks") && next) { r.ticks = strtoul(next, NULL, 10); ticks_given = true; i++; }
         else if (!strcmp(a, "--deadline-ms") && next) { r.deadline_ms = (unsigned)strtoul(next, NULL, 10); i++; }
         else if (!strcmp(a, "--dt") && next) { r.dt = strtod(next, NULL); i++; }
         else if (!strcmp(a, "--mem-limit") && next) { r.mem_limit = strtoul(next, NULL, 10); i++; }
@@ -252,6 +434,13 @@ int main(int argc, char **argv)
         else return fail("usage", a);
     }
     if (!r.so_path) return fail("usage", "mini_host CELL.so [--ticks N] [--deadline-ms N] [--dt S] [--poke OFF=V] [--wait]");
+    if (pr.count) {
+        pr.base_so = r.so_path;
+        pr.ticks = ticks_given ? r.ticks : 0;
+        pr.deadline_ms = r.deadline_ms;
+        pr.mem_limit = r.mem_limit;
+        return patch_main(&pr);
+    }
 
     void *dl = dlopen(r.so_path, RTLD_NOW | RTLD_LOCAL);
     if (!dl) return fail("dlopen", dlerror());
