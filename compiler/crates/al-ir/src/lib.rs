@@ -134,7 +134,7 @@ codes![
     (E_OPTION_ELEM_NOT_COPY, "Owned option payload", "Option payloads must be Copy.", "Option<Arena<u32>>", "Use a Copy payload."),
     (E_ARRAY_LEN_ZERO, "Zero-length array", "Inline arrays require at least one element.", "[u8; 0]", "Use a positive length."),
     (E_STR_NOT_STORABLE, "String is not storable", "Strings exist only at platform import boundaries.", "struct S { x: str }", "Remove the stored string."),
-    (E_TARGET_UNSUPPORTED, "Unsupported layout", "The ABI cannot represent this target or layout.", "[u64; 4294967296]", "Use an ABI 1 LP64 target and representable layout sizes."),
+    (E_TARGET_UNSUPPORTED, "Unsupported target, build profile or layout", "The target is not little-endian LP64, the C compiler profile is not qualified, or a layout exceeds the ABI size limit.", "[u64; 4294967296]", "Use a qualified gcc or clang profile and keep layout sizes within the ABI's 32-bit limit."),
     (E_PATCH_HASH_MISMATCH, "Old type hash mismatch", "The supplied hash does not identify this base type.", "migrate S#deadbeef -> S (old) { return old; }", "Use the type hash from the base program."),
     (E_MIGRATE_UNKNOWN_TYPE, "Old type not found", "The migration references a type absent from the base program.", "migrate Missing#12345678 -> S (old) { return old; }", "Name a type in the base manifest."),
     (E_MIGRATE_ONLY_SYNTAX, "Expected migration", "A migration context requires a migrate declaration.", "migrate(in old.x)", "Use old-type references and sub-migrations inside a migrate block."),

@@ -199,7 +199,10 @@ static const unsigned char golden_payload[PAYLOAD_LEN] = {
 };
 
 /* Payload offsets used by the negative fixtures. */
-enum { P_TAG = 12, P_SLOTS_HIGH = 21, P_SLOT2_LINK = 47 };
+enum {
+    P_TAG = 12, P_SLOTS_HIGH = 21, P_SLOTS_FREE_HEAD = 25, P_SLOTS_GENS = 29,
+    P_SLOT0_GEN = 29, P_SLOT0_LINK = 33, P_SLOT1_GEN = 37, P_SLOT2_LINK = 47, P_SLOT3_GEN = 51
+};
 
 static void golden_expected(unsigned char out[GOLDEN_LEN])
 {
@@ -316,26 +319,34 @@ static void check_live_unchanged(const unsigned char *expected)
     CHECK(live_check.len == GOLDEN_LEN && !memcmp(live_check.data, expected, GOLDEN_LEN));
 }
 
-/* Decoding must fail with code; with alloc_free, before any allocation. */
-static void expect_fail_at(int line, const unsigned char *data, size_t len,
-                           const al_alstate_anchor_t *expect, const char *code, bool alloc_free)
+/* Decoding with types[type] must fail with code after at most max_allocs native
+ * allocations (UINT32_MAX: any number). label names the case in the report. */
+static void expect_reject_at(int line, const char *label, const al_type_desc_t *types,
+                             uint32_t type, const unsigned char *data, size_t len,
+                             const al_alstate_anchor_t *expect, const char *code,
+                             uint32_t max_allocs)
 {
     hook_t h = {.deny = UINT32_MAX};
     al_alstate_decode_opts_t opts = {.may_alloc = hook, .user = &h};
     void *state;
     al_domain_t *domain;
     al_alstate_error_t err = {0};
-    bool ok = decode_mem(data, len, expect, golden_types, G_ROOT, &opts, &state, &domain, &err);
-    if (ok || !err.code || strcmp(err.code, code) || (alloc_free && h.calls)) {
-        fprintf(stderr, "%s:%d: expected %s (alloc_free %d), got %s (%s), %u allocations\n",
-                __FILE__, line, code, alloc_free, ok ? "success" : err.code,
-                err.reason ? err.reason : "", h.calls);
+    bool ok = decode_mem(data, len, expect, types, type, &opts, &state, &domain, &err);
+    if (ok || !err.code || strcmp(err.code, code) || h.calls > max_allocs) {
+        fprintf(stderr, "%s:%d: [%s] expected %s (at most %u allocations), got %s (%s), "
+                "%u allocations\n", __FILE__, line, label, code, max_allocs,
+                ok ? "success" : err.code, err.reason ? err.reason : "", h.calls);
         ++failures;
     }
     if (ok) al_domain_destroy(domain);
 }
+#define EXPECT_REJECT(label, types, type, data, len, expect, code, max_allocs) \
+    expect_reject_at(__LINE__, label, types, type, data, len, expect, code, max_allocs)
+
+/* Decoding the golden types must fail with code; with alloc_free, before any allocation. */
 #define EXPECT_FAIL(data, len, expect, code, alloc_free) \
-    expect_fail_at(__LINE__, data, len, expect, code, alloc_free)
+    expect_reject_at(__LINE__, "golden", golden_types, G_ROOT, data, len, expect, code, \
+                     (alloc_free) ? 0 : UINT32_MAX)
 
 static void check_restored_allocations(golden_t *g, al_domain_t *d)
 {
@@ -476,7 +487,7 @@ static void test_negative(void)
     f[GOLDEN_LEN] = 0;
     EXPECT_FAIL(f, GOLDEN_LEN + 1, &anchor, "E_CHECKPOINT_INVALID", true);
 
-    /* With a recomputed CRC: option tag 2, high NIL, broken free lists. */
+    /* With a recomputed CRC: option tag 2, high NIL. */
     memcpy(f, good, GOLDEN_LEN);
     f[PAYLOAD_OFF + P_TAG] = 2;
     fix_crc(f, GOLDEN_LEN);
@@ -485,13 +496,7 @@ static void test_negative(void)
     put_le(f + PAYLOAD_OFF + P_SLOTS_HIGH, AL_ARENA_NIL, 4);
     fix_crc(f, GOLDEN_LEN);
     EXPECT_FAIL(f, GOLDEN_LEN, &anchor, "E_CHECKPOINT_INVALID", false);
-    static const uint32_t links[] = {2, 1, 3, 4, AL_ARENA_NIL};
-    for (size_t i = 0; i < sizeof(links) / sizeof(links[0]); i++) {
-        memcpy(f, good, GOLDEN_LEN);
-        put_le(f + PAYLOAD_OFF + P_SLOT2_LINK, links[i], 4);
-        fix_crc(f, GOLDEN_LEN);
-        EXPECT_FAIL(f, GOLDEN_LEN, &anchor, "E_CHECKPOINT_INVALID", false);
-    }
+    /* Broken free lists, one labelled case each: test_codec_reject. */
 
     /* Bad magic, other target (in the file or in the expectation). */
     memcpy(f, good, GOLDEN_LEN);
@@ -837,6 +842,313 @@ static void test_mutations(void)
     CHECK(decoded > 0 && rejected > 0);
 }
 
+/* ---- 8. Semantic rejection with a valid CRC (coverage row codec.reject) --------- */
+
+typedef struct {
+    const char *label;
+    size_t at;      /* payload offset of the u32 to overwrite */
+    uint32_t value;
+    uint32_t max_allocs;
+} patch_u32_t;
+
+static void reject_golden_patches(const patch_u32_t *cases, size_t n)
+{
+    unsigned char good[GOLDEN_LEN], f[GOLDEN_LEN];
+    golden_expected(good);
+    al_alstate_anchor_t anchor = golden_anchor();
+    for (size_t i = 0; i < n; i++) {
+        memcpy(f, good, GOLDEN_LEN);
+        put_le(f + PAYLOAD_OFF + cases[i].at, cases[i].value, 4);
+        fix_crc(f, GOLDEN_LEN);
+        EXPECT_REJECT(cases[i].label, golden_types, G_ROOT, f, GOLDEN_LEN, &anchor,
+                      "E_CHECKPOINT_INVALID", cases[i].max_allocs);
+    }
+}
+
+static uint32_t get_u32(const unsigned char *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static void test_codec_reject(void)
+{
+    /* Golden layout the cases rely on: slots has high 4, free list 2 -> 0 -> NIL,
+     * slot 1 occupied, slot 3 retired. */
+    unsigned char good[GOLDEN_LEN];
+    golden_expected(good);
+    const unsigned char *gp = good + PAYLOAD_OFF;
+    CHECK(get_u32(gp + P_SLOTS_HIGH) == 4 && get_u32(gp + P_SLOTS_FREE_HEAD) == 2);
+    CHECK(get_u32(gp + P_SLOT0_GEN) == 2 && get_u32(gp + P_SLOT0_LINK) == AL_ARENA_NIL);
+    CHECK(get_u32(gp + P_SLOT1_GEN) == 3 && get_u32(gp + P_SLOT2_LINK) == 0);
+    CHECK(get_u32(gp + P_SLOT3_GEN) == RETIRED);
+
+    /* high against the bytes left after the arena header: each slot carries at
+     * least its 4-byte generation, so high may not exceed remaining / 4. Above
+     * that bound the decoder rejects before allocating the arena buffers (only
+     * the root block, allocation 0, exists). */
+    const uint32_t remaining = PAYLOAD_LEN - P_SLOTS_GENS;
+    const patch_u32_t high_cases[] = {
+        {"codec.reject/arena-high-NIL", P_SLOTS_HIGH, AL_ARENA_NIL, 1},
+        {"codec.reject/arena-high-beyond-generations (remaining/4 + 1)", P_SLOTS_HIGH,
+         remaining / 4 + 1, 1},
+        {"codec.reject/arena-high-beyond-generations (0x7fffffff)", P_SLOTS_HIGH, 0x7fffffffu, 1},
+        {"codec.reject/arena-high-beyond-generations (RETIRED)", P_SLOTS_HIGH, RETIRED, 1},
+        /* At the bound the header check passes; the slots are then truncated. */
+        {"codec.reject/arena-high-at-bound-truncated (remaining/4)", P_SLOTS_HIGH,
+         remaining / 4, UINT32_MAX},
+    };
+    reject_golden_patches(high_cases, sizeof(high_cases) / sizeof(high_cases[0]));
+
+    const patch_u32_t gen_cases[] = {
+        {"codec.reject/gen-0-below-high (reusable slot 0)", P_SLOT0_GEN, 0, UINT32_MAX},
+        {"codec.reject/gen-NIL-below-high (reusable slot 0)", P_SLOT0_GEN, AL_ARENA_NIL, UINT32_MAX},
+        {"codec.reject/gen-0-below-high (occupied slot 1)", P_SLOT1_GEN, 0, UINT32_MAX},
+        {"codec.reject/gen-NIL-below-high (occupied slot 1)", P_SLOT1_GEN, AL_ARENA_NIL, UINT32_MAX},
+        {"codec.reject/gen-0-below-high (retired slot 3)", P_SLOT3_GEN, 0, UINT32_MAX},
+        {"codec.reject/gen-NIL-below-high (retired slot 3)", P_SLOT3_GEN, AL_ARENA_NIL, UINT32_MAX},
+    };
+    reject_golden_patches(gen_cases, sizeof(gen_cases) / sizeof(gen_cases[0]));
+
+    const patch_u32_t link_cases[] = {
+        {"codec.reject/free-link-cycle (slot 2 -> 2)", P_SLOT2_LINK, 2, UINT32_MAX},
+        {"codec.reject/free-link-cycle (2 -> 0 -> 2)", P_SLOT0_LINK, 2, UINT32_MAX},
+        {"codec.reject/free-link-omitted (slot 2 -> NIL skips slot 0)", P_SLOT2_LINK,
+         AL_ARENA_NIL, UINT32_MAX},
+        {"codec.reject/free-link-omitted (free_head NIL)", P_SLOTS_FREE_HEAD, AL_ARENA_NIL,
+         UINT32_MAX},
+        {"codec.reject/free-link-omitted (free_head 0 skips slot 2)", P_SLOTS_FREE_HEAD, 0,
+         UINT32_MAX},
+        {"codec.reject/free-link-out-of-range (slot 2 -> high)", P_SLOT2_LINK, 4, UINT32_MAX},
+        {"codec.reject/free-link-out-of-range (slot 2 -> 0xfffffff0)", P_SLOT2_LINK, 0xfffffff0u,
+         UINT32_MAX},
+        {"codec.reject/free-link-out-of-range (free_head high)", P_SLOTS_FREE_HEAD, 4, UINT32_MAX},
+        {"codec.reject/free-link-occupied (slot 2 -> occupied 1)", P_SLOT2_LINK, 1, UINT32_MAX},
+        {"codec.reject/free-link-occupied (free_head occupied 1)", P_SLOTS_FREE_HEAD, 1,
+         UINT32_MAX},
+        {"codec.reject/free-link-retired (slot 2 -> retired 3)", P_SLOT2_LINK, 3, UINT32_MAX},
+        {"codec.reject/free-link-retired (free_head retired 3)", P_SLOTS_FREE_HEAD, 3, UINT32_MAX},
+    };
+    reject_golden_patches(link_cases, sizeof(link_cases) / sizeof(link_cases[0]));
+
+    /* Bools and enums: the rich state. Payload offsets: on (bool) at 0, then
+     * inner (15 + 23 + 12 bytes), then items[i] of 13 bytes each (flag, color,
+     * handle). */
+    enum { RP_ON = 0, RP_ITEM0 = 1 + 15 + 23 + 12, RP_ITEM_LEN = 1 + 4 + 8 };
+    al_domain_t *d = al_domain_create(0);
+    CHECK(d != NULL);
+    if (!d) return;
+    rich_t s;
+    build_rich(d, &s);
+    al_alstate_anchor_t anchor = {"riscv64gc-unknown-linux-gnu", 42, 9, 123456789, hash3, hash1};
+    al_alstate_error_t err;
+    buf_t file = {0};
+    CHECK(encode(rich_types, R_ROOT, &s, &anchor, &file, &err));
+    const size_t pay = 8 + 2 + strlen(anchor.target) + 24 + 128 + 8;
+    unsigned char *f = malloc(file.len);
+    CHECK(f != NULL && file.len > pay + RP_ITEM0 + 2 * RP_ITEM_LEN);
+    if (f && file.len > pay + RP_ITEM0 + 2 * RP_ITEM_LEN) {
+        const unsigned char *rp = file.data + pay;
+        CHECK(rp[RP_ON] == 1);                                       /* s.on */
+        CHECK(rp[RP_ITEM0] == 0 && get_u32(rp + RP_ITEM0 + 1) == 0); /* items[0] */
+        CHECK(rp[RP_ITEM0 + RP_ITEM_LEN] == 1 &&                     /* items[1] */
+              get_u32(rp + RP_ITEM0 + RP_ITEM_LEN + 1) == 1);
+        static const struct { const char *label; size_t at; unsigned width; uint32_t value;
+                              uint32_t max_allocs; } cases[] = {
+            {"codec.reject/bool-not-0-or-1 (root bool = 2)", RP_ON, 1, 2, 1},
+            {"codec.reject/bool-not-0-or-1 (root bool = 0xff)", RP_ON, 1, 0xff, 1},
+            {"codec.reject/bool-not-0-or-1 (items[0].flag = 2)", RP_ITEM0, 1, 2, 1},
+            {"codec.reject/enum-discriminant-out-of-range (= count)", RP_ITEM0 + 1, 4, 3, 1},
+            {"codec.reject/enum-discriminant-out-of-range (0xffffffff)", RP_ITEM0 + 1, 4,
+             UINT32_MAX, 1},
+            {"codec.reject/enum-discriminant-out-of-range (0x101)", RP_ITEM0 + 1, 4, 0x101, 1},
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            memcpy(f, file.data, file.len);
+            put_le(f + pay + cases[i].at, cases[i].value, cases[i].width);
+            fix_crc(f, file.len);
+            EXPECT_REJECT(cases[i].label, rich_types, R_ROOT, f, file.len, &anchor,
+                          "E_CHECKPOINT_INVALID", cases[i].max_allocs);
+        }
+        /* Controls: the largest valid values decode. */
+        static const struct { size_t at; unsigned width; uint32_t value; } valid[] = {
+            {RP_ON, 1, 0}, {RP_ITEM0, 1, 1}, {RP_ITEM0 + 1, 4, 2},
+        };
+        for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); i++) {
+            memcpy(f, file.data, file.len);
+            put_le(f + pay + valid[i].at, valid[i].value, valid[i].width);
+            fix_crc(f, file.len);
+            void *state;
+            al_domain_t *dd;
+            CHECK(decode_mem(f, file.len, &anchor, rich_types, R_ROOT, NULL, &state, &dd, &err));
+            if (dd) al_domain_destroy(dd);
+        }
+    }
+    free(f);
+    free(file.data);
+    al_domain_destroy(d);
+}
+
+/* ---- 9. Capacity sizing and candidate disposal (codec.allocate-gate) ------------ */
+
+typedef struct { al_arena_t a; } cap_root_t;
+enum { C_U16, C_ARENA, C_ROOT, C_N };
+static const al_field_desc_t cap_fields[] = {FIELD(cap_root_t, a, C_ARENA)};
+static const al_type_desc_t cap_types[C_N] = {
+    [C_U16] = SCALAR(AL_K_U16, uint16_t),
+    [C_ARENA] = {.kind = AL_K_ARENA, .size = sizeof(al_arena_t), .align = 8, .elem = C_U16},
+    [C_ROOT] = STRUCT(cap_root_t, cap_fields, 0),
+};
+
+/* An arena of high occupied u16 slots in a source buffer of src_cap slots (the
+ * source capacity is not on the wire and must not influence the decoded one). */
+static void check_capacity(al_domain_t *d, uint32_t high, uint32_t src_cap, uint32_t want_cap)
+{
+    char label[96];
+    snprintf(label, sizeof(label), "codec.allocate-gate/capacity (high %u -> cap %u)", high,
+             want_cap);
+    cap_root_t src;
+    al_arena_init_in(&src.a, sizeof(uint16_t), _Alignof(uint16_t));
+    al_arena_t *a = &src.a;
+    a->cap = src_cap;
+    a->slots = al_domain_alloc(d, (size_t)src_cap * a->stride, a->align);
+    a->gens = al_domain_alloc(d, (size_t)src_cap * sizeof(uint32_t), _Alignof(uint32_t));
+    CHECK(a->slots && a->gens);
+    if (!a->slots || !a->gens) return;
+    memset(a->gens, 0, (size_t)src_cap * sizeof(uint32_t));
+    for (uint32_t i = 0; i < high; i++) {
+        uint16_t v = (uint16_t)(0x700 + i);
+        a->gens[i] = 1;
+        memcpy(al_arena_slot(a, i), &v, sizeof(v));
+    }
+    a->high = a->len = high;
+    const char *why = NULL;
+    CHECK(al_reflect_validate(cap_types, C_ROOT, &src, &why));
+
+    al_alstate_anchor_t anchor = golden_anchor();
+    al_alstate_error_t err;
+    buf_t file = {0};
+    CHECK(encode(cap_types, C_ROOT, &src, &anchor, &file, &err));
+    hook_t h = {.deny = UINT32_MAX};
+    al_alstate_decode_opts_t opts = {.may_alloc = hook, .user = &h};
+    void *state = NULL;
+    al_domain_t *dd = NULL;
+    bool ok = decode_mem(file.data, file.len, &anchor, cap_types, C_ROOT, &opts, &state, &dd,
+                         &err);
+    const al_arena_t *r = ok ? &((const cap_root_t *)state)->a : NULL;
+    bool good = ok && r->cap == want_cap && r->high == high && r->len == high &&
+                r->free_head == AL_ARENA_NIL && r->stride == 4;
+    if (good && want_cap == 0) {
+        good = r->slots == NULL && r->gens == NULL && h.calls == 1 &&
+               al_domain_count(dd) == 1 && al_domain_bytes(dd) == sizeof(cap_root_t);
+    } else if (good) {
+        size_t buf = (size_t)want_cap * 4;
+        good = r->slots && r->gens && h.calls == 3 && h.sizes[0] == sizeof(cap_root_t) &&
+               h.sizes[1] == buf && h.sizes[2] == buf && al_domain_count(dd) == 3 &&
+               al_domain_bytes(dd) == sizeof(cap_root_t) + 2 * buf;
+        for (uint32_t i = 0; good && i < want_cap; i++) {
+            uint16_t v = 0;
+            if (i < high) memcpy(&v, al_arena_slot(r, i), sizeof(v));
+            good = i < high ? r->gens[i] == 1 && v == 0x700 + i : r->gens[i] == 0;
+        }
+    }
+    if (!good) {
+        fprintf(stderr, "%s:%d: [%s] failed: ok %d, cap %u, high %u, %u allocations\n",
+                __FILE__, __LINE__, label, ok, r ? r->cap : 0, r ? r->high : 0, h.calls);
+        ++failures;
+    }
+    if (dd) al_domain_destroy(dd);
+    free(file.data);
+}
+
+/* A failed decode returns NULL outputs (decode_mem checks), E_OOM, and leaves
+ * the caller's domain untouched. The candidate domain is destroyed inside the
+ * decoder; that every candidate allocation is released is proven by the
+ * LeakSanitizer run of `make asan`, which fails on any leaked block. */
+static void expect_oom_at(int line, const char *label, const al_type_desc_t *types, uint32_t type,
+                          const buf_t *file, const al_alstate_anchor_t *anchor, size_t mem_limit,
+                          uint32_t deny, uint32_t want_calls, al_domain_t *live_domain)
+{
+    size_t bytes = al_domain_bytes(live_domain), count = al_domain_count(live_domain);
+    hook_t h = {.deny = deny};
+    al_alstate_decode_opts_t opts = {.mem_limit = mem_limit, .may_alloc = hook, .user = &h};
+    void *state;
+    al_domain_t *dd;
+    al_alstate_error_t err = {0};
+    bool ok = decode_mem(file->data, file->len, anchor, types, type, &opts, &state, &dd, &err);
+    if (ok || !err.code || strcmp(err.code, "E_OOM") || state || dd || h.calls != want_calls ||
+        al_domain_bytes(live_domain) != bytes || al_domain_count(live_domain) != count) {
+        fprintf(stderr, "%s:%d: [%s] expected E_OOM after %u allocation attempts, got %s, %u\n",
+                __FILE__, line, label, want_calls, ok ? "success" : err.code, h.calls);
+        ++failures;
+    }
+    if (ok) al_domain_destroy(dd);
+}
+#define EXPECT_OOM(label, types, type, file, anchor, limit, deny, calls, live) \
+    expect_oom_at(__LINE__, label, types, type, file, anchor, limit, deny, calls, live)
+
+static void test_allocate_gate(void)
+{
+    al_domain_t *d = al_domain_create(0);
+    CHECK(d != NULL);
+    if (!d) return;
+    check_capacity(d, 0, 8, 0);
+    check_capacity(d, 1, 64, 8);
+    check_capacity(d, 8, 64, 8);
+    check_capacity(d, 9, 64, 16);
+    check_capacity(d, 16, 64, 16);
+    check_capacity(d, 17, 64, 32);
+
+    /* Golden: root, slots, gens. */
+    al_alstate_anchor_t anchor = golden_anchor();
+    al_alstate_error_t err;
+    unsigned char good[GOLDEN_LEN];
+    golden_expected(good);
+    build_golden(d, &live);
+    const buf_t golden = {good, GOLDEN_LEN, GOLDEN_LEN};
+    const size_t charge = sizeof(golden_t) + 8 * 4 + 8 * 4;
+    EXPECT_OOM("codec.allocate-gate/golden-quota-one-byte-under", golden_types, G_ROOT, &golden,
+               &anchor, charge - 1, UINT32_MAX, 2, d);
+    EXPECT_OOM("codec.allocate-gate/golden-second-arena-buffer-fails", golden_types, G_ROOT,
+               &golden, &anchor, 0, 2, 3, d);
+    check_live_unchanged(good);
+
+    /* Rich: root, numbers (slots, gens), things (slots, gens). Measure the full
+     * charge from a successful decode, then fail one byte under it and on the
+     * second buffer of the second arena, after four allocations succeeded. */
+    rich_t s;
+    build_rich(d, &s);
+    al_alstate_anchor_t ranchor = {"riscv64gc-unknown-linux-gnu", 42, 9, 123456789, hash3, hash1};
+    buf_t file = {0};
+    CHECK(encode(rich_types, R_ROOT, &s, &ranchor, &file, &err));
+    void *state = NULL;
+    al_domain_t *dd = NULL;
+    size_t full = 0;
+    CHECK(decode_mem(file.data, file.len, &ranchor, rich_types, R_ROOT, NULL, &state, &dd, &err));
+    if (dd) {
+        CHECK(al_domain_count(dd) == 5);
+        full = al_domain_bytes(dd);
+        al_domain_destroy(dd);
+    }
+    CHECK(full > sizeof(rich_t));
+    EXPECT_OOM("codec.allocate-gate/rich-quota-one-byte-under", rich_types, R_ROOT, &file,
+               &ranchor, full - 1, UINT32_MAX, 4, d);
+    EXPECT_OOM("codec.allocate-gate/rich-second-buffer-of-second-arena-fails", rich_types,
+               R_ROOT, &file, &ranchor, 0, 4, 5, d);
+    EXPECT_OOM("codec.allocate-gate/rich-second-buffer-of-first-arena-fails", rich_types, R_ROOT,
+               &file, &ranchor, 0, 2, 3, d);
+    /* The exact charge is enough. */
+    {
+        al_alstate_decode_opts_t opts = {.mem_limit = full};
+        CHECK(decode_mem(file.data, file.len, &ranchor, rich_types, R_ROOT, &opts, &state, &dd,
+                         &err));
+        if (dd) al_domain_destroy(dd);
+    }
+    free(file.data);
+    free(live_check.data);
+    live_check = (buf_t){0};
+    al_domain_destroy(d);
+}
+
 int main(void)
 {
     memset(hash1, '1', 64);
@@ -849,6 +1161,8 @@ int main(void)
     test_quota();
     test_round_trip();
     test_mutations();
+    test_codec_reject();
+    test_allocate_gate();
 #if defined(__LP64__) && defined(__x86_64__) && defined(__linux__) && defined(__gnu_linux__)
     CHECK(al_alstate_host_target() && !strcmp(al_alstate_host_target(), target));
 #else

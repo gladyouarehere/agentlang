@@ -151,9 +151,10 @@ fn patch_manifest_carries_plan_without_changing_ir() {
     assert_eq!(patched.ir_json, unchanged.ir_json);
     assert_eq!(patched.ir_hash, unchanged.ir_hash);
     let bytes = emit_manifest(&patched.manifest).unwrap();
-    let patch = parse_manifest(&bytes).unwrap();
-    assert_eq!(patch.base_ir_hash.as_deref(), Some(lineage.base_ir_hash.as_str()));
-    assert_eq!(patch.migration, lineage.migration);
+    let mut patch = parse_manifest(&bytes).unwrap();
+    assert_eq!(patch.base_ir_hash.take().as_deref(), Some(lineage.base_ir_hash.as_str()));
+    assert_eq!(patch.migration.take(), lineage.migration);
+    assert_eq!(patch, unchanged.manifest);
     let value: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(value["migration"]["plan"], json!([
         {"from_type": "State", "from": state, "to_type": "State", "to": state, "kind": "user"},

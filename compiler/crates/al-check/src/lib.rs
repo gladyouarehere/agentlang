@@ -398,7 +398,7 @@ codes![
     (E_DIV_ZERO_CONST, "Constant division by zero", "The divisor of / or % is a constant zero, which would always trap.", "x / 0", "Divide by a nonzero value."),
     (E_INDEX_OOB_CONST, "Constant index out of bounds", "A constant array index is not below the array length.", "let a: [i64; 2] = [0; 2]; a[2]", "Use an index below the length."),
     (E_LITERAL_RANGE, "Literal out of range", "The literal has no value of its type; a negated literal is checked as one constant.", "let x: u8 = 256;", "Use a literal that fits or a wider type."),
-    (E_INTERNAL, "Invalid compiler state", "The compiler could not encode or reconstruct the verified program.", "A live IR without a complete cell manifest.", "Report this with the base IR and patch; no update was produced."),
+    (E_INTERNAL, "Invalid compiler state", "The compiler could not reconstruct, encode or generate code for the program it received.", "A live IR without a complete cell manifest.", "Run agentlang check first. If it passes, report the failure with the source or base IR and patch."),
     (E_PATCH_CELL_MISMATCH, "Wrong patch target", "The patch must name the running cell.", "cell c { state: S; } / patch d base #12345678 {}", "Retarget the patch or select the correct process."),
     (E_PATCH_STALE_BASE, "Stale patch base", "Another program is running at this target.", "c@12345678 / patch c base #deadbeef {}", "Read the live source before updating the base anchor."),
     (E_APPLY_BASE_REQUIRED, "Apply needs a base", "An edited program must identify the live source it was based on.", "apply counter edited.al", "Pass --base with the ir_hash returned by source --json when you fetched the program."),
