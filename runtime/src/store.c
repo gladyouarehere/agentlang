@@ -1740,7 +1740,7 @@ static bool reinitialize(al_store_t *s, al_host_t *host, const record_t *h, al_h
     if (!al_platform_resolve(d->imports, d->import_count, (const char *const *)h->grants, h->grant_count, slots,
                              &pe)) {
         free(slots);
-        failf(err, pe.code ? pe.code : "E_IMPORT_UNRESOLVED", "import %s cannot be resolved under the stored grants",
+        failf(err, pe.code ? pe.code : "E_IMPORT_UNAVAILABLE", "import %s cannot be resolved under the stored grants",
               pe.name ? pe.name : "?");
         return false;
     }
