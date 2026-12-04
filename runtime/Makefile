@@ -21,9 +21,12 @@ tool_sources := $(wildcard tools/*.c)
 tools := $(patsubst %.c,$(BUILD)/%,$(tool_sources))
 test_sources := $(wildcard tests/test_*.c)
 tests := $(patsubst %.c,$(BUILD)/%,$(test_sources))
+# test_abi again, against the portable overflow fallback of agentlang_rt.h.
+tests += $(if $(filter tests/test_abi.c,$(test_sources)),$(BUILD)/tests/test_abi_portable)
 fixtures := $(patsubst %.c,$(BUILD)/%.so,$(wildcard tests/fixtures/*.c))
 objects := $(rt_objects) $(host:$(BUILD)/agentlang-host=$(BUILD)/src/main.o) \
            $(patsubst %.c,$(BUILD)/%.o,$(tool_sources) $(test_sources))
+objects += $(addsuffix .o,$(filter %/test_abi_portable,$(tests)))
 objects += $(BUILD)/qualification/profile.o $(BUILD)/qualification/services.o $(BUILD)/tests/fixture-main.o
 
 # The production host defines and exports the compiler services that bundles
@@ -49,6 +52,8 @@ objects += $(if $(SANITIZE),$(patsubst %.c,$(BUILD)/host/%.o,$(rt_sources)))
 all: $(archive) $(host) $(tools) $(profile)
 
 test: all $(tests) $(fixtures) $(fixture_host)
+	@echo "standalone agentlang_rt.h ($(CC))"; \
+	printf '#include "agentlang_rt.h"\n' | $(CC) $(CPPFLAGS) -Iinclude $(CFLAGS) $(strict_cflags) -x c -c -o /dev/null -
 	@set -e; \
 	export AGENTLANG_BUILD_DIR='$(abspath $(BUILD))' AGENTLANG_HOST='$(abspath $(host))'; \
 	export AGENTLANG_HOST_QUALIFIED='$(if $(wildcard $(profile)),1,0)'; \
@@ -86,6 +91,10 @@ $(BUILD)/host/%.o: %.c Makefile
 	@mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) -Iinclude $(CFLAGS) $(strict_cflags) -pthread $(SANITIZE) -DAL_SANITIZED_SERVICES $(object_cflags) \
 		-MMD -MP -c $< -o $@
+$(BUILD)/tests/test_abi_portable.o: tests/test_abi.c Makefile
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) -Iinclude $(CFLAGS) $(strict_cflags) -pthread $(SANITIZE) -DAL_FORCE_PORTABLE_OVERFLOW \
+		-MMD -MP -c $< -o $@
 $(BUILD)/%.o: %.c Makefile
 	@mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) -Iinclude $(CFLAGS) $(strict_cflags) -pthread $(SANITIZE) $(object_cflags) -MMD -MP -c $< -o $@
@@ -114,6 +123,8 @@ $(BUILD)/tests/fixture-main.o: src/main.c Makefile
 $(fixture_host): $(BUILD)/tests/fixture-main.o $(archive)
 	$(CC) $(LDFLAGS) $(SANITIZE) -Wl,-z,now -o $@ $^ $(LDLIBS) $(runtime_libs)
 endif
+
+$(BUILD)/tests/test_guard: private override LDFLAGS += -Wl,--wrap=pthread_mutex_lock
 
 ifneq ($(strip $(tools) $(tests)),)
 $(tools) $(tests): %: %.o $(archive)

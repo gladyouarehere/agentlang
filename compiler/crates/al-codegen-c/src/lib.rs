@@ -57,20 +57,10 @@ impl std::fmt::Display for CodegenError {
 
 impl std::error::Error for CodegenError {}
 
-macro_rules! codes {
-    ($(($code:ident, $title:literal, $explanation:literal, $example:literal, $fix:literal)),+ $(,)?) => {
-        pub const DIAG_CODES: &[DiagCodeInfo] = &[$(DiagCodeInfo { code: stringify!($code), title: $title,
-            explanation: $explanation, example: $example, fix_hint: $fix }),+];
-    };
-}
-codes![
-    (E_CC_FAILED, "C compilation failed",
-        "The system C compiler rejected the generated C, the generated object exports or imports symbols outside the contract, or its native stack use could not be bounded for the build profile. Valid programs always compile, so this is a code-generator bug, never an error in the program.",
-        "agentlang build counter.al", "Report the bug with details.output; the program itself needs no change."),
-    (E_TARGET_UNSUPPORTED, "Unsupported build profile",
-        "Bundles are qualified per exact build profile (target triple, C compiler family and flags). The selected C compiler or target is not a qualified profile.",
-        "CC=tcc agentlang build counter.al", "Use gcc or clang for x86_64-unknown-linux-gnu with the standard flags."),
-    (E_INTERNAL, "Internal code-generator error",
-        "The code generator met an input it cannot handle, for example a program that was not verified first.",
-        "generate an unchecked program", "Run agentlang check first; if it passes, report the bug."),
-];
+pub const DIAG_CODES: &[DiagCodeInfo] = &[DiagCodeInfo {
+    code: "E_CC_FAILED",
+    title: "C compilation failed",
+    explanation: "The system C compiler rejected the generated C, the generated object exports or imports symbols outside the contract, or its native stack use could not be bounded for the build profile. Valid programs always compile, so this is a code-generator bug, never an error in the program.",
+    example: "agentlang build counter.al",
+    fix_hint: "Report the bug with details.output; the program itself needs no change.",
+}];

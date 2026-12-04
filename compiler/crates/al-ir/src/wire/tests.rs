@@ -57,6 +57,40 @@ fn slots_follow_the_structured_tree_in_source_preorder() {
 }
 
 #[test]
+fn ir_decoder_rejects_duplicate_json_keys() {
+    let ir = checked("fn f() -> i64 { return 1; }", "", &["i64"]);
+    let encoded = crate::emit(&ir).unwrap();
+    assert_eq!(crate::parse(&encoded).unwrap(), ir);
+    let duplicate = std::str::from_utf8(&encoded).unwrap()
+        .replacen(r#""type":"i64""#, r#""type":"i64","type":"i64""#, 1);
+    assert_eq!(crate::parse(duplicate.as_bytes()).unwrap_err(), "duplicate JSON key");
+}
+
+#[test]
+fn reordering_declarations_or_cell_members_only_changes_program_hash() {
+    let state = "struct S { ready: bool }";
+    let cell = "cell c { state: S; invariant: state.ready; }";
+    let reordered_cell = "cell c { invariant: state.ready; state: S; }";
+    let function = "fn c.ready(in s: S) -> bool { return s.ready; }";
+    let finalize = |items: [&str; 3]| {
+        let ir = checked(&items.join("\n"), "test.al", &["bool", "S", "bool", "S"]);
+        crate::finalize(&ir, None).unwrap()
+    };
+    let original = finalize([state, cell, function]);
+    let mut expected_manifest = original.manifest;
+    for (edit, items) in [
+        ("top-level order", [state, function, cell]),
+        ("cell member order", [state, reordered_cell, function]),
+    ] {
+        let reordered = finalize(items);
+        assert_ne!(reordered.ir_json, original.ir_json, "{edit}");
+        assert_ne!(reordered.ir_hash, original.ir_hash, "{edit}");
+        expected_manifest.ir_hash = reordered.ir_hash;
+        assert_eq!(reordered.manifest, expected_manifest, "{edit}");
+    }
+}
+
+#[test]
 fn body_hashes_have_only_semantic_dependencies() {
     let source = "/// State docs
                   struct State { x: i64, y: i64 }
@@ -70,11 +104,12 @@ fn body_hashes_have_only_semantic_dependencies() {
         "bool", "i64", "State", "i64", "bool", "i64", "i64", "i64", "i64", "i64", "State", "i64", "i64",
     ];
     let original = checked(source, "first.al", types);
+    let original_json = crate::emit(&original).unwrap();
     let hashes = body_hashes(&original).unwrap();
     assert_eq!(hashes.keys().map(String::as_str).collect::<Vec<_>>(), ["@0", "@1", "c.read", "helper"]);
 
     let moved = checked(&source.replace("return 1", "\n\nreturn 1"), "elsewhere.al", types);
-    assert_eq!(crate::emit(&original).unwrap(), crate::emit(&moved).unwrap());
+    assert_eq!(original_json, crate::emit(&moved).unwrap());
 
     for (from, to) in [
         ("State docs", "Other docs"),
@@ -85,7 +120,7 @@ fn body_hashes_have_only_semantic_dependencies() {
         let changed = checked(&source.replace(from, to), "first.al", types);
         assert_eq!(original.signatures, changed.signatures);
         assert_eq!(hashes, body_hashes(&changed).unwrap());
-        assert_ne!(crate::emit(&original).unwrap(), crate::emit(&changed).unwrap());
+        assert_ne!(original_json, crate::emit(&changed).unwrap());
     }
 
     for (from, to, changed_names) in [
@@ -94,6 +129,7 @@ fn body_hashes_have_only_semantic_dependencies() {
         ("x: i64, y: i64", "y: i64, x: i64", &["@0", "c.read"][..]),
     ] {
         let changed = checked(&source.replace(from, to), "first.al", types);
+        assert_ne!(original_json, crate::emit(&changed).unwrap(), "{from} → {to}");
         let changed = body_hashes(&changed).unwrap();
         assert_eq!(changed["@1"], hashes["@1"]);
         for name in ["@0", "c.read", "helper"] {

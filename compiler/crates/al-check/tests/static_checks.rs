@@ -193,6 +193,28 @@ fn every_diagnostic_has_its_position_and_its_fix_removes_it() {
 }
 
 #[test]
+fn source_frame_limit_includes_live_parameters_locals_and_temporaries() {
+    let diagnostics = |temporary_bytes| check(&format!(r#"
+fn take(in temporary: [u8; {temporary_bytes}], a: u8, b: u8) -> u8 {{
+    return temporary[0] + a + b;
+}}
+fn at_limit(left: [u8; 16384], right: [u8; 16384]) -> u8 {{
+    let local: [u8; 16384] = [left[0]; 16384];
+    return take(in [right[0]; {temporary_bytes}], left[0], local[0]);
+}}
+"#));
+
+    // All four arrays have byte alignment. Only the borrowed rvalue needs a temporary.
+    let accepted = diagnostics(16384);
+    assert!(accepted.is_empty(), "{accepted:?}");
+    let rejected = diagnostics(16385);
+    let errs = errors(&rejected);
+    let [error] = errs.as_slice() else { panic!("{rejected:?}") };
+    assert_eq!(error.code, "E_FRAME_TOO_LARGE");
+    assert_eq!(error.details, serde_json::json!({"function":"at_limit", "size":65537, "limit":65536}));
+}
+
+#[test]
 fn fix_texts_are_the_expected_edits() {
     let fixed = |snippet: &str| apply(snippet, errors(&check(snippet))[0]);
     assert!(fixed(NEGATIVE[0].0).contains("x + cast<u8>(y)"));

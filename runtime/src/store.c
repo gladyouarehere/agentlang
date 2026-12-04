@@ -971,8 +971,10 @@ static char *absolute(const char *dir)
     return p;
 }
 
-/* mkdir -p with 0700 for every directory created, each made durable in its parent. */
-static bool make_dirs(const char *dir, al_host_error_t *err)
+/* mkdir -p with 0700 for every directory created, each made durable in its
+ * parent. A directory whose parent sync failed is removed again, so that a
+ * retry creates and syncs it rather than finding it present. */
+static bool make_dirs(al_store_t *s, const char *dir, al_host_error_t *err)
 {
     char *p = strdup(dir);
     if (!p) return failf(err, "E_OOM", "cannot allocate a path");
@@ -986,10 +988,15 @@ static bool make_dirs(const char *dir, al_host_error_t *err)
             char keep = slash[1];
             if (slash == p) slash[1] = '\0';
             else *slash = '\0';
-            ok = sync_dir(p);
+            int m;
+            ok = inject(s, "store.mkdir.dirsync", &m) && after(m, sync_dir(p));
+            int e = errno;
             if (slash == p) slash[1] = keep;
             else *slash = '/';
-            if (!ok) failf(err, "E_STORE_WRITE", "cannot sync the parent of %s: %s", p, strerror(errno));
+            if (!ok) {
+                rmdir(p);
+                failf(err, "E_STORE_WRITE", "cannot sync the parent of %s: %s", p, strerror(e));
+            }
         } else if (errno != EEXIST) {
             ok = failf(err, "E_STORE_WRITE", "cannot create %s: %s", p, strerror(errno));
         }
@@ -1009,8 +1016,11 @@ static bool make_dirs(const char *dir, al_host_error_t *err)
 static bool make_subdir(al_store_t *s, const char *path, al_host_error_t *err)
 {
     if (mkdir(path, 0700) == 0) {
-        if (!sync_dir(s->dir)) return failf(err, "E_STORE_WRITE", "cannot sync %s: %s", s->dir, strerror(errno));
-        return true;
+        int m;
+        if (inject(s, "store.subdir.dirsync", &m) && after(m, sync_dir(s->dir))) return true;
+        int e = errno;
+        rmdir(path); /* a retry creates and syncs it again */
+        return failf(err, "E_STORE_WRITE", "cannot sync %s: %s", s->dir, strerror(e));
     }
     struct stat st;
     if (errno != EEXIST || lstat(path, &st) != 0 || !S_ISDIR(st.st_mode))
@@ -1061,6 +1071,8 @@ al_store_t *al_store_open(const al_store_options_t *opts, al_host_config_t *cfg,
     s->deadline_ms = cfg->step_deadline_ms;
     s->mem_limit = cfg->mem_limit;
     s->target = al_alstate_host_target() ? al_alstate_host_target() : "unknown";
+    s->fault_fn = opts->fault_fn;
+    s->fault_user = opts->fault_user;
     char *cell = NULL, given_ir[HEX + 1] = "";
     bool probed = false;
     if (opts->dir && opts->dir[0]) {
@@ -1086,7 +1098,7 @@ al_store_t *al_store_open(const al_store_options_t *opts, al_host_config_t *cfg,
         al_host_error_str(err, "store_dir", s->dir);
         goto fail;
     }
-    if (!make_dirs(s->dir, err)) goto fail;
+    if (!make_dirs(s, s->dir, err)) goto fail;
     char *lock = fmt_alloc("%s/lock", s->dir);
     s->lock_fd = lock ? open(lock, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600) : -1;
     free(lock);

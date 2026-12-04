@@ -222,6 +222,112 @@ static void grant_contexts(void) {
     al_platform_set_log_sink(NULL, NULL);
 }
 
+/* Resolve every registry import in shuffled orders: slot i holds the provider of
+ * wanted[i], and invoking slot i behaves as that import, whatever its position. */
+static void invoke_resolved(al_ctx_t *ctx, uint32_t i, const char *name, ordered_t *o) {
+    const al_fnptr_t fn = ctx->imports[i];
+    if (strcmp(name, "al_clock_now_ns") == 0) {
+        uint64_t now = ((uint64_t (*)(al_ctx_t *))fn)(ctx);
+        assert(now != 0 && now <= monotonic_ns());
+    } else if (strcmp(name, "al_log_str") == 0) {
+        char text[16];
+        int n = snprintf(text, sizeof text, "str@%u", (unsigned)i);
+        ((void (*)(al_ctx_t *, al_str_t))fn)(ctx, (al_str_t){text, (size_t)n});
+        assert(snprintf(o->text[o->calls], sizeof o->text[0], "str@%u", (unsigned)i) == n);
+        o->len[o->calls++] = (size_t)n;
+    } else if (strcmp(name, "al_log_i64") == 0) {
+        ((void (*)(al_ctx_t *, int64_t))fn)(ctx, -1000 - (int64_t)i);
+        o->len[o->calls] = (size_t)snprintf(o->text[o->calls], sizeof o->text[0], "%d", -1000 - (int)i);
+        ++o->calls;
+    } else if (strcmp(name, "al_log_f64") == 0) {
+        ((void (*)(al_ctx_t *, double))fn)(ctx, (double)i + 0.5);
+        o->len[o->calls] = (size_t)snprintf(o->text[o->calls], sizeof o->text[0], "%u.5", (unsigned)i);
+        ++o->calls;
+    } else {
+        /* 2.25: sqrt 1.5, floor 2, ceil 3 at the import's own width. */
+        const double expect = strncmp(name, "al_sqrt", 7) == 0 ? 1.5
+                            : strncmp(name, "al_floor", 8) == 0 ? 2.0 : 3.0;
+        assert(strncmp(name, "al_sqrt", 7) == 0 || strncmp(name, "al_floor", 8) == 0 ||
+               strncmp(name, "al_ceil", 7) == 0);
+        const size_t len = strlen(name);
+        if (strcmp(name + len - 4, "_f32") == 0) {
+            assert(((float (*)(al_ctx_t *, float))fn)(ctx, 2.25f) == (float)expect);
+        } else {
+            assert(strcmp(name + len - 4, "_f64") == 0);
+            assert(((double (*)(al_ctx_t *, double))fn)(ctx, 2.25) == expect);
+        }
+    }
+}
+
+static void shuffled_imports(void) {
+    size_t count = 0;
+    const al_platform_import_t *registry = al_platform_imports(&count);
+    enum { SLOTS = 16 };
+    assert(count == 10 && count <= SLOTS);
+    const char *const grants[] = {"log", "clock"};
+    uint32_t perm[SLOTS];
+    for (uint32_t i = 0; i < count; ++i) perm[i] = i;
+    uint64_t state = UINT64_C(0x2545f4914f6cdd1d);
+    al_platform_clock_refresh();
+    for (int round = 0; round < 64; ++round) {
+        if (round == 1) { /* reversed */
+            for (uint32_t i = 0; i < count / 2; ++i) {
+                uint32_t t = perm[i]; perm[i] = perm[count - 1 - i]; perm[count - 1 - i] = t;
+            }
+        } else if (round > 1) { /* Fisher-Yates with xorshift64 */
+            for (uint32_t i = (uint32_t)count - 1; i > 0; --i) {
+                state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+                uint32_t j = (uint32_t)(state % (i + 1u)), t = perm[i];
+                perm[i] = perm[j]; perm[j] = t;
+            }
+        }
+        al_import_t wanted[SLOTS];
+        al_fnptr_t slots[SLOTS] = {0};
+        for (uint32_t i = 0; i < count; ++i)
+            wanted[i] = (al_import_t){registry[perm[i]].name, registry[perm[i]].sig, registry[perm[i]].cap};
+        al_platform_error_t err = {0};
+        assert(al_platform_resolve(wanted, (uint32_t)count, grants, 2, slots, &err));
+        for (uint32_t i = 0; i < count; ++i) assert(slots[i] == registry[perm[i]].fn);
+
+        /* Call in a second, independent order; log records keep that order. */
+        al_ctx_t ctx = {.imports = slots};
+        ordered_t expected = {0}, got = {0};
+        al_platform_set_log_sink(ordered_log, &got);
+        for (uint32_t k = 0; k < count; ++k) {
+            const uint32_t i = (uint32_t)((k * 7u + (uint32_t)round) % count);
+            invoke_resolved(&ctx, i, wanted[i].name, &expected);
+        }
+        al_platform_log_flush();
+        assert(got.calls == 3 && expected.calls == 3);
+        for (size_t r = 0; r < got.calls; ++r)
+            assert(got.len[r] == expected.len[r] && strcmp(got.text[r], expected.text[r]) == 0);
+    }
+    al_platform_set_log_sink(NULL, NULL);
+}
+
+/* Counted multi-byte UTF-8 (2-, 3- and 4-byte sequences) reaches the sink byte for byte. */
+static void utf8_log_round_trip(void) {
+    al_fnptr_t slot = NULL;
+    al_ctx_t ctx = {.imports = &slot};
+    const char *const grants[] = {"log"};
+    assert(al_platform_resolve(&log_imports[LOG_STR], 1, grants, 1, &slot, NULL));
+    void (*log_str)(al_ctx_t *, al_str_t) = (void (*)(al_ctx_t *, al_str_t))slot;
+    /* "h\u00e9 \u20ac \U0001D11E \u4e16\u754c" spelled as bytes, then an embedded NUL. */
+    static const unsigned char utf8[] = {
+        'h', 0xc3, 0xa9, ' ', 0xe2, 0x82, 0xac, ' ', 0xf0, 0x9d, 0x84, 0x9e, ' ',
+        0xe4, 0xb8, 0x96, 0xe7, 0x95, 0x8c, 0x00, 0xc3, 0xbf,
+    };
+    ordered_t o = {0};
+    al_platform_set_log_sink(ordered_log, &o);
+    log_str(&ctx, (al_str_t){(const char *)utf8, sizeof utf8});
+    log_str(&ctx, (al_str_t){(const char *)utf8 + 8, 4}); /* one 4-byte scalar alone */
+    al_platform_log_flush();
+    assert(o.calls == 2);
+    assert(o.len[0] == sizeof utf8 && memcmp(o.text[0], utf8, sizeof utf8) == 0);
+    assert(o.len[1] == 4 && memcmp(o.text[1], utf8 + 8, 4) == 0);
+    al_platform_set_log_sink(NULL, NULL);
+}
+
 /* floor/ceil against libm, bit for bit (any NaN for a NaN). */
 static void check_f32(float (*fl)(al_ctx_t *, float), float (*ce)(al_ctx_t *, float),
                       al_ctx_t *ctx, uint32_t bits) {
@@ -304,5 +410,7 @@ int main(void) {
     rounding_sweeps();
     grant_contexts();
     diagnostics();
+    shuffled_imports();
+    utf8_log_round_trip();
     return 0;
 }
