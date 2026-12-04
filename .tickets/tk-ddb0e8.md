@@ -1,11 +1,11 @@
 ---
 id: tk-ddb0e8
 type: task
-status: open
+status: done
 priority: medium
 title: Check state and history after a rollback trial invariant failure
 created_at: 2026-12-04T07:06:17Z
-updated_at: 2026-12-04T07:11:56Z
+updated_at: 2026-12-04T13:48:51Z
 created_by: codex
 tags: v0.1-audit, test-gap, non-blocking
 depends_on:
@@ -35,3 +35,5 @@ Closed tk-395c9c, tk-b23522.
 ## Log
 - 2026-12-04T07:06:17Z [codex] created
 - 2026-12-04T07:11:56Z [codex] updated
+- 2026-12-04T13:46:56Z [codex] claimed (ttl=45m, pid=1292865)
+- 2026-12-04T13:48:51Z [codex] done: Implemented and pushed in 6c0fadcf2f (agent/tk-ddb0e8-1292865). rollback_trials verifies that a normally returning step violates the candidate invariant, generation 4 is recorded as rolled_back, generation 3 keeps its state, tick and log grant, and target 2 runs on retry as generation 5. Passed under gcc, clang and GCC ASan/UBSan; coverage matrix updated.
