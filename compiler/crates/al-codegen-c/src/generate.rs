@@ -185,6 +185,7 @@ pub(crate) fn generate_unit(ir: &ProgramIr, opts: &GenOptions, patch: Option<&Pa
         let index = texts.len();
         texts.push(al_syntax::fmt_expr(e));
         lower.open_block();
+        lower.emit(&format!("ctx->reserved = {}u;", index + 1));
         let c = lower.condition(e);
         lower.emit(&format!("if (!{c}) return {index};"));
         lower.close_block();

@@ -785,15 +785,6 @@ static void after_trap(al_host_t *host, const al_cell_descriptor_t *d, const voi
     if (sound && domain) reclaim(d, (void *)state, domain);
 }
 
-static int32_t invariant_of_site(const al_cell_descriptor_t *d, uint32_t site)
-{
-    if (d->invariant_count == 1) return 0;
-    if (site < d->trap_site_count && d->trap_sites[site].what && *d->trap_sites[site].what)
-        for (uint32_t i = 0; i < d->invariant_count; i++)
-            if (strstr(d->invariants[i], d->trap_sites[site].what)) return (int32_t)i;
-    return -1;
-}
-
 bool al_host_check_invariants(al_host_t *host, const al_cell_descriptor_t *d,
                               const al_fnptr_t *imports, const void *state, al_domain_t *domain,
                               uint32_t deadline_ms, al_host_fault_t *f)
@@ -805,12 +796,19 @@ bool al_host_check_invariants(al_host_t *host, const al_cell_descriptor_t *d,
     call_t c = {.d = d, .input = state};
     al_guard_result_t r;
     al_host_run_guarded(host, domain, imports, call_inv, &c, deadline_ms, &r);
+    uint32_t active_invariant = host->ctx.reserved;
+    host->ctx.reserved = 0;
     if (r.kind == AL_GUARD_OK && c.violated < 0) return true;
     int32_t index;
     if (r.kind != AL_GUARD_OK) {
         al_host_fault_describe(host, d->trap_sites, d->trap_site_count, &r, "invariant", f);
         after_trap(host, d, state, domain, &r, f);
-        index = r.kind == AL_GUARD_TRAP ? invariant_of_site(d, r.site) : -1;
+        index = -1;
+        if (active_invariant && active_invariant <= d->invariant_count &&
+            active_invariant - 1 <= INT32_MAX)
+            index = (int32_t)(active_invariant - 1);
+        else if (!active_invariant && r.kind == AL_GUARD_TRAP && d->invariant_count == 1)
+            index = 0; /* Legacy bundles with one invariant do not set the marker. */
     } else {
         memset(f, 0, sizeof(*f));
         f->present = true;
