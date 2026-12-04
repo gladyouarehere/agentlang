@@ -18,7 +18,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-2d5c09](.tickets/tk-2d5c09.md) | open | high | bug | Validate affected state after tier-2 events in units and migration |  |
 | [tk-895f3c](.tickets/tk-895f3c.md) | open | high | bug | Account for frame-relative memory accesses in host stack qualification |  |
 | [tk-c68dca](.tickets/tk-c68dca.md) | open | high | bug | Make surviving new store directory entries durable on retry |  |
-| [tk-32b0e7](.tickets/tk-32b0e7.md) | open | high | bug | Recheck place lifetime after evaluating an index |  |
 | [tk-4ad2a8](.tickets/tk-4ad2a8.md) | open | high | bug | Resolve historical type annotations on migration locals before C lowering |  |
 | [tk-c97cfe](.tickets/tk-c97cfe.md) | open | high | bug | Materialize earlier by-value aggregate arguments before later ownership transfers |  |
 | [tk-d16802](.tickets/tk-d16802.md) | open | high | bug | Qualify and record the effective compiler arguments consistently |  |
@@ -123,6 +122,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-3ab953](.tickets/tk-3ab953.md) | done | high | bug | Keep failed restart cleanup from writing a shutdown anchor |  |
 | [tk-a061b5](.tickets/tk-a061b5.md) | done | high | bug | Do not treat explicitly requested generation zero as an omitted rollback target |  |
 | [tk-a881a9](.tickets/tk-a881a9.md) | done | high | bug | Reject a cell name that does not match the explicit store |  |
+| [tk-32b0e7](.tickets/tk-32b0e7.md) | done | high | bug | Recheck place lifetime after evaluating an index |  |
 | [tk-b68e6c](.tickets/tk-b68e6c.md) | done | high | bug | Apply the loop ownership rule to a while condition |  |
 | [tk-f2b6f7](.tickets/tk-f2b6f7.md) | done | high | bug | Use scalar return ABI for an enum-root cell initializer |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
