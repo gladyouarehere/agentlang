@@ -197,28 +197,50 @@ static void grant_contexts(void) {
     al_platform_log_flush();
     assert(o.calls == 6);
 
-    /* Overflow: records that do not fit are dropped and reported once, last. */
+    /* Overflow: the first record that does not fit and every later one are
+     * dropped, even one that would fit; one loss line follows the prefix. */
     capture_t log = {0};
     al_platform_set_log_sink(capture_log, &log);
     static char big[1000];
     memset(big, 'z', sizeof big);
     size_t sent = 0;
     for (; sent < 200; ++sent) log_str(&log_ctx, (al_str_t){big, sizeof big});
-    log_i64(&log_ctx, 7); /* fits in the tail */
+    log_i64(&log_ctx, 7); /* would fit in the 211-byte tail, but follows a loss */
     static char huge[70000];
     log_str(&log_ctx, (al_str_t){huge, sizeof huge});
     assert(log.calls == 0);
     al_platform_log_flush();
-    /* 65536 / 1005 = 65 strings fit, then the i64 (9 + 5 bytes) in the 211-byte tail. */
+    /* 65536 / 1005 = 65 strings fit; the 66th and everything after it is lost. */
     const size_t kept = 65536 / 1005;
-    assert(log.calls == kept + 2);
+    assert(log.calls == kept + 1);
     assert(log.first_len == sizeof big && log.first[0] == 'z' && log.first[62] == 'z');
     char expected[64];
-    snprintf(expected, sizeof expected, "agentlang: %zu log records dropped", sent - kept + 1);
+    snprintf(expected, sizeof expected, "agentlang: %zu log records dropped", sent - kept + 2);
     assert(strcmp(log.bytes, expected) == 0);
     log = (capture_t){0};
     al_platform_log_flush();
     assert(log.calls == 0);
+
+    /* The flush starts the next activation with an empty buffer: nothing is
+     * dropped any more, and the loss line is not repeated. */
+    ordered_t next = {0};
+    al_platform_set_log_sink(ordered_log, &next);
+    log_i64(&log_ctx, 7);
+    log_str(&log_ctx, (al_str_t){bytes, 1});
+    al_platform_log_flush();
+    assert(next.calls == 2 && strcmp(next.text[0], "7") == 0 && next.len[1] == 1 && next.text[1][0] == 'a');
+
+    /* A buffer filled exactly to capacity loses nothing; the next record is the first loss. */
+    log = (capture_t){0};
+    al_platform_set_log_sink(capture_log, &log);
+    static char exact[65536 - 2 * 5 - 8];
+    log_str(&log_ctx, (al_str_t){exact, sizeof exact});
+    log_f64(&log_ctx, 0.5);
+    log_str(&log_ctx, (al_str_t){NULL, 0}); /* 5 bytes, but no room left */
+    log_i64(&log_ctx, 1);
+    al_platform_log_flush();
+    assert(log.calls == 3 && log.first_len == sizeof exact);
+    assert(strcmp(log.bytes, "agentlang: 2 log records dropped") == 0);
     al_platform_set_log_sink(NULL, NULL);
 }
 

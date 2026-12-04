@@ -65,7 +65,7 @@ To make every service boundable, the cell-reachable paths no longer reach unboun
 
 | Path | Now |
 |---|---|
-| Log `str`/`i64`/`f64` | Appends a typed record to a 64 KiB thread-local buffer. `al_host_run_guarded` formats the records and delivers them to the sink after the activation, also after a trap. Overflow is counted and reported once. |
+| Log `str`/`i64`/`f64` | Appends a typed record to a 64 KiB thread-local buffer. `al_host_run_guarded` formats the records and delivers them to the sink after every activation, whatever its outcome (DESIGN §8.5, A44). After the first record that does not fit, the rest of the activation's records are dropped too; the delivered prefix is followed by one loss line. |
 | Clock | Reads a published `CLOCK_MONOTONIC` value; no vDSO on the cell stack. It is refreshed before each activation and at each watchdog wake while the activation runs: every ≤ 1 ms once the watchdog has seen the activation, which takes up to one idle period (≤ 10 ms). |
 | `floor`/`ceil` | Pure C on the IEEE representation. `sqrt` compiles to `sqrtss`/`sqrtsd` (`-fno-math-errno`). |
 | Domain allocator | Each block is its own anonymous mapping: only libc `mmap`/`munmap`, which are bounded from libc's machine code. |

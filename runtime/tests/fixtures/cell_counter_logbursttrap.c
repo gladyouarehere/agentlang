@@ -1,0 +1,8 @@
+#define FIXTURE_COUNTER
+#define COUNTER_IR IR_CL5
+#define COUNTER_BASE IR_CL
+#define COUNTER_IMPORT IMPORT_LOG
+#define COUNTER_CAP_NAME "log"
+#define COUNTER_DESTROY 1
+#define COUNTER_STEP STEP_LOG_BURST_TRAP
+#include "cell_fixture.h"

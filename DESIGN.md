@@ -840,7 +840,7 @@ A `patch` request carries `so_path`, `ir_hash`, `base_ir_hash`, `probation_ticks
 
 A patch refused by gates 1–4 never became active: it gets no generation number, its error `details` contain `"rolled_back": false`, and it is recorded in the history as `rejected`. A trap raised while evaluating an invariant counts as a violation of that invariant, with the trap in `details`.
 
-Rollback restores cell-owned state when a snapshot exists. The v0.1 log imports write immediately. A log line issued during probation or an `exec` remains observable if the operation later fails. The same boundary applies to manual snapshot rollback.
+Rollback restores cell-owned state when a snapshot exists; it never retracts a delivered log line. The v0.1 log imports stage their records during a guarded activation, and the host delivers them when that activation ends, whatever its outcome (§8.5). A log line issued during migration, an invariant check, probation or an `exec` therefore remains observable if the operation later fails. The same boundary applies to manual snapshot rollback.
 
 A parked cell (§7.5) can be patched; a successful patch resumes it.
 
@@ -1171,6 +1171,12 @@ Each compiler crate publishes its codes in a table (code, title, explanation, mi
 | `al_log_str(in str)`, `al_log_i64(i64)`, `al_log_f64(f64)` | `log` |
 | `al_sqrt_f32 / f64`, `al_floor_f32 / f64`, `al_ceil_f32 / f64` | none (pure, exactly rounded) |
 
+**Log delivery.** A log import never calls the external sink on the cell stack: the sink formats and writes (stdio, or a replaceable callback), which has no native stack bound (§7.4, A28). Each call instead appends one record to a fixed 64 KiB staging buffer of the executing cell thread. A record costs 5 bytes plus its payload (the string's bytes, or 8 for a number) and is committed atomically with respect to a trap or a tier-2 landing: an interrupted call leaves no partial record. The host delivers the staged records after **every** guarded activation (`init`, `step`, `migrate`, invariant checks, `destroy`, `eval` / `exec` units), on return, trap, timeout and native signal alike, and before it acts on the outcome (history entry, park, rollback, reply). Then the buffer is empty for the next activation.
+
+- *Visibility:* at the end of the activation that issued the line, never during it. An entry that logs and then runs until its deadline or an `interrupt` shows its lines when it is stopped.
+- *Delivery:* each accepted call is one sink line, exactly once, in issue order (integers in decimal, floats with `DBL_DECIMAL_DIG` significant digits).
+- *Overflow:* the first record that does not fit is dropped, and so is every later record of the same activation, even one that would fit. The delivered lines are therefore always a gap-free prefix of the issued ones. If any record was dropped, the prefix is followed by exactly one line `agentlang: <N> log records dropped`, where N counts the dropped calls.
+
 Adding native functionality (SDL3, Wayland, sockets) means adding a *provider* to the platform — a privileged, reviewed act — never an `extern` written by a patch.
 
 **Grants.** A process starts with the capabilities granted at launch (`--grant`; by default exactly the cell's declared `caps`). A patch may not need more than is granted. Extending the grant set requires an explicit `--grant` on the request, which is recorded in the history and the journal.
@@ -1344,3 +1350,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A41 | `--snapshots N` counts retained snapshots, not commits; a commit without a snapshot leaves a gap and evicts nothing (§§7.5–7.6). | `N` is a memory budget (A11). Evicting an older snapshot when a commit adds none saves nothing under that budget but removes the only state recovery point. An on-fault restore is such a commit, so a repeated fault could no longer recover. Explicit snapshot rollback still never skips a target without a snapshot. |
 | A42 | A handle retargets when this patch derives its element conversion, not only when a `migrate` block names it (§4.9 rule 3). | Composite elements migrated structurally while handles to the same element were rejected: an `Arena<Option<Particle>>` converted, but its `Handle<Option<Particle>>` fields did not. Handles copy bits, so admitting the already-derivable map changes no root conversion and never runs element code. |
 | A43 | Specify the postconditions of a failed manual `tick`: error codes including `E_INVARIANT_VIOLATION`, `ticks_run`, the live tick, kept writes and the parked status; exit 4 is not "unchanged" for `tick` (§§7.5, 8.2, 8.3). | §8.3 described every exit 4 as leaving the process unchanged and §8.2 omitted the invariant error, so an agent could treat a faulted batch as transactional and repeat steps that had already run. |
+| A44 | Deliver log lines at the guarded activation boundary: bounded per-thread staging, delivery after every activation on every outcome, a gap-free prefix plus one loss line (§§7.3, 8.5). | Revision 2 said the log imports write immediately, but a sink call on the cell stack has no native stack bound (A28). Staging without an order rule could deliver a later short line after a lost long one, so the loss report could not be placed. Restoring state still never retracts a delivered line (A26). |

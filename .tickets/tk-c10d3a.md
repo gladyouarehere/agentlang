@@ -1,11 +1,11 @@
 ---
 id: tk-c10d3a
 type: task
-status: open
+status: done
 priority: high
 title: Settle log visibility and loss at a guarded activation boundary
 created_at: 2026-12-04T06:57:55Z
-updated_at: 2026-12-04T07:11:33Z
+updated_at: 2026-12-04T18:28:19Z
 created_by: codex
 tags: v0.1-audit, design-decision, pre-v0.2
 depends_on:
@@ -36,3 +36,11 @@ tk-6e139b, tk-53b022 and tk-7a1ff7 (closed); A26 and A28 must both hold.
 ## Log
 - 2026-12-04T06:57:55Z [codex] created
 - 2026-12-04T07:11:33Z [codex] updated
+- 2026-12-04T17:24:22Z [claude] claimed (ttl=2h)
+- 2026-12-04T17:34:18Z [claude] note: Decision (recommended reading adopted, DESIGN A37, §§7.3/8.5): visibility = end of the guarded activation that issued the line (never during it), on return/trap/timeout/signal, before the host acts on the outcome. Delivery = one sink line per accepted call, exactly once, in issue order. Overflow = 64 KiB per-thread staging (5 B + payload per record); the first record that does not fit and EVERY later record of the activation are dropped, so delivered lines are a gap-free prefix followed by one 'agentlang: N log records dropped'. Rollback never retracts a delivered line. Provider change: log_append drops once dropped != 0 (previously a later short record could still fit after a lost long one).
+- 2026-12-04T17:34:18Z [claude] note: Shared touch outside owned files: runtime/tests/fixtures/cell_fixture.h gains three step variants (STEP_LOG_SPIN, STEP_LOG_BURST, STEP_LOG_BURST_TRAP) and IR_CL3..IR_CL5; three new one-line fixture files. Failed-exec visibility stays covered by test_unit.c (logs counted on trapped execs); not changed.
+- 2026-12-04T17:34:18Z [claude] heartbeat (ttl=1h)
+- 2026-12-04T17:34:22Z [claude] heartbeat (ttl=2h)
+- 2026-12-04T17:52:32Z [claude] note: After merging main, the amendment row is A39 (A37/A38 were taken on main meanwhile); the decision comment above refers to it as A37.
+- 2026-12-04T18:06:39Z [claude] heartbeat (ttl=2h)
+- 2026-12-04T18:28:19Z [claude] done: Implemented in 70588c6, integrated into main at f37e698. DESIGN A44 (§§7.3, 8.5): delivery after every guarded activation on every outcome, gap-free prefix plus one loss line, rollback never retracts. Tests: make -C runtime test asan check-compilers, make test-e2e, make asan, bench quick and serial cargo tests pass; all four profiles requalified. Only the parallel ETXTBSY flake of tk-1872a1 remains (its fix e682eb9 is not on main yet).

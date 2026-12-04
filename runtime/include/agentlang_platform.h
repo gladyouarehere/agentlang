@@ -24,10 +24,12 @@ bool al_platform_resolve(const al_import_t *wanted, uint32_t wanted_count,
                          const char *const *granted, uint32_t granted_count,
                          al_fnptr_t *slots_out, al_platform_error_t *err);
 
-/* Log. The al_log_* providers never call the sink: each appends one typed
- * record to a fixed 64 KiB buffer of the calling thread, and a record that does
- * not fit is dropped and counted. A record is committed atomically with respect
- * to a nonlocal exit (a trap), so an interrupted call leaves no partial record. */
+/* Log (DESIGN.md §8.5). The al_log_* providers never call the sink: each
+ * appends one typed record to a fixed 64 KiB buffer of the calling thread. The
+ * first record that does not fit is dropped and counted, and so is every later
+ * record until the next flush, so the delivered records are a gap-free prefix of
+ * the issued ones. A record is committed atomically with respect to a nonlocal
+ * exit (a trap), so an interrupted call leaves no partial record. */
 typedef void (*al_platform_log_sink_t)(void *user, const char *bytes, size_t len);
 
 /* Configure the process-wide sink before starting cells or while quiescent;
@@ -39,7 +41,8 @@ void al_platform_set_log_sink(al_platform_log_sink_t fn, void *user);
  * records in order through the sink (integers as "%" PRId64, floats as "%.*g"
  * with DBL_DECIMAL_DIG), then, if any were dropped, one record
  * "agentlang: <N> log records dropped"; then empty the buffer and reset the
- * count. The host calls it after every guarded activation. */
+ * count. al_host_run_guarded calls it after every guarded activation, whatever
+ * its outcome, before the host acts on that outcome. */
 void al_platform_log_flush(void);
 
 /* Clock. al_clock_now_ns returns a process-wide published reading of
