@@ -70,8 +70,8 @@ Each row names a representative oracle or the first external test that can obser
 |---|---|
 | `E_ABI_MISMATCH` | **External:** `runtime/tests/test_host.c` (`tk-9d3982`). wrong ABI version in a native fixture → gate refusal |
 | `E_ALIAS_CONFLICT` | [`check/fail/alias-arena-elements.al`](check/fail/alias-arena-elements.al), [`check/fail/alias-array-indices-even-if-constant-distinct.al`](check/fail/alias-array-indices-even-if-constant-distinct.al) |
-| `E_APPLY_BASE_REQUIRED` | **External:** `al-cli/tests/apply.rs` (`tk-f05768`). edited file without base anchor → return live hash, do not apply |
-| `E_APPLY_MIGRATE_FILE` | **External:** `al-cli/tests/apply.rs` (`tk-f05768`). non-migration item in migration file → refuse apply |
+| `E_APPLY_BASE_REQUIRED` | [Apply E2E](../e2e/apply/run.sh): edited file without base anchor → return live hash, do not apply |
+| `E_APPLY_MIGRATE_FILE` | [Apply E2E](../e2e/apply/run.sh): non-migration item in migration file → refuse apply |
 | `E_ARENA_ELEM_NOT_COPY` | [`check/fail/arena-owned-array-element.al`](check/fail/arena-owned-array-element.al) |
 | `E_ARG_COUNT` | [`check/fail/wrong-argument-count.al`](check/fail/wrong-argument-count.al) |
 | `E_ARG_MODE_MISMATCH` | [`check/fail/in-marker-for-inout.al`](check/fail/in-marker-for-inout.al), [`check/fail/in-marker-for-value.al`](check/fail/in-marker-for-value.al) |
@@ -80,8 +80,8 @@ Each row names a representative oracle or the first external test that can obser
 | `E_BORROW_ESCAPE` | [`check/fail/borrow-in-array-element.al`](check/fail/borrow-in-array-element.al), [`check/fail/borrow-in-option-payload.al`](check/fail/borrow-in-option-payload.al) |
 | `E_BREAK_OUTSIDE_LOOP` | [`check/fail/break-outside-loop.al`](check/fail/break-outside-loop.al), [`check/fail/continue-outside-loop.al`](check/fail/continue-outside-loop.al) |
 | `E_BUNDLE_MISMATCH` | **External:** `runtime/tests/test_host.c` (`tk-9d3982`). requested and loaded IR hashes differ → gate refusal |
-| `E_CALL_ARG` | **External:** `al-cli/tests/repl.rs` (`tk-3398c4`). argument JSON does not match entry type → refuse call |
-| `E_CALL_ARG_UNSUPPORTED` | **External:** `al-cli/tests/repl.rs` (`tk-3398c4`). unsupported entry argument type → refuse call |
+| `E_CALL_ARG` | [REPL argument E2E](../e2e/repl/arguments.sh): argument JSON does not match entry type → refuse call |
+| `E_CALL_ARG_UNSUPPORTED` | [REPL argument E2E](../e2e/repl/arguments.sh): unsupported entry argument type → refuse call |
 | `E_CAP_MISSING` | [`check/fail/call-needs-capability.al`](check/fail/call-needs-capability.al), [`check/fail/caller-needs-transitive-capability.al`](check/fail/caller-needs-transitive-capability.al) |
 | `E_CAP_NOT_GRANTED` | **External:** `runtime/tests/test_host.c` (`tk-9d3982`). ungranted import in a native fixture → gate refusal |
 | `E_CAP_UNKNOWN` | [`check/fail/unknown-capability.al`](check/fail/unknown-capability.al) |
@@ -114,7 +114,7 @@ Each row names a representative oracle or the first external test that can obser
 | `E_LEX_BAD_HASH` | [`syntax/fail/hash_too_long.al`](syntax/fail/hash_too_long.al), [`syntax/fail/hash_too_short.al`](syntax/fail/hash_too_short.al) |
 | `E_LEX_BAD_NUMBER` | [`syntax/fail/bad_based_digit.al`](syntax/fail/bad_based_digit.al), [`syntax/fail/bad_exponent.al`](syntax/fail/bad_exponent.al) |
 | `E_LEX_BLOCK_COMMENT` | [`syntax/fail/block_comment.al`](syntax/fail/block_comment.al) |
-| `E_LEX_INVALID_UTF8` | **External:** al-syntax lexer byte-input test (`tk-8db467`). invalid UTF-8 bytes → lexical diagnostic; `.al` fixtures are UTF-8 |
+| `E_LEX_INVALID_UTF8` | [`invalid_source_utf8_reports_original_location`](../../compiler/crates/al-syntax/src/lexer.rs) passes raw bytes to the lexer; `.al` fixtures are UTF-8 |
 | `E_LEX_UNEXPECTED_CHAR` | [`syntax/fail/non_ascii_identifier.al`](syntax/fail/non_ascii_identifier.al), [`syntax/fail/unexpected_character.al`](syntax/fail/unexpected_character.al) |
 | `E_LEX_UNTERMINATED_STRING` | [`syntax/fail/unterminated_string.al`](syntax/fail/unterminated_string.al) |
 | `E_LITERAL_RANGE` | [`check/fail/float-literal-range.al`](check/fail/float-literal-range.al), [`check/fail/inferred-literal-range.al`](check/fail/inferred-literal-range.al) |
@@ -193,14 +193,11 @@ Each row names a representative oracle or the first external test that can obser
 
 ## Open specification questions
 
-These fixtures are intentionally not pass/fail oracles until the indicated rule is settled. See ticket `tk-1f0411`.
+None outstanding. The six cases settled by [amendment A34](../../DESIGN.md#11-amendment-log-revision-2) now have executable expectations:
 
-- [`run/arena_json_slot_count.al`](run/arena_json_slot_count.al) — Is Arena JSON slots the arena high watermark or its allocated capacity?
-- [`run/cast_float_integer_fractional_boundary.al`](run/cast_float_integer_fractional_boundary.al) — Is float-to-int range checked before or after truncation for 255.75 and -0.75 cast to u8?
-- [`run/handles_initial_slot_bound.al`](run/handles_initial_slot_bound.al) — Is the initial handles() slot bound the arena high watermark or its allocated capacity?
-- [`syntax/fail/trailing_decimal_point.al`](syntax/fail/trailing_decimal_point.al) — Should `1.` report E_LEX_BAD_NUMBER, or a parser error for a field access missing its identifier?
-- [`syntax/pass/float_exponent_notation.al`](syntax/pass/float_exponent_notation.al) — Are uppercase E and explicit plus signs permitted in exponents?
-- [`syntax/pass/float_separator.al`](syntax/pass/float_separator.al) — Are digit separators permitted within float integer, fractional, and exponent digit runs?
+- [`arena_json_slot_count`](run/arena_json_slot_count.al) and [`handles_initial_slot_bound`](run/handles_initial_slot_bound.al) distinguish the high watermark from reserved capacity.
+- [`cast_float_integer_fractional_boundary`](run/cast_float_integer_fractional_boundary.al) checks that truncation precedes the integer range check.
+- [`trailing_decimal_point`](syntax/fail/trailing_decimal_point.al) checks the position of the missing field name; [`float_exponent_notation`](syntax/pass/float_exponent_notation.al) and [`float_separator`](syntax/pass/float_separator.al) check accepted spellings.
 
 ## Integration obligations
 
