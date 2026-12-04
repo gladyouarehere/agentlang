@@ -2485,6 +2485,291 @@ static void test_rollback_trials(void)
     stop(&l);
 }
 
+/* ---- tk-9dad93: reclamation, store veto, history timestamps, snapshot targets --- */
+
+/* The per-domain entries of inspect's memory section: the live domain, then every
+ * retained snapshot domain in ring order (gen, tick, bytes, blocks). */
+static void domain_report(al_host_t *h, char *buf, size_t cap)
+{
+    reply_t r = inspect(h);
+    int n = snprintf(buf, cap, "live:%lld/%lld", (long long)num(&r, "result.memory.live.bytes"),
+                     (long long)num(&r, "result.memory.live.blocks"));
+    size_t snaps = count(&r, "result.memory.snapshots");
+    for (size_t i = 0; i < snaps && n > 0 && (size_t)n < cap; i++) {
+        char p[4][64];
+        const char *keys[4] = {"gen", "tick", "bytes", "blocks"};
+        for (int k = 0; k < 4; k++) snprintf(p[k], sizeof(p[k]), "result.memory.snapshots[%zu].%s", i, keys[k]);
+        n += snprintf(buf + n, cap - (size_t)n, " snap:g%lld/t%lld/%lld/%lld", (long long)num(&r, p[0]),
+                      (long long)num(&r, p[1]), (long long)num(&r, p[2]), (long long)num(&r, p[3]));
+    }
+    CHECK(n > 0 && (size_t)n < cap);
+    drop(&r);
+}
+
+/* memory.trap-reclaim (§7.7, A23) */
+static void test_reclaim_domains(void)
+{
+    /* Active F1 at gen 3 with one retained snapshot (of gen 2, whose live state was grown). */
+    live_host_t l = start_default("cell_flock_v1");
+    al_host_t *h = l.h;
+    ticks(h, 2);
+    patch_ok(h, "cell_flock_noinv", IR_FNOINV, IR_F1, "\"probation_ticks\":0"); /* gen 2: snapshot of 1 */
+    char d1[512], d2[512];
+    reply_t r = inspect(h);
+    EXPECT(r, count(&r, "result.memory.snapshots") == 1 && num(&r, "result.memory.snapshots[0].gen") == 1);
+    int64_t snap1_bytes = num(&r, "result.memory.snapshots[0].bytes");
+    drop(&r);
+    replace_live(h, 30, 0); /* gen 2's live state is now larger than gen 1's snapshot */
+    call_ok(h, "rollback", "{\"generation\":1,\"probation_ticks\":0}"); /* gen 3: snapshot of 2 */
+
+    /* (b) --snapshots 1: retaining gen 2's snapshot evicts gen 1's, and its domain is gone
+     * from the per-domain report; the domain count stays live + one snapshot. */
+    r = inspect(h);
+    EXPECT(r, num(&r, "result.generation") == 3 && is_str(&r, "result.ir_hash", IR_F1));
+    EXPECT(r, count(&r, "result.memory.snapshots") == 1 && num(&r, "result.memory.snapshots[0].gen") == 2);
+    EXPECT(r, num(&r, "result.memory.snapshots[0].bytes") == num(&r, "result.memory.live.bytes"));
+    EXPECT(r, num(&r, "result.memory.snapshots[0].bytes") > snap1_bytes);
+    EXPECT(r, num(&r, "result.history.ring[0].gen") == 1 && !flag(&r, "result.history.ring[0].snapshot"));
+    EXPECT(r, num(&r, "result.history.ring[1].gen") == 2 && flag(&r, "result.history.ring[1].snapshot"));
+    drop(&r);
+    r = call(h, "rollback", "{\"mode\":\"snapshot\",\"generation\":1}");
+    expect_error(&r, "E_ROLLBACK_UNAVAILABLE");
+    drop(&r);
+
+    /* (a) Rejected migrations and failed probations leave no candidate domain: the
+     * live domain and every snapshot domain report exactly what they did before. */
+    char *before = state_text(h);
+    domain_report(h, d1, sizeof(d1));
+    const struct { const char *fixture, *ir, *extra, *code; bool rolled_back; } cases[] = {
+        {"cell_flock_migtrap", IR_F3, NULL, "E_MIGRATION_TRAP", false},
+        {"cell_flock_miginv", IR_F5, NULL, "E_INVARIANT_VIOLATION", false},
+        {"cell_flock_migslow", IR_F4, "\"deadline_ms\":30", "E_MIGRATION_TIMEOUT", false},
+        {"cell_flock_ptrap", IR_FA, NULL, "E_PROBATION_TRAP", true},
+        {"cell_flock_growtrap", IR_FGROWTRAP, NULL, "E_PROBATION_TRAP", true},
+        {"cell_flock_neg", IR_F9, NULL, "E_INVARIANT_VIOLATION", true},
+        {"cell_flock_v2trap", IR_FC, "\"probation_ticks\":2", "E_PROBATION_TRAP", true},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        r = patch(h, cases[i].fixture, cases[i].ir, IR_F1, cases[i].extra);
+        expect_error(&r, cases[i].code);
+        EXPECT(r, flag(&r, "error.details.rolled_back") == cases[i].rolled_back);
+        drop(&r);
+        domain_report(h, d2, sizeof(d2));
+        if (strcmp(d1, d2) != 0) FAIL("%s: domains %s, expected %s", cases[i].fixture, d2, d1);
+        expect_untouched(h, before, 3, 0);
+        CHECK(al_host_images_loaded(h) == 2);
+    }
+    free(before);
+    stop(&l);
+
+    /* (c) Nothing is reclaimed on a successful tick: an unreferenced block in the live
+     * domain survives it and is discarded only by the trap of a later step. */
+    l = start_default("cell_flock_v1");
+    h = l.h;
+    ticks(h, 1);
+    replace_live(h, 0, 1000);
+    size_t bytes = al_domain_bytes(al_host_live_domain(h));
+    CHECK(al_domain_count(al_host_live_domain(h)) == 4);
+    domain_report(h, d1, sizeof(d1));
+    ticks(h, 1);
+    CHECK(al_host_status(h) == AL_HOST_RUNNING && state_i64(h, "count") == 2);
+    domain_report(h, d2, sizeof(d2));
+    if (strcmp(d1, d2) != 0) FAIL("successful tick: domains %s, expected %s", d2, d1);
+    r = inspect(h);
+    EXPECT(r, num(&r, "result.memory.live.blocks") == 4 && num(&r, "result.memory.live.bytes") == (int64_t)bytes);
+    drop(&r);
+    /* A code-only swap without a snapshot runs the trapping step on this very domain. */
+    patch_ok(h, "cell_flock_leak", IR_F7, IR_F1, "\"probation_ticks\":0,\"snapshot\":\"none\"");
+    CHECK(al_domain_count(al_host_live_domain(h)) == 4 && al_domain_bytes(al_host_live_domain(h)) == bytes);
+    ticks(h, 1);
+    r = inspect(h);
+    EXPECT(r, is_str(&r, "result.status", "parked") && is_str(&r, "result.last_fault.trap", "TRAP_INDEX_OOB"));
+    EXPECT(r, num(&r, "result.memory.live.blocks") == 3);
+    EXPECT(r, num(&r, "result.memory.live.bytes") == (int64_t)bytes - 1000);
+    drop(&r);
+    CHECK(state_i64(h, "count") == 3);
+    stop(&l);
+}
+
+/* swap.terminal-participant (§7.3, §7.8, A29): a known pre-append failure. */
+static void test_store_veto_untouched(void)
+{
+    reset_recorder();
+    al_host_config_t cfg;
+    config(&cfg);
+    cfg.grants_set = true; /* nothing granted at start */
+    al_host_config_add_observer(&cfg, &recorder);
+    cfg.store = (al_host_store_t){.reserve_gen = st_reserve, .commit = st_commit};
+    live_host_t l = start(&cfg, "cell_counter_v1");
+    al_host_t *h = l.h;
+    ticks(h, 2);
+    const char *extras[] = {"\"grant\":[\"clock\"],\"probation_ticks\":0", "\"grant\":[\"clock\"],\"probation_ticks\":2"};
+    for (size_t i = 0; i < 2; i++) {
+        char *before = state_text(h);
+        uint64_t tick = al_host_tick_count(h);
+        nevents = 0;
+        store_outcome = AL_HOST_STORE_VETO;
+        reply_t r = patch(h, "cell_counter_clock", IR_CK, IR_C1, extras[i]);
+        expect_error(&r, "E_STORE_WRITE");
+        EXPECT(r, flag(&r, "error.details.rolled_back"));
+        drop(&r);
+        store_outcome = AL_HOST_STORE_COMMITTED;
+        /* The terminal participant saw the proposed set; nothing of it was published. */
+        char want[96];
+        snprintf(want, sizeof(want), "store:patch:gen%zu:", i + 2);
+        long s = rec_find(want, 0);
+        if (s < 0 || !strstr(events[s], ":grants1")) { dump_events(); FAIL("no store call with the proposed grant"); }
+        CHECK(rec_count("ev:hist:patch:active") == 0 && rec_count("ev:hist:start:superseded") == 0);
+        snprintf(want, sizeof(want), "patch:rolled_back:%zu:E_STORE_WRITE", i + 2);
+        EXPECT_LAST(h, want);
+        /* Code, state, tick, status and grants exactly as before. */
+        expect_untouched(h, before, 1, 0);
+        CHECK(al_host_tick_count(h) == tick && al_host_generation(h) == 1);
+        r = inspect(h);
+        EXPECT(r, is_str(&r, "result.ir_hash", IR_C1) && num(&r, "result.tick") == (int64_t)tick);
+        EXPECT(r, count(&r, "result.caps.granted") == 0 && count(&r, "result.history.ring") == 0);
+        drop(&r);
+        uint32_t grants = 99;
+        (void)al_host_grants(h, &grants);
+        CHECK(grants == 0 && al_host_images_loaded(h) == 1);
+        free(before);
+    }
+    /* The vetoed grant is not in effect: the same import without a grant is refused. */
+    reply_t r = patch(h, "cell_counter_clock", IR_CK, IR_C1, "\"probation_ticks\":0");
+    expect_error(&r, "E_CAP_NOT_GRANTED");
+    drop(&r);
+    ticks(h, 1);
+    CHECK(state_i64(h, "count") == 3);
+    stop(&l);
+}
+
+static int64_t wall_ms(void)
+{
+    struct timespec t;
+    CHECK(clock_gettime(CLOCK_REALTIME, &t) == 0);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* history.retention (§7.6): every entry carries its timestamp (Unix milliseconds). */
+static void test_history_timestamps(void)
+{
+    int64_t t0 = wall_ms();
+    live_host_t l = start_default("cell_counter_v1");
+    al_host_t *h = l.h;
+    ticks(h, 1);
+    sleep_ms(3);
+    patch_ok(h, "cell_counter_v2", IR_C2, IR_C1, "\"probation_ticks\":0");
+    reply_t r = patch(h, "cell_counter_v2", IR_C2, IR_C1, NULL); /* rejected: gen null */
+    expect_error(&r, "E_PATCH_STALE_BASE");
+    drop(&r);
+    patch_ok(h, "cell_counter_v3", IR_C3, IR_C2, "\"probation_ticks\":1");
+    sleep_ms(3);
+    call_ok(h, "rollback", "{\"generation\":1,\"probation_ticks\":0}");
+    int64_t t1 = wall_ms();
+    r = call(h, "history", NULL);
+    expect_ok(&r);
+    size_t n = count(&r, "result.entries");
+    EXPECT(r, n >= 4);
+    int64_t prev_seq = 0, prev_ts = 0, first_ts = 0;
+    for (size_t i = 0; i < n; i++) {
+        char p[64];
+        snprintf(p, sizeof(p), "result.entries[%zu].timestamp", i);
+        EXPECT(r, al_json_kind(at(&r, p)) == AL_JSON_I64 || al_json_kind(at(&r, p)) == AL_JSON_U64);
+        int64_t ts = num(&r, p);
+        snprintf(p, sizeof(p), "result.entries[%zu].seq", i);
+        int64_t seq = num(&r, p);
+        if (ts < t0 || ts > t1) FAIL("entry %zu: timestamp %lld outside [%lld, %lld]\n%s", i, (long long)ts,
+                                     (long long)t0, (long long)t1, r.text);
+        EXPECT(r, seq > prev_seq && ts >= prev_ts);
+        if (i == 0) first_ts = ts;
+        prev_seq = seq;
+        prev_ts = ts;
+    }
+    EXPECT(r, prev_ts > first_ts); /* the sleeps separate the first and the last entry */
+    drop(&r);
+    stop(&l);
+}
+
+/* history.rollback-snapshot (§7.6, A11, A29) */
+static void test_snapshot_rollback_targets(void)
+{
+    /* (a) A snapshot rollback to a program without the clock keeps the clock granted,
+     * and its commit proposes the unchanged full set. */
+    reset_recorder();
+    al_host_config_t cfg;
+    config(&cfg);
+    cfg.grants_set = true;
+    cfg.store = (al_host_store_t){.reserve_gen = st_reserve, .commit = st_commit};
+    live_host_t l = start(&cfg, "cell_counter_v1");
+    al_host_t *h = l.h;
+    ticks(h, 2);
+    patch_ok(h, "cell_counter_clock", IR_CK, IR_C1, "\"grant\":[\"clock\"],\"probation_ticks\":0"); /* gen 2 */
+    CHECK(last_commit.grant_count == 1);
+    ticks(h, 1);
+    reply_t r = call(h, "rollback", "{\"mode\":\"snapshot\",\"generation\":1,\"probation_ticks\":0}");
+    expect_ok(&r);
+    EXPECT(r, num(&r, "result.new_gen") == 3 && num(&r, "result.target_gen") == 1);
+    EXPECT(r, num(&r, "result.discarded_ticks") == 1);
+    drop(&r);
+    CHECK(last_commit.transition == AL_HOST_TR_ROLLBACK_SNAPSHOT && last_commit.grant_count == 1);
+    r = inspect(h);
+    EXPECT(r, is_str(&r, "result.ir_hash", IR_C1) && count(&r, "result.caps.declared") == 0);
+    EXPECT(r, count(&r, "result.caps.granted") == 1 && is_str(&r, "result.caps.granted[0]", "clock"));
+    drop(&r);
+    CHECK(state_i64(h, "count") == 2 && al_host_tick_count(h) == 2);
+    /* Still in effect: the clock program is admitted again without a new grant. */
+    patch_ok(h, "cell_counter_clock", IR_CK, IR_C1, "\"probation_ticks\":0");
+    stop(&l);
+
+    /* (b) A P->P repair on top: an unnamed snapshot rollback skips the newest ring entry
+     * (same ir_hash as the active generation) and takes the newest different program. */
+    for (uint32_t snapshots = 2; snapshots >= 1; snapshots--) {
+        config(&cfg);
+        cfg.snapshots = snapshots;
+        l = start(&cfg, "cell_counter_v1");
+        h = l.h;
+        ticks(h, 1);
+        patch_ok(h, "cell_counter_v2", IR_C2, IR_C1, "\"probation_ticks\":0");       /* gen 2 */
+        ticks(h, 1);                                                                /* count 3 */
+        call_ok(h, "rollback", "{\"generation\":1,\"probation_ticks\":0}");          /* gen 3: snapshot of 2 */
+        ticks(h, 1);                                                                /* count 4 */
+        patch_ok(h, "cell_counter_repair", IR_C1, IR_C1, "\"probation_ticks\":0");   /* gen 4: snapshot of 3 */
+        ticks(h, 1);                                                                /* count 105 */
+        r = inspect(h);
+        EXPECT(r, num(&r, "result.generation") == 4 && is_str(&r, "result.ir_hash", IR_C1));
+        EXPECT(r, num(&r, "result.history.ring[2].gen") == 3 && is_str(&r, "result.history.ring[2].ir_hash", IR_C1));
+        EXPECT(r, flag(&r, "result.history.ring[2].snapshot"));
+        EXPECT(r, num(&r, "result.history.ring[1].gen") == 2 && is_str(&r, "result.history.ring[1].ir_hash", IR_C2));
+        EXPECT(r, flag(&r, "result.history.ring[1].snapshot") == (snapshots == 2));
+        drop(&r);
+        char *before = state_text(h);
+        r = call(h, "rollback", "{\"mode\":\"snapshot\",\"probation_ticks\":0}");
+        if (snapshots == 2) {
+            expect_ok(&r);
+            EXPECT(r, num(&r, "result.target_gen") == 2 && num(&r, "result.new_gen") == 5);
+            EXPECT(r, num(&r, "result.discarded_ticks") == 2 && is_str(&r, "result.mode", "snapshot"));
+            drop(&r);
+            CHECK(state_i64(h, "count") == 3 && al_host_tick_count(h) == 2);
+            r = inspect(h);
+            EXPECT(r, is_str(&r, "result.ir_hash", IR_C2) && num(&r, "result.generation") == 5);
+            drop(&r);
+            EXPECT_LAST(h, "rollback:active:5:-");
+        } else {
+            /* Gen 2's snapshot is gone; gen 3's (same program) is not a fallback. */
+            expect_error(&r, "E_ROLLBACK_UNAVAILABLE");
+            EXPECT(r, num(&r, "error.details.generation") == 2);
+            drop(&r);
+            expect_untouched(h, before, 4, 0);
+            CHECK(al_host_tick_count(h) == 4 && state_i64(h, "count") == 105);
+            r = inspect(h);
+            EXPECT(r, is_str(&r, "result.ir_hash", IR_C1));
+            drop(&r);
+        }
+        free(before);
+        stop(&l);
+    }
+}
+
 /* ---- main ------------------------------------------------------------------------ */
 
 static void *cell_main(void *arg)
@@ -2505,6 +2790,10 @@ static void *cell_main(void *arg)
         {"snapshot_option", test_snapshot_option}, {"candidate_invariants", test_candidate_invariants},
         {"probation_checks", test_probation_checks}, {"terminal_participant", test_terminal_participant},
         {"retention", test_retention}, {"rollback_trials", test_rollback_trials},
+        {"reclaim_domains", test_reclaim_domains},
+        {"store_veto_untouched", test_store_veto_untouched},
+        {"history_timestamps", test_history_timestamps},
+        {"snapshot_rollback_targets", test_snapshot_rollback_targets},
         /* A native signal taints the process: the tests that raise one come last. */
         {"invalid_state", test_invalid_state},
         {"tier2", test_tier2}, /* last: a tier-2 event taints the process */
