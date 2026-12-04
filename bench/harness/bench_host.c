@@ -15,17 +15,15 @@
  *        al_guard_run with no deadline, exactly as the host's hot path (DESIGN.md §7.2).
  * ref:   the same protocol for a hand-written C reference (bench/ref/bench_ref.h), whose
  *        step is called directly through the function pointer the shared object returns.
- * guard: K samples of N guarded calls of the cell's step (the empty cell): the fixed cost
- *        of one tick. Each sample is timed twice: "ns_per_call" from the thread's CPU time
- *        (CLOCK_THREAD_CPUTIME_ID, which excludes time the thread waited while another
- *        process ran on its CPU) and "wall_ns_per_call" from CLOCK_MONOTONIC. With --freq-file (the pinned CPU's cpufreq/scaling_cur_freq), the file
- *        is read after each sample, outside the timed region, and reported as "khz" (0 when
- *        unreadable): the clock the sample ran at, so that ns can be converted to cycles.
+ * guard: one warm-up batch, then K batches of N guarded calls of the empty step. CPU time
+ *        excludes descheduling; wall time includes it. Optional telemetry: user-core cycle
+ *        counts over each batch, and --freq-file sampled at the endpoint (not an average).
  * clone: runs init, then R times: a fresh allocation domain, the root state allocated in it,
  *        and al_reflect_clone of the live state timed alone; reports the clone domain's bytes
  *        (al_domain_bytes) and checks that the clone has the same content as the source.
  *
  * Prints exactly one JSON object on stdout, {"error": ...} with exit status 2 on failure. */
+#define _DEFAULT_SOURCE
 #define _XOPEN_SOURCE 700
 #include "agentlang_guard.h"
 #include "agentlang_host.h"
@@ -43,8 +41,30 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <linux/perf_event.h>
+#include <sys/syscall.h>
+#endif
 
 #define DT 0.016
+
+typedef struct { uint64_t cycles, enabled_ns, running_ns; } cycle_count_t;
+
+/* Count only the calling cell thread. Counter access is optional (e.g. VM or perf policy). */
+static int open_user_cycles(void)
+{
+#ifdef __linux__
+    struct perf_event_attr attr = {
+        .type = PERF_TYPE_HARDWARE, .size = sizeof attr, .config = PERF_COUNT_HW_CPU_CYCLES,
+        .exclude_kernel = 1, .exclude_hv = 1,
+        .read_format = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING,
+    };
+    return (int)syscall(SYS_perf_event_open, &attr, 0, -1, -1, PERF_FLAG_FD_CLOEXEC);
+#else
+    return -1;
+#endif
+}
 
 typedef struct {
     const char *mode, *so_path, *freq_file;
@@ -67,6 +87,7 @@ typedef struct {
     double *ns;          /* per sample, or per run in clone mode */
     unsigned long *khz;  /* guard mode: the CPU clock read after each sample, 0 if unknown */
     double *wall_ns;     /* guard mode: per sample, from CLOCK_MONOTONIC */
+    cycle_count_t *counts;
     size_t clone_bytes;
 } bench_t;
 
@@ -272,15 +293,26 @@ static void cell_mode(bench_t *b, al_guard_t *g)
 {
     if (!cell_start(b, g)) return;
     if (!strcmp(b->mode, "guard")) {
+        for (unsigned long n = 0; n < b->steps; n++)
+            if (!guarded(b, g, call_step, "warm-up guarded call")) return;
+        int fd = open_user_cycles();
         for (unsigned long k = 0; k < b->samples; k++) {
+            cycle_count_t start, end;
+            bool counted = fd >= 0 && read(fd, &start, sizeof start) == sizeof start;
             uint64_t t0 = now_ns(), c0 = clock_ns(CLOCK_THREAD_CPUTIME_ID);
             for (unsigned long n = 0; n < b->steps; n++)
-                if (!guarded(b, g, call_step, "guarded call")) return;
+                if (!guarded(b, g, call_step, "guarded call")) break;
             uint64_t c1 = clock_ns(CLOCK_THREAD_CPUTIME_ID), t1 = now_ns();
+            if (b->error) break;
+            if (counted && read(fd, &end, sizeof end) == sizeof end)
+                b->counts[k] = (cycle_count_t){end.cycles - start.cycles,
+                                               end.enabled_ns - start.enabled_ns,
+                                               end.running_ns - start.running_ns};
             b->ns[k] = (double)(c1 - c0) / (double)b->steps;
             b->wall_ns[k] = (double)(t1 - t0) / (double)b->steps;
             b->khz[k] = read_khz(b->freq_file);
         }
+        if (fd >= 0) close(fd);
         return;
     }
     if (!strcmp(b->mode, "clone")) {
@@ -393,7 +425,7 @@ static bool load_cell(bench_t *b, void *dl, const char **why)
 static void print_ns(const double *v, size_t n)
 {
     putchar('[');
-    for (size_t i = 0; i < n; i++) printf("%s%.3f", i ? "," : "", v[i]);
+    for (size_t i = 0; i < n; i++) printf("%s%.6f", i ? "," : "", v[i]);
     putchar(']');
 }
 
@@ -427,6 +459,8 @@ int main(int argc, char **argv)
     if (!(b.ns = calloc(n_ns, sizeof(double))) || !(b.wall_ns = calloc(n_ns, sizeof(double))) ||
         !(b.khz = calloc(n_ns, sizeof(unsigned long))))
         return fail("alloc", "samples");
+    if (!strcmp(b.mode, "guard") && !(b.counts = calloc(n_ns, sizeof *b.counts)))
+        return fail("alloc", "counter samples");
 
     void *dl = dlopen(b.so_path, RTLD_NOW | RTLD_LOCAL);
     if (!dl) return fail("dlopen", "cannot load the shared object");
@@ -448,12 +482,22 @@ int main(int argc, char **argv)
         printf(",\"runs\":%lu,\"clone_bytes\":%zu,\"clone_ns\":", b.runs, b.clone_bytes);
         print_ns(b.ns, n_ns);
     } else if (!strcmp(b.mode, "guard")) {
+        printf(",\"abi_version\":%" PRIu32, b.d->abi_version);
         printf(",\"calls\":%lu,\"samples\":%lu,\"ns_per_call\":", b.steps, b.samples);
         print_ns(b.ns, n_ns);
         printf(",\"wall_ns_per_call\":");
         print_ns(b.wall_ns, n_ns);
         printf(",\"khz\":[");
         for (size_t i = 0; i < n_ns; i++) printf("%s%lu", i ? "," : "", b.khz[i]);
+        putchar(']');
+        printf(",\"user_cycles\":[");
+        for (size_t i = 0; i < n_ns; i++) {
+            cycle_count_t c = b.counts[i];
+            if (i) putchar(',');
+            if (!c.running_ns) printf("null");
+            else printf("{\"cycles\":%" PRIu64 ",\"enabled_ns\":%" PRIu64 ",\"running_ns\":%" PRIu64 "}",
+                        c.cycles, c.enabled_ns, c.running_ns);
+        }
         putchar(']');
     } else {
         printf(",\"steps\":%lu,\"samples\":%lu,\"validate_steps\":%lu,\"result\":%s,\"result_final\":%s,"
@@ -466,6 +510,7 @@ int main(int argc, char **argv)
     free(b.ns);
     free(b.khz);
     free(b.wall_ns);
+    free(b.counts);
     if (b.ref) free(b.state);
     dlclose(dl);
     return 0;

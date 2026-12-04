@@ -81,16 +81,28 @@ the old shape for that loop.
 
 ## Guard cost (item 3)
 
-The fixed cost of one guarded call of the empty step (budget: 50 ns at the CPU's maximum
-clock). The guard costs a fixed number of cycles, and its time in ns follows the clock: the
-same binaries measure 41 ns on an otherwise idle machine and 62–114 ns while other builds hold
-the package at 1.8–2.8 GHz. Since tk-8c305e the normal entry point reports cycles per call
-and judges the budget at the maximum clock; see [steady/NOTES.md](steady/NOTES.md#guard-cost).
+The goal is ≤ 50 ns median thread CPU time per empty guarded call on AC under the
+[reference protocol](steady/NOTES.md#guard-cost), separately per compiler. It is not a
+wall-latency guarantee. The following same-machine run is **unscored**: AC was offline.
+
+Guard-only run of `4f386f6` with tk-a395a0: ABI 1, x86-64 Linux 7.2.15-4-omarchy,
+Core Ultra 7 255H P-core CPU 5, `intel_pstate` / `powersave` / `performance` EPP,
+one-minute load 23.91. Checked cell and uninstrumented host, both `-O2`; one warm-up
+and nine measured batches of 1,000,000 calls. Timings are ns/call.
+
+| Compiler | CPU median / p95 | CPU min–max | Wall median / p95 | Wall min–max | Median user cycles/call | Effective GHz estimate (median) |
+|---|---:|---:|---:|---:|---:|---:|
+| gcc 16.2.1 | 92.844 / 92.923 | 92.739–92.923 | 93.337 / 93.753 | 93.260–93.753 | 203.27 | 2.19 |
+| clang 23.1.3 | 83.653 / 91.328 | 71.654–91.328 | 84.074 / 91.776 | 71.956–91.776 | 200.22 | 2.39 |
+
+PMU running time equaled enabled time in every batch. The older projections below were
+estimates, not measurements at maximum clock. Neither those verdicts nor the historical
+runs under different load are comparable reference results.
 
 Full `bench/run.sh --json` (9 × 1,000,000 calls, CPU 5, commit `22fddaf` plus tk-8c305e,
 load average about 10 from other agents):
 
-| Compiler | Cycles per call | ns at 5.1 GHz maximum | Measured ns (CPU time) at measured clock | ≤ 50 ns |
+| Compiler | Estimated cycles per call | Projected ns at 5.1 GHz | Measured CPU ns and endpoint frequency | Retired projection verdict |
 |---|---:|---:|---:|---|
 | gcc 16.2.1 | 204 | 40.0 | 113.3 at 1.8 GHz | yes |
 | clang 23.1.3 | 201 | 39.5 | 111.8 at 1.8 GHz | yes |
@@ -102,11 +114,8 @@ History in measured ns per call; the earlier runs reported only wall time at an 
 | gcc 16.2.1 | 95.1 | 53.8 | 41.5 | 68.1 |
 | clang 23.1.3 | 88.7 | 51.9 | 41.2 | 65.1 |
 
-The audit's full run and the guard-only rerun disagreed because of the clock, not the code
-or the sample size. `runtime/src/guard.c` did not change between them. With the binaries of
-one build at load average about 15, the guard-only command (`bench_host guard --calls 1000000
---samples 9`) measured 62 ns at about 2.7 GHz, the same as the full run. On P-cores 0–7 it
-measured 185–202 cycles at 2.3–2.6 GHz. 41 ns corresponds to about 4.5 GHz. The guard reads
+These wall-time runs cannot establish the CPU-time goal or isolate a clock effect.
+The guard reads
 `CLOCK_MONOTONIC` twice: on entry, which also refreshes the platform clock, and on exit for
 `elapsed_ns`. It also publishes the entry sample, sets the jump target, runs the checked
 step, and synchronizes with interrupt delivery on exit. Reusing the previous exit as the next
@@ -257,8 +266,8 @@ consistent improvement during probation. The 5 ms submit budget is still missed.
   call-heavy recursive code (`calls`). Integer-heavy straight loops (`arith` with gcc,
   `arrays`) are within 1.21–1.45×; the overflow check is their dominant cost. Without any
   check, generated code reaches C speed, so the code generator's lowering itself costs nothing.
-- **Guard timing** now uses two clock reads instead of three (tk-a6740c) and meets the budget
-  at about 200 cycles per call; see the guard measurements above.
+- **Guard timing** uses two clock reads instead of three (tk-a6740c). See the measured
+  thread CPU times and their reference conditions above.
 
 ## Follow-up tickets (exceeded budgets)
 

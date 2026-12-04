@@ -10,6 +10,18 @@ call exact 18446744073709551615; value 18446744073709551615
 call array '[-9223372036854775808,0]'; value -9223372036854775808
 call float -1.25; value -1.25
 call float '"Infinity"'; value Infinity
+call single '"-Infinity"'; value -Infinity
+call single '"NaN"'; value NaN
+# The two decimals straddle a binary32 midpoint but are identical in binary64.
+for pair in 1.00000005960464477:3f800000 1.00000005960464478:3f800001; do
+    decimal=${pair%:*}; expected=${pair#*:}
+    for entry in single sample; do
+        case $entry in single) arg=$decimal ;; sample) arg="{\"x\":$decimal}" ;; esac
+        call "$entry" "$arg"; assert_exit 0
+        bits=$(json_field "$AL_OUT" result.value | python3 -c 'import struct,sys; print(struct.pack(">f", float(sys.stdin.read())).hex())')
+        [ "$bits" = "$expected" ] || e2e_fail "$entry($arg): expected $expected, got $bits"
+    done
+done
 call option '{"some":255}'; assert_exit 0; assert_field "$AL_OUT" result.value.some 255
 call local 41; value 42
 call log; value 10
