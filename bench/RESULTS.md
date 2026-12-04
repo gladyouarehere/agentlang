@@ -34,6 +34,20 @@ check); they need not add up to 100 % because the checks interact.
 With every check removed (`unchecked`), all workloads except `particles` (1.6–2.6×, which
 also pays for `Option` handles and slot address computation) run within 6 % of C.
 
+### Particles after arena slot reuse (tk-06326c)
+
+Checked time divided by the C reference time at `-O2` (lower is better):
+
+| Compiler | Original full sample | After: `bench/run.sh --quick` | After: full particles sample |
+|---|---:|---:|---:|
+| gcc 16.2.1 | 2.85× | 1.10× | 1.11× |
+| clang 23.1.3 | 5.63× | 2.78× | 2.70× |
+
+Both post-change runs used CPU 5. The particles-only full sample interleaved the checked
+binary and C reference for 3 rounds of 7 samples × 40 steps; validation and final checksums
+matched on both compilers. GCC meets the 1.5× budget; Clang still exceeds it. These are
+ratios to C within each run, not wall-clock speedups between runs.
+
 ## Guard cost (item 3)
 
 Guard timing before and after `tk-a6740c`, in ns per empty guarded step (budget: 50 ns).
