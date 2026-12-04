@@ -1807,9 +1807,15 @@ static void m_inspect(al_host_t *host, const al_host_req_t *req, al_host_reply_t
          kv_bool(j, "dirty", host->dirty) && kv_str(j, "on_fault", policies[host->cfg.on_fault]) &&
          kv_u64(j, "check_invariants", host->cfg.check_invariants) &&
          kv_u64(j, "images_loaded", host->images_loaded);
+    uint64_t entries, last_seq;
+    if (host->cfg.store.history_summary) {
+        host->cfg.store.history_summary(host->cfg.store.user, &entries, &last_seq);
+    } else {
+        entries = host->hist_len;
+        last_seq = entries ? host->hist[host->hist_len - 1].seq : 0;
+    }
     ok = ok && al_json_key(j, "history") && al_json_object_begin(j) &&
-         kv_u64(j, "entries", host->hist_len) &&
-         kv_u64(j, "last_seq", host->hist_len ? host->hist[host->hist_len - 1].seq : 0) &&
+         kv_u64(j, "entries", entries) && kv_u64(j, "last_seq", last_seq) &&
          al_json_key(j, "ring") && al_json_array_begin(j);
     for (uint32_t i = 0; ok && i < host->ring_len; i++)
         ok = al_json_object_begin(j) && kv_u64(j, "gen", host->ring[i].gen) &&

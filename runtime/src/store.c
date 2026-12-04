@@ -79,6 +79,7 @@ struct al_store {
     size_t nrecs, cap;
     size_t head; /* index of the active commit; SIZE_MAX: none */
     uint64_t next_seq, max_gen;
+    uint64_t history_entries, history_last_seq;
     bool restore, broken, is_new;
     uint64_t checkpoint_every;
     uint32_t keep, deadline_ms;
@@ -668,6 +669,18 @@ static const record_t *commit_at(const al_store_t *s, uint64_t seq)
     return i != SIZE_MAX && s->recs[i].type == R_COMMIT ? &s->recs[i] : NULL;
 }
 
+static bool is_history_record(rtype_t type)
+{
+    return type == R_COMMIT || type == R_ATTEMPT || type == R_EXEC;
+}
+
+static void store_history_summary(void *user, uint64_t *entries, uint64_t *last_seq)
+{
+    const al_store_t *s = user;
+    *entries = s->history_entries;
+    *last_seq = s->history_last_seq;
+}
+
 static size_t commit_by_gen(const al_store_t *s, uint64_t gen)
 {
     for (size_t i = s->nrecs; i-- > 0;)
@@ -704,6 +717,10 @@ static bool absorb(al_store_t *s, record_t *r)
     s->recs[s->nrecs] = *r;
     if (r->type == R_COMMIT) s->head = s->nrecs;
     s->nrecs++;
+    if (is_history_record(r->type)) {
+        s->history_entries++;
+        s->history_last_seq = r->seq;
+    }
     s->next_seq = r->seq + 1;
     if (r->has_gen && r->gen > s->max_gen) s->max_gen = r->gen;
     memset(r, 0, sizeof(*r));
@@ -1249,6 +1266,7 @@ al_store_t *al_store_open(const al_store_options_t *opts, al_host_config_t *cfg,
     cfg->store.before_destroy = store_before_destroy;
     cfg->store.fault_restore = store_fault_restore;
     cfg->store.publish_fault_restore = store_publish_fault_restore;
+    cfg->store.history_summary = store_history_summary;
     cfg->store.user = s;
     free(cell);
     free(stored);
@@ -2120,8 +2138,8 @@ static void m_history(al_host_t *host, const al_host_req_t *req, al_host_reply_t
     bool ok = al_json_key(j, "entries") && al_json_array_begin(j);
     for (size_t i = 0; ok && i < s->nrecs; i++) {
         const record_t *r = &s->recs[i];
-        if (r->type == R_COMMIT) ok = write_commit_entry(j, s, i);
-        else if (r->type == R_ATTEMPT || r->type == R_EXEC) ok = write_event_entry(j, r);
+        if (!is_history_record(r->type)) continue;
+        ok = r->type == R_COMMIT ? write_commit_entry(j, s, i) : write_event_entry(j, r);
     }
     (void)(ok && al_json_array_end(j));
 }
