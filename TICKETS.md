@@ -10,7 +10,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | --- | --- | --- | --- | --- | --- |
 | [tk-b23522](.tickets/tk-b23522.md) | open | high | task | Verify v0.1 test coverage against the specification and run the complete suite |  |
 | [tk-9dad93](.tickets/tk-9dad93.md) | open | high | task | Tests: host timing, parking, reclaim, history and unit-deadline gaps (v0.1 audit, round 2) |  |
-| [tk-3aff40](.tickets/tk-3aff40.md) | open | medium | bug | Host: the update point takes the request mutex on every pass; DESIGN.md §2 and §7.2 specify one predicted-not-taken atomic load |  |
+| [tk-3aff40](.tickets/tk-3aff40.md) | done | medium | bug | Host: the update point takes the request mutex on every pass; DESIGN.md §2 and §7.2 specify one predicted-not-taken atomic load |  |
 | [tk-0355a2](.tickets/tk-0355a2.md) | open | low | idea | &#91;v0.2&#93; Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | open | low | idea | &#91;v0.2&#93; Language: modules, generics &#38; second-class closures |  |
 | [tk-549aab](.tickets/tk-549aab.md) | open | low | idea | &#91;v0.2&#93; Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |
