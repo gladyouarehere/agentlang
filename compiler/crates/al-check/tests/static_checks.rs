@@ -131,6 +131,28 @@ fn owned() -> usize {
 "#));
 }
 
+#[test]
+fn while_predicate_may_borrow_but_not_consume_an_outer_owner() {
+    let base = format!("fn consume(move a: Arena<i64>) -> usize {{ return arena_len(in a); }}{CELL}");
+    let live = accept(&base);
+    for (predicate, consumes) in [("consume(move a)", true), ("arena_len(in a)", false)] {
+        let body = format!("let a: Arena<i64> = arena_new(); while {predicate} > 0 {{}}");
+        let program = format!("{base}\nfn f() -> void {{ {body} }}");
+        let (_, diagnostics) = check_full(&program);
+        let unit = al_check::check_exec(&live, &body, None);
+        if consumes {
+            for (src, diagnostics) in [(&program, diagnostics), (&body, unit.unwrap_err())] {
+                let errs = errors(&diagnostics);
+                assert_eq!(errs.iter().map(|d| d.code).collect::<Vec<_>>(), ["E_MOVE_IN_LOOP"]);
+                assert_eq!(&src[errs[0].span.start..errs[0].span.end], "move a");
+            }
+        } else {
+            assert!(errors(&diagnostics).is_empty(), "{diagnostics:?}");
+            unit.unwrap();
+        }
+    }
+}
+
 /// One rejected neighbor per diagnostic: (snippet, expected `CODE @ line:col`, fix applies).
 const NEGATIVE: &[(&str, &str, bool)] = &[
     ("fn f(x: u8, y: i8) -> u8 {\n    return x + y;\n}", "E_TYPE_MISMATCH @ 2:16", true),
