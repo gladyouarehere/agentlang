@@ -194,6 +194,11 @@ static void quiet_log(void *user, const char *bytes, size_t len)
     (void)len;
 }
 
+static void count_destroy(void *user, const char *bytes, size_t len)
+{
+    if (len == 7 && memcmp(bytes, "destroy", 7) == 0) ++*(unsigned *)user;
+}
+
 /* ---- Replies ---------------------------------------------------------------- */
 
 typedef struct reply {
@@ -1523,6 +1528,37 @@ static void test_cell_name(void)
     EXPECT(r, is_str(&r, "error.details.cell_name", "counter") && is_str(&r, "error.details.store_dir", empty.p));
     drop(&r);
     CHECK(size_of(journal_of(empty.p)) == 0);
+}
+
+static void test_restart_anchor_veto(void)
+{
+    path_t store = new_dir("restart-veto");
+    session_t se;
+    unsigned destroys = 0;
+    al_platform_set_log_sink(count_destroy, &destroys);
+    open_ok(&se, store.p, &(launch_t){.cell = "cell_counter_log"});
+    ticks(se.h, 3);
+    close_session(&se);
+    CHECK(destroys == 1);
+
+    char before[65], after[65];
+    sha_file(journal_of(store.p), before);
+    arm("journal.append", AL_STORE_FAIL, 0);
+    reply_t r = open_fail(store.p, &(launch_t){0}, "E_STORE_WRITE");
+    drop(&r);
+    sha_file(journal_of(store.p), after);
+    CHECK(!armed_left() && destroys == 1 && strcmp(before, after) == 0);
+
+    open_ok(&se, store.p, &(launch_t){.restore = true});
+    CHECK(al_host_tick_count(se.h) == 3 && state_i64(se.h, "count") == 3);
+    close_session(&se);
+    open_ok(&se, store.p, &(launch_t){0});
+    r = journal_rec(store.p, -1);
+    EXPECT(r, is_str(&r, "reason", "restart") && num(&r, "tick") == 0);
+    drop(&r);
+    CHECK(state_i64(se.h, "count") == 0);
+    close_session(&se);
+    al_platform_set_log_sink(quiet_log, NULL);
 }
 
 /* ---- 10. Broken lineage, and restart without --restore ---------------------------------- */
@@ -3153,7 +3189,7 @@ static void *cell_main(void *arg)
         {"publication_faults", test_publication_faults},
         {"root_commit_fault", test_root_commit_fault},
         {"corrupt_journal", test_corrupt_journal}, {"open_errors", test_open_errors},
-        {"cell_name", test_cell_name},
+        {"cell_name", test_cell_name}, {"restart_anchor_veto", test_restart_anchor_veto},
         {"lineage_broken", test_lineage_broken}, {"checkpoint_fallback", test_checkpoint_fallback},
         {"retention", test_retention}, {"restore_twice", test_restore_twice},
         {"fault_restore", test_fault_restore},

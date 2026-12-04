@@ -1008,7 +1008,26 @@ static void test_rollback(void)
     ticks(h, 2);
     CHECK(state_i64(h, "count") == 7 && al_host_tick_count(h) == 5);
 
-    reply_t r = call(h, "rollback", NULL); /* code mode: the current state continues */
+    /* An explicit generation 0 names no retained generation (generations start at 1); only
+     * omission selects the default target gen 1, which is retained and runs other code. */
+    reply_t r = inspect(h);
+    int64_t entries = num(&r, "result.history.entries");
+    drop(&r);
+    static const char *const zero[] = {"{\"generation\":0}", "{\"generation\":0,\"mode\":\"code\"}",
+                                       "{\"generation\":0,\"mode\":\"snapshot\"}"};
+    for (size_t i = 0; i < sizeof(zero) / sizeof(zero[0]); i++) {
+        r = call(h, "rollback", zero[i]);
+        expect_error(&r, "E_ROLLBACK_UNAVAILABLE");
+        EXPECT(r, num(&r, "error.details.generation") == 0);
+        drop(&r);
+        CHECK(state_i64(h, "count") == 7 && al_host_tick_count(h) == 5 && al_host_generation(h) == 2);
+        r = inspect(h);
+        EXPECT(r, is_str(&r, "result.ir_hash", IR_C2) && num(&r, "result.history.entries") == entries);
+        drop(&r);
+        EXPECT_LAST(h, "patch:active:2:-");
+    }
+
+    r = call(h, "rollback", NULL); /* code mode: the current state continues */
     expect_ok(&r);
     EXPECT(r, num(&r, "result.old_gen") == 2 && num(&r, "result.new_gen") == 3);
     EXPECT(r, num(&r, "result.target_gen") == 1 && is_str(&r, "result.mode", "code"));
@@ -1270,6 +1289,39 @@ static void test_lifecycle(void)
     CHECK(al_host_should_exit(l.h, &status) && status == 0);
     ticks(l.h, 5);
     CHECK(al_host_tick_count(l.h) == 3);
+    stop(&l);
+
+    /* max ticks inside a paused tick batch: the batch stops at the limit (tk-18a66f) */
+    config(&cfg);
+    cfg.max_ticks = 3;
+    cfg.start_paused = true;
+    l = start(&cfg, "cell_counter_v1");
+    r = call(l.h, "tick", "{\"count\":5}");
+    EXPECT(r, ok(&r) && num(&r, "result.ticks_run") == 3 && num(&r, "result.tick") == 3);
+    EXPECT(r, is_str(&r, "result.status", "paused"));
+    drop(&r);
+    CHECK(al_host_should_exit(l.h, &status) && status == 0);
+    CHECK(al_host_tick_count(l.h) == 3 && state_i64(l.h, "ticks") == 3); /* no fourth step */
+    r = call(l.h, "tick", "{\"count\":2}");
+    EXPECT(r, ok(&r) && num(&r, "result.ticks_run") == 0 && num(&r, "result.tick") == 3);
+    drop(&r);
+    CHECK(state_i64(l.h, "ticks") == 3);
+    stop(&l);
+
+    /* ... and a batch that ends exactly on the limit runs every requested step */
+    config(&cfg);
+    cfg.max_ticks = 3;
+    cfg.start_paused = true;
+    l = start(&cfg, "cell_counter_v1");
+    r = call(l.h, "tick", "{\"count\":2}");
+    EXPECT(r, ok(&r) && num(&r, "result.ticks_run") == 2 && num(&r, "result.tick") == 2);
+    drop(&r);
+    CHECK(!al_host_should_exit(l.h, &status));
+    r = call(l.h, "tick", "{\"count\":1}");
+    EXPECT(r, ok(&r) && num(&r, "result.ticks_run") == 1 && num(&r, "result.tick") == 3);
+    drop(&r);
+    CHECK(al_host_should_exit(l.h, &status) && status == 0);
+    CHECK(state_i64(l.h, "ticks") == 3);
     stop(&l);
 
     /* shutdown order: final checkpoint, then destroy once; never on a parked cell */
@@ -2556,6 +2608,32 @@ static void test_rollback_trials(void)
     EXPECT(r, num(&r, "result.discarded_ticks") == 1);
     drop(&r);
     CHECK(al_host_tick_count(h) == 2 && state_i64(h, "count") == 2);
+    stop(&l);
+
+    l = start_default("cell_flock_v1");
+    h = l.h;
+    patch_ok(h, "cell_flock_neg", IR_F9, IR_F1, "\"grant\":[\"log\"],\"probation_ticks\":0");
+    call_ok(h, "rollback", "{\"generation\":1,\"probation_ticks\":0}");
+    ticks(h, 2);
+    before = state_text(h);
+    /* Gen 2 accepts the live state, then returns normally with count = -1. */
+    r = call(h, "rollback", "{\"mode\":\"code\",\"generation\":2,\"probation_ticks\":1}");
+    expect_error(&r, "E_INVARIANT_VIOLATION");
+    EXPECT(r, flag(&r, "error.details.rolled_back") && is_str(&r, "error.details.fault.phase", "probation"));
+    EXPECT(r, is_str(&r, "error.details.fault.invariant", "state.count >= 0"));
+    drop(&r);
+    EXPECT_LAST(h, "rollback:rolled_back:4:E_INVARIANT_VIOLATION");
+    expect_untouched(h, before, 3, 1);
+    CHECK(al_host_tick_count(h) == 2);
+    free(before);
+    r = inspect(h);
+    EXPECT(r, is_str(&r, "result.ir_hash", IR_F1) && is_str(&r, "result.caps.granted[0]", "log"));
+    drop(&r);
+    r = call(h, "rollback", "{\"mode\":\"code\",\"generation\":2,\"probation_ticks\":0}");
+    EXPECT(r, ok(&r) && num(&r, "result.target_gen") == 2 && num(&r, "result.new_gen") == 5);
+    drop(&r);
+    ticks(h, 1);
+    CHECK(state_i64(h, "count") == -1);
     stop(&l);
 
     /* A(1) -> B(2) -> A(3) -> B(4) -> B(5): the default code rollback skips gen 4, which runs

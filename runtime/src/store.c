@@ -2123,13 +2123,15 @@ bool al_store_attach(al_store_t *s, al_host_t *host, al_host_error_t *err)
 {
     s->host = host;
     if (!al_host_register_method(host, "checkpoint", m_checkpoint, s) ||
-        !al_host_register_method(host, "history", m_history, s))
-        return failf(err, "E_OOM", "cannot register the store methods");
+        !al_host_register_method(host, "history", m_history, s)) {
+        failf(err, "E_OOM", "cannot register the store methods");
+        goto failed;
+    }
     if (s->restart_anchor) {
         /* Without --restore: a fresh anchor on the same commit before accepting work. */
         s->restart_anchor = false;
         uint64_t seq = 0;
-        if (!checkpoint_now(s, host, "restart", &seq, NULL, err)) return false;
+        if (!checkpoint_now(s, host, "restart", &seq, NULL, err)) goto failed;
         s->rep.has_anchor = true;
         s->rep.anchor_seq = seq;
         s->rep.anchor_commit = s->anchor_commit;
@@ -2142,6 +2144,11 @@ bool al_store_attach(al_store_t *s, al_host_t *host, al_host_error_t *err)
     s->rep.tick = al_host_tick_count(host);
     s->rep.gen = al_host_generation(host);
     return true;
+
+failed:
+    /* Failed startup is not an orderly shutdown of the reinitialized state. */
+    al_host_stop_service(host);
+    return false;
 }
 
 bool al_store_report(const al_store_t *s, al_json_t *j)

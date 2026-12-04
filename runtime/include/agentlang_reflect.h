@@ -8,9 +8,10 @@
  * readable; post-signal structural validation cannot prove native addresses safe. */
 typedef struct al_reflect_options {
     size_t offset, limit, depth;
+    bool unpaged;
 } al_reflect_options_t;
-#define AL_REFLECT_DEFAULTS ((al_reflect_options_t){0, 64, SIZE_MAX})
-#define AL_REFLECT_UNPAGED ((al_reflect_options_t){0, SIZE_MAX, SIZE_MAX})
+#define AL_REFLECT_DEFAULTS ((al_reflect_options_t){.limit = 64, .depth = SIZE_MAX})
+#define AL_REFLECT_UNPAGED ((al_reflect_options_t){.depth = SIZE_MAX, .unpaged = true})
 
 typedef struct al_reflect_page {
     bool truncated, has_total;

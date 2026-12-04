@@ -1862,6 +1862,35 @@ static void test_exits(void)
     CHECK(wait_exit(&h) == 0);
     check_clean(&h);
     host_free(&h);
+
+    /* A paused batch longer than --max-ticks stops at the limit: three steps, three step log
+       effects, no fourth, then the orderly shutdown runs destroy (tk-18a66f). */
+    int gate[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, gate) == 0);
+    cloexec(gate[1]);
+    spawn_opts_t over = {.cell = "rpc_counter_barrier", .dir = dir, .step_gate_fd = gate[0],
+                         .args = {"--paused", "--max-ticks", "3"}};
+    start(&h, &over);
+    close(gate[0]);
+    c = cl_open(h.socket);
+    cl_sends(&c, "{\"v\":1,\"id\":\"over\",\"method\":\"tick\",\"params\":{\"count\":5}}\n");
+    struct pollfd p = {.fd = gate[1], .events = POLLIN};
+    char byte;
+    CHECK(poll(&p, 1, WAIT_MS) == 1 && read(gate[1], &byte, 1) == 1 && byte == '?'); /* step one */
+    CHECK(write(gate[1], "+", 1) == 1);
+    close(gate[1]);
+    r = cl_reply(&c);
+    EXPECT(r, ok_reply(&r) && is_u64(&r, "result.ticks_run", 3) && is_u64(&r, "result.tick", 3));
+    EXPECT(r, is_str(&r, "result.status", "paused"));
+    drop(&r);
+    CHECK(cl_line(&c) == NULL);
+    cl_close(&c);
+    CHECK(wait_exit(&h) == 0);
+    check_clean(&h);
+    CHECK(markers(&h, "barrier-step") == 3);
+    CHECK(markers(&h, "destroy") == 1);
+    host_free(&h);
+
     spawn_opts_t run = {.cell = "cell_counter_v1", .dir = dir, .args = {"--tick-ms", "1", "--max-ticks", "5"}};
     start(&h, &run);
     CHECK(wait_exit(&h) == 0);

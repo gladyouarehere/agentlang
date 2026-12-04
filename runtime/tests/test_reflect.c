@@ -379,6 +379,34 @@ static void window_checks(void)
     al_domain_destroy(d);
 }
 
+static void maximum_state_limit(void)
+{
+    typedef struct { uint8_t a[65], b[65]; } rows;
+    const al_field_desc_t fields[] = {FIELD(rows, a, 1), FIELD(rows, b, 1)};
+    const al_type_desc_t table[] = {
+        {.kind=AL_K_U8, .size=1},
+        {.kind=AL_K_ARRAY, .elem=0, .count=65, .size=65},
+        {.kind=AL_K_STRUCT, .fields=fields, .count=2, .size=sizeof(rows)},
+    };
+    al_reflect_options_t opts = AL_REFLECT_DEFAULTS;
+    opts.limit = SIZE_MAX;
+    al_reflect_page_t page;
+    al_json_t j = {0};
+    assert(al_reflect_write(table, 2, &(rows){0}, &opts, &j, &page));
+    assert(page.has_total && page.total == 65 && page.truncated);
+    al_json_doc_t doc = {0};
+    assert(al_json_parse(&doc, al_json_data(&j), al_json_size(&j), NULL));
+    for (size_t i = 0; i < 2; i++) {
+        const al_json_value_t *row = al_json_get(&doc, al_json_root(&doc), fields[i].name);
+        assert(al_json_kind(row) == AL_JSON_ARRAY);
+        size_t n = 0;
+        for (const al_json_value_t *v = al_json_first(row); v; v = al_json_next(row, v)) n++;
+        assert(n == (i == 0 ? 65u : 64u));
+    }
+    al_json_doc_destroy(&doc);
+    al_json_destroy(&j);
+}
+
 typedef struct {
     const al_arena_t *seen[8];
     uint32_t elems[8];
@@ -521,6 +549,7 @@ int main(void)
     page_checks(&s);
     nonfinite_floats();
     window_checks();
+    maximum_state_limit();
     visitor_order(&s);
     clone_domain_release(&s, d);
     assert(al_reflect_clone(types, STATE, &s, &copy, d2));

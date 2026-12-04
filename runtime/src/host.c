@@ -1859,7 +1859,7 @@ static void m_state(al_host_t *host, const al_host_req_t *req, al_host_reply_t *
         path_error_reply(reply, path, &pe);
         return;
     }
-    al_reflect_options_t opts = {(size_t)offset, (size_t)limit, (size_t)depth};
+    al_reflect_options_t opts = {.offset = offset, .limit = limit, .depth = depth};
     al_reflect_page_t page;
     al_json_t value = {0};
     if (!al_reflect_write(d->types, type, ptr, &opts, &value, &page) || !al_json_data(&value)) {
@@ -1972,15 +1972,18 @@ static void m_rollback(al_host_t *host, const al_host_req_t *req, al_host_reply_
     t.note = note;
     al_host_error_t err;
     al_host_error_init(&err);
-    gen_rec_t *target = generation ? ring_find(host, generation) : default_target(host);
+    /* Only omission selects the default (§7.6). Generations start at 1, so an explicit 0
+     * names no retained generation and must not fall through to the default target. */
+    bool named = param(req, "generation") != NULL;
+    gen_rec_t *target = named ? ring_find(host, generation) : default_target(host);
     if (!target) {
-        if (generation)
+        if (named)
             al_host_error_set(&err, "E_ROLLBACK_UNAVAILABLE", "generation %llu is not retained",
                               (unsigned long long)generation);
         else
             al_host_error_set(&err, "E_ROLLBACK_UNAVAILABLE",
                               "no retained superseded generation runs a different program");
-        if (generation) al_host_error_u64(&err, "generation", generation);
+        if (named) al_host_error_u64(&err, "generation", generation);
         al_host_reply_host_error(reply, &err);
         return;
     }
@@ -2063,8 +2066,9 @@ static void m_tick(al_host_t *host, const al_host_req_t *req, al_host_reply_t *r
         reply_error_text(reply, "E_NOT_PAUSED", "tick runs steps only while the cell is paused");
         return;
     }
+    /* A step that reaches --max-ticks requests the exit: stop the batch at that boundary. */
     uint32_t ran = 0;
-    for (; ran < count; ran++) {
+    for (; ran < count && !atomic_load(&host->exit_requested); ran++) {
         al_host_fault_t f;
         if (!do_step(host, true, &f)) {
             const char *code = strcmp(f.kind, "invariant") == 0 ? "E_INVARIANT_VIOLATION"
