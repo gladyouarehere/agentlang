@@ -1,4 +1,30 @@
-# v0.1 verification
+# Release verification
+
+## v0.2.0 candidate — not qualified
+
+Tested `75442a2d7ce569b330b258cbf5ca4236855b40e2` from a clean linked checkout. All 13 S0–S6 integration commits are ancestors. Product version 0.2.0; runtime ABI remains 1. Platform: x86-64 Linux 7.2.15, Core Ultra 7 255H, glibc 2.44, GCC 16.2.1, Clang 23.1.3, Rust/Cargo 1.100.1, Python 3.14.8.
+
+| Candidate check | Observed result |
+|---|---|
+| `make test` | 362 Cargo tests passed, 0 failed or ignored; standalone E2E 7/7 without skips. Queue model, 11 benchmark report tests and quick benchmark passed. |
+| `make asan`; `make -C runtime check-compilers` | Passed. Default, sanitizer, GCC and Clang hosts had qualified production profiles. Sanitizer standalone E2E 7/7. Non-root runtime suites skipped the standalone foreign-UID test; that case passed separately with the default production binary in a network-isolated root container without a skip. |
+| `python3 tests/model/managed_control.py` | 240,078 / 7,208 / 21,735 states (all / repair / grant); nine injected bugs caught, 11 replay traces matched. |
+| `python3 tests/verification/check_evidence.py` | 576 references, none unresolved; 99 planned keys, none mismatched. |
+| `make test-managed`, default and sanitizer hosts | **Blocked, 0 scenario checks on each.** The launcher's `newuidmap` failed with `Could not set caps`; child processes had `NoNewPrivs: 1`. The configured operator UID 1000 and subordinate UID 100000 did not run the scenarios. |
+| [Cold managed latency driver](../../bench/managed_latency.py) | Instrumented release build passed; same namespace preflight blocked the driver. **0/21 samples; no median or p95.** |
+
+Resume on the [documented two-principal operator setup](../../examples/managed-counter/README.md#prerequisites). Run [both managed gates](../e2e/managed/README.md) on the candidate. Then run the benchmark with no competing tests or builds:
+
+```sh
+cargo build --manifest-path compiler/Cargo.toml --release --locked --workspace --features al-cli/bench-managed
+AGENTLANG_BIN_DIR="$PWD/compiler/target/release" examples/managed-counter/run.sh --bench-managed
+```
+
+Each sample starts a fresh store, daemon and host with the same seed, patch, base and nonce. The arena holds 32,768 × 32 bytes (1 MiB occupied payload, excluding arena metadata). No candidate bundle or receipt is reused; OS page caches are not flushed. The supervisor's monotonic clock brackets the confined compiler job through bundle publication and, separately, the private host patch request through its commit reply. The launcher's monotonic clock brackets the agent CLI invocation through the decoded receipt, including process startup and ledger work. Seed creation and post-commit source, state, receipt and restart checks are outside the timed interval. The last JSON line of a successful run contains all 21 triplets in nanoseconds, medians and nearest-rank p95s.
+
+Do not substitute standalone measurements or earlier managed runs for this candidate's missing proofs. Journal fault injection and process restarts test §7.8 recovery, not physical power loss; the managed fixture store is tmpfs. No operator release handoff until the gates and timing run pass.
+
+## Historical v0.1 audit
 
 This directory holds the v0.1 release audit. It records which test exercises each requirement of
 [`DESIGN.md`](../../DESIGN.md); it adds no tests of its own.
