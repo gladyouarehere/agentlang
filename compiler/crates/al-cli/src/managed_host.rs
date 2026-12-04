@@ -4,6 +4,9 @@
 mod rpc;
 pub use rpc::{CommitFact, PatchOutcome};
 
+#[path = "managed_recovery.rs"]
+pub(crate) mod recovery;
+
 use crate::managed_ledger::{Identity, Ledger, RestartEvent};
 use crate::managed_wire::{read_response_line, CheckpointResult, Hash, InspectResult, ResumeResult, RpcError, ServiceStatus, SkippedExec, SourceResult, StateParams, StateResult, SOURCE_LIMIT};
 use rpc::Rpc;
@@ -83,7 +86,7 @@ struct Running {
     skipped_exec: Option<Vec<SkippedExec>>,
 }
 
-enum Phase { Ready(Running), Waiting(Instant), Latched, Uncertain }
+enum Phase { Ready(Running), Waiting(Instant), Latched, Quiesced }
 
 pub struct ManagedHost {
     phase: Phase,
@@ -123,17 +126,23 @@ impl ManagedHost {
         };
         private_dir(runtime)?;
         let mut this = Self {
-            phase: Phase::Uncertain, ledger, host: fs::canonicalize(host)?,
+            phase: Phase::Quiesced, ledger, host: fs::canonicalize(host)?,
             store: fs::canonicalize(root)?.join("cell"), runtime: fs::canonicalize(runtime)?, seed,
         };
         let budget = this.ledger.restart_budget()?;
-        if budget.crash_loop { this.phase = Phase::Latched; }
-        else if budget.attempts != 0 || this.ledger.first_backoff() { this.schedule(now())?; }
-        else {
-            let anchor = this.anchor()?;
-            // Refuse inconsistent operator inputs before spawning. A failed child,
-            // unlike an admission failure, leaves a queryable recovery service.
-            if this.launch(anchor, &now).is_err() { this.schedule(now())?; }
+        if budget.crash_loop {
+            this.phase = Phase::Latched;
+        } else if budget.attempts != 0 || this.ledger.first_backoff() {
+            let _ = this.schedule(now());
+        } else {
+            // Refuse inconsistent operator inputs before spawning, but keep a
+            // durable dispatch queryable when its host evidence is unavailable.
+            let launch = match this.anchor() {
+                Ok(anchor) => this.launch(anchor, &now),
+                Err(e) if this.ledger.dispatching()?.is_some() => Err(e),
+                Err(e) => return Err(e),
+            };
+            if launch.is_err() { let _ = this.schedule(now()); }
         }
         Ok(this)
     }
@@ -197,19 +206,32 @@ impl ManagedHost {
             let (root_id, _) = rpc::preflight(&identity.cell, &self.store, identity)?.ok_or_else(|| invalid("missing root"))?;
             self.ledger.acknowledge_root(root_id)?;
         }
+        if self.ledger.dispatching()?.is_some() {
+            let identity = self.ledger.identity();
+            let commits = rpc.commits(&identity.cell, &self.store, identity)?;
+            recovery::reconcile(&mut self.ledger, &commits)?;
+        }
         self.seed = None;
         self.phase = Phase::Ready(Running { writer, rpc, since: now(),
             restored_tick: r.restored.then_some(r.tick), skipped_exec: r.restored.then_some(r.skipped_exec) });
         Ok(())
     }
 
+    /// An inconclusive reply can leave the private stream open. Retire that writer
+    /// even if it is responsive; only the monitor can start a replacement.
+    pub(crate) fn interrupt_dispatch(&mut self) {
+        let _ = self.schedule(Instant::now());
+    }
+
     fn schedule(&mut self, now: Instant) -> io::Result<()> {
-        self.phase = Phase::Uncertain; // kill and reap before the next inspection of the store
+        self.phase = Phase::Quiesced; // reap before the next inspection of the store
         let b = self.ledger.restart_budget()?;
         // Without this first durable delay, repeatedly restarting the daemon before
         // its 100 ms timer fires would get an unlimited number of free launches.
         if b.attempts == 0 && !self.ledger.first_backoff() { self.ledger.arm_first_backoff()?; }
-        self.phase = if let Some(&delay) = RETRY.get(usize::from(b.attempts)) {
+        self.phase = if b.crash_loop {
+            Phase::Latched
+        } else if let Some(&delay) = RETRY.get(usize::from(b.attempts)) {
             Phase::Waiting(now + delay)
         } else {
             self.ledger.record_restart(RestartEvent::Latch)?;
@@ -219,6 +241,10 @@ impl ManagedHost {
     }
 
     pub fn poll(&mut self, now: impl Fn() -> Instant) -> io::Result<()> {
+        if self.ledger.is_uncertain() {
+            self.phase = Phase::Quiesced;
+            self.ledger.reopen_held()?;
+        }
         match &mut self.phase {
             Phase::Ready(h) => {
                 if h.writer.0.try_wait()?.is_some() || h.rpc.tainted().unwrap_or(true) {
@@ -226,26 +252,28 @@ impl ManagedHost {
                 }
                 if now().saturating_duration_since(h.since) >= HEALTHY && self.ledger.restart_budget()?.attempts != 0 {
                     if let Err(e) = self.ledger.record_restart(RestartEvent::HealthyReset) {
-                        self.phase = Phase::Uncertain;
+                        self.phase = Phase::Quiesced;
                         return Err(e);
                     }
                 }
             }
             Phase::Waiting(at) if now() >= *at => {
-                self.phase = Phase::Uncertain;
+                self.phase = Phase::Quiesced;
                 self.ledger.record_restart(RestartEvent::Attempt)?;
                 if let Err(e) = self.anchor().and_then(|anchor| self.launch(anchor, &now)) {
                     self.schedule(now())?;
                     return Err(e);
                 }
             }
+            Phase::Quiesced => return self.schedule(now()),
             _ => (),
         }
         Ok(())
     }
 
     pub fn operator_restart(&mut self, now: impl Fn() -> Instant) -> io::Result<()> {
-        self.phase = Phase::Uncertain;
+        self.phase = Phase::Quiesced;
+        if self.ledger.is_uncertain() { self.ledger.reopen_held()?; }
         self.ledger.record_restart(RestartEvent::OperatorReset)?;
         if let Err(e) = self.anchor().and_then(|anchor| self.launch(anchor, &now)) {
             self.schedule(now())?;
@@ -259,16 +287,22 @@ impl ManagedHost {
     }
 
     pub fn status(&self) -> ServiceStatus {
+        if self.ledger.is_uncertain() { return ServiceStatus::Recovering; }
         match self.phase { Phase::Ready(_) => ServiceStatus::Ready, Phase::Latched => ServiceStatus::CrashLoop, _ => ServiceStatus::Recovering }
     }
 
-    /// The dispatcher and monitor must share the same exclusive ledger, not reopen it.
+    /// All mutations and monitor recovery share this exclusive ledger.
     pub fn ledger(&mut self) -> &mut Ledger { &mut self.ledger }
 
+    fn running(&mut self) -> io::Result<(&mut Running, &Path, &Identity)> {
+        if self.ledger.is_uncertain() { return Err(busy()); }
+        let Phase::Ready(h) = &mut self.phase else { return Err(busy()); };
+        Ok((h, &self.store, self.ledger.identity()))
+    }
+
     pub fn inspect(&mut self) -> io::Result<InspectResult> {
-        let id = self.ledger.identity();
-        if let Phase::Ready(h) = &mut self.phase {
-            let (mut result, tainted) = h.rpc.inspect(&id.cell, &self.store, id)?;
+        if let Ok((h, store, id)) = self.running() {
+            let (mut result, tainted) = h.rpc.inspect(&id.cell, store, id)?;
             if !tainted {
                 result.restored_tick = h.restored_tick;
                 result.skipped_exec.clone_from(&h.skipped_exec);
@@ -281,25 +315,24 @@ impl ManagedHost {
     }
 
     pub fn source(&mut self) -> io::Result<SourceResult> {
-        let id = self.ledger.identity();
-        let Phase::Ready(h) = &mut self.phase else { return Err(busy()); };
-        h.rpc.source(&id.cell, &self.store, id)
+        let (h, store, id) = self.running()?;
+        h.rpc.source(&id.cell, store, id)
     }
 
     pub fn checkpoint(&mut self) -> io::Result<CheckpointResult> {
-        let Phase::Ready(h) = &mut self.phase else { return Err(busy()); };
+        let (h, _, _) = self.running()?;
         h.rpc.checkpoint()
     }
 
     /// Projected live state. A host error (bad path) or an oversized projection is an `RpcError`.
     pub fn state(&mut self, params: &StateParams) -> io::Result<Result<StateResult, RpcError>> {
-        let Phase::Ready(h) = &mut self.phase else { return Err(busy()); };
+        let (h, _, _) = self.running()?;
         h.rpc.state(params)
     }
 
     /// §7.5 invariant-checked resume of a parked or paused cell.
     pub fn resume(&mut self) -> io::Result<Result<ResumeResult, RpcError>> {
-        let Phase::Ready(h) = &mut self.phase else { return Err(busy()); };
+        let (h, _, _) = self.running()?;
         h.rpc.resume()
     }
 
@@ -309,16 +342,14 @@ impl ManagedHost {
     pub fn patch(&mut self, so_path: &Path, ir_hash: &Hash, base_ir_hash: &Hash, note: &str, added_caps: &[String])
         -> io::Result<Result<PatchOutcome, RpcError>>
     {
-        let Phase::Ready(h) = &mut self.phase else { return Err(busy()); };
+        let (h, _, _) = self.running()?;
         h.rpc.patch(so_path, ir_hash, base_ir_hash, note, added_caps)
     }
 
-    /// Call after exclusive restart for lost-reply reconciliation. No store facts are
-    /// available in recovery while a previous writer might still have been publishing.
+    /// Verified host facts for live acknowledgement under the mutation gate.
     pub fn commits(&mut self) -> io::Result<Vec<CommitFact>> {
-        let id = self.ledger.identity();
-        let Phase::Ready(h) = &mut self.phase else { return Err(busy()); };
-        h.rpc.commits(&id.cell, &self.store, id)
+        let (h, store, id) = self.running()?;
+        h.rpc.commits(&id.cell, store, id)
     }
 }
 

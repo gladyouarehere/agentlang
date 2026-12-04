@@ -82,7 +82,7 @@ struct Entry {
 }
 
 pub struct Ledger {
-    _root_lock: File,
+    root_lock: File,
     objects: File,
     journal: File,
     identity: Identity,
@@ -299,6 +299,18 @@ impl Ledger {
         Self::recover(root_lock(root)?, cell)
     }
 
+    pub(crate) fn reopen_held(&mut self) -> io::Result<()> {
+        // The duplicated descriptor shares this exclusive lock; retain it even
+        // when replay fails and the monitor must leave the ledger unavailable.
+        let mut recovered = Self::recover(self.root_lock.try_clone()?, &self.identity.cell)?;
+        if recovered.identity != self.identity {
+            return Err(invalid("managed identity changed"));
+        }
+        recovered.hook = self.hook;
+        *self = recovered;
+        Ok(())
+    }
+
     fn recover(lock: File, cell: &str) -> io::Result<Self> {
         let dir = anchor(&lock);
         for entry in fs::read_dir(&dir)? {
@@ -327,7 +339,7 @@ impl Ledger {
             return Err(invalid("wrong managed identity"));
         }
         let mut ledger = Self {
-            _root_lock: lock,
+            root_lock: lock,
             objects,
             journal: journal.try_clone()?,
             identity,
@@ -413,6 +425,9 @@ impl Ledger {
     /// Per-instance test/qualification hook. Errors after the append starts require exclusive recovery.
     pub fn set_write_hook(&mut self, hook: fn(Boundary) -> io::Result<()>) {
         self.hook = hook;
+    }
+    pub(crate) fn is_uncertain(&self) -> bool {
+        self.uncertain
     }
     fn ready(&self) -> io::Result<()> {
         if self.uncertain {

@@ -174,6 +174,36 @@ fn bootstraps_an_empty_private_root_and_reopens_without_the_seed_bundle() {
 }
 
 #[test]
+fn uncertain_dispatch_sync_blocks_mutations_until_the_monitor_recovers() {
+    use al_cli::managed_ledger::Boundary;
+    use al_cli::managed_wire::{Receipt, SubmitParams, VerifyResult};
+
+    let f = Fixture::new();
+    let now = Instant::now();
+    let mut h = f.open("store", Some(f.seed("seed", COUNTER, &[])), now);
+    let pid = h.pid().unwrap();
+    let base = h.source().unwrap();
+    let proposal = SubmitParams { base_commit: base.commit_id, base_ir_hash: base.ir_hash.clone(),
+        source: format!("patch counter base #{} {{}}", base.ir_hash), nonce: "a".repeat(32).parse().unwrap() };
+    let id = proposal.proposal_id(CELL);
+    let checked = VerifyResult { ir_hash: base.ir_hash.clone(), added_caps: vec![] };
+    h.ledger().set_write_hook(|at| if at == Boundary::BeforeSync { Err(io::Error::other("sync cut")) } else { Ok(()) });
+    assert!(h.ledger().submit(&proposal, checked).is_err());
+    assert_eq!(h.inspect().unwrap().status, ServiceStatus::Recovering);
+    assert_eq!(h.checkpoint().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(h.resume().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert!(h.ledger().proposal(&id).is_err(), "unsynced dispatch escaped the ledger");
+
+    h.ledger().set_write_hook(|_| Ok(()));
+    h.poll(|| now).unwrap();
+    reaped(pid);
+    assert!(Ledger::reopen(&f.path("store"), CELL).is_err(), "monitor released the store lock");
+    retry(&mut h, now, FIRST);
+    assert!(matches!(h.ledger().proposal(&id).unwrap(), Receipt::NotCommitted { .. }));
+    assert_eq!(h.source().unwrap(), base);
+}
+
+#[test]
 fn refuses_unmarked_wrong_seed_and_replaced_stores_before_host_exec() {
     let f = Fixture::new();
     let root = f.private_dir("store");

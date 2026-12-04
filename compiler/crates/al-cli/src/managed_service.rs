@@ -24,7 +24,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::managed_build::{self, Built, Job, Profile, Rejected};
-use crate::managed_host::{ManagedHost, Seed};
+use crate::managed_host::{recovery, ManagedHost, Seed};
 use crate::managed_ledger::{Identity, Publication};
 use crate::managed_wire::{
     self as wire, AgentMethod, AgentResult, Endpoint, Hash, InspectResult, OperatorMethod,
@@ -399,46 +399,30 @@ impl Daemon {
     }
 
     /// Only a newly synced `dispatching` transition authorizes this call, under the same gate.
-    fn dispatch(&self, host: &mut ManagedHost, id: &Hash, mut base: Base, binary: &Path,
+    fn dispatch(&self, host: &mut ManagedHost, id: &Hash, base: Base, binary: &Path,
         checked: VerifyResult) -> Result<Receipt, RpcError> {
-        let dispatching = Receipt::Dispatching { proposal_id: id.clone() };
-        let note = format!("managed:{id}");
-        let outcome = match host.patch(binary, &checked.ir_hash, &base.ir_hash, &note, &checked.added_caps) {
-            Ok(outcome) => outcome,
+        let attempt = (|| -> io::Result<Receipt> {
+            let note = format!("managed:{id}");
+            let outcome = host.patch(binary, &checked.ir_hash, &base.ir_hash, &note, &checked.added_caps)?;
+            let commits = host.commits()?;
+            let proof = recovery::evidence(&commits, &note, base.commit_id, &base.ir_hash, &checked.ir_hash, &checked.added_caps)?;
+            let receipt = match (outcome, proof) {
+                (Ok(reply), Some(c)) if reply.new_gen == c.generation =>
+                    Receipt::Committed { proposal_id: id.clone(), commit_id: c.commit_id, generation: c.generation },
+                (Err(error), None) if error.details.get("indeterminate") != Some(&Value::Bool(true)) =>
+                    Receipt::Failed { proposal_id: id.clone(), error: self.scrub(error) },
+                _ => return Err(io::Error::other("private host reply does not confirm the journal outcome")),
+            };
+            host.ledger().finish(receipt.clone())?;
+            Ok(receipt)
+        })();
+        match attempt {
+            Ok(receipt) => Ok(receipt),
             Err(e) => {
-                // The host may or may not have committed. Recovery decides, never a resend.
-                eprintln!("agentlangd: private host lost during dispatch of {id}: {e}");
-                return Ok(dispatching);
-            }
-        };
-        let commits = match host.commits() {
-            Ok(commits) => commits,
-            Err(e) => {
-                eprintln!("agentlangd: cannot read the host journal after dispatch of {id}: {e}");
-                return Ok(dispatching);
-            }
-        };
-        if !checked.added_caps.is_empty() {
-            base.grants.extend(checked.added_caps);
-            base.grants.sort_unstable();
-        }
-        let mine: Vec<_> = commits.iter().filter(|c| c.note == note).collect();
-        let receipt = match (outcome, mine.as_slice()) {
-            (Ok(reply), [c]) if commits.last() == Some(*c) && c.parent == Some(base.commit_id)
-                && c.candidate_ir_hash == checked.ir_hash && c.grants == base.grants && c.generation == reply.new_gen =>
-                Receipt::Committed { proposal_id: id.clone(), commit_id: c.commit_id, generation: c.generation },
-            (Err(error), []) if error.details.get("indeterminate") != Some(&json!(true)) =>
-                Receipt::Failed { proposal_id: id.clone(), error: self.scrub(error) },
-            (outcome, mine) => {
-                eprintln!("agentlangd: dispatch of {id} does not correlate with the host journal: {outcome:?} vs {} commit(s)", mine.len());
-                return Ok(dispatching);
-            }
-        };
-        match host.ledger().finish(receipt.clone()) {
-            Ok(()) => Ok(receipt),
-            Err(e) => {
-                eprintln!("agentlangd: control ledger write failed after dispatch of {id}: {e}");
-                Ok(dispatching)
+                eprintln!("agentlangd: dispatch of {id} needs exclusive recovery: {e}");
+                host.interrupt_dispatch();
+                Err(rpc("E_CELL_BUSY", "dispatch outcome is not confirmed; query this proposal after recovery",
+                    details(json!({"status": host.status(), "reason": "dispatch_unresolved", "proposal_id": id}))))
             }
         }
     }
