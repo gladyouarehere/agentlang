@@ -11,8 +11,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-c10d3a](.tickets/tk-c10d3a.md) | in_progress | high | task | Settle log visibility and loss at a guarded activation boundary | claude until 2026-12-04T19:24:22Z |
 | [tk-15c4d9](.tickets/tk-15c4d9.md) | in_progress | high | bug | Reserve in-memory history resources before publishing a generation | claude until 2026-12-04T19:21:28Z |
 | [tk-f32a0c](.tickets/tk-f32a0c.md) | open | high | task | Requalify the v0.1 release candidate at one post-fix commit |  |
-| [tk-d2563c](.tickets/tk-d2563c.md) | open | medium | task | Decide whether apply --migrate admits a same-source state repair |  |
-| [tk-a6dc79](.tickets/tk-a6dc79.md) | open | medium | task | Specify how apply handles valid full-source edits its patch grammar cannot express |  |
 | [tk-73aac6](.tickets/tk-73aac6.md) | open | medium | task | Decide whether --snapshots N counts commits or available snapshots |  |
 | [tk-d546b4](.tickets/tk-d546b4.md) | open | medium | bug | Validate complete durable event records on store open |  |
 | [tk-04e1c9](.tickets/tk-04e1c9.md) | open | medium | task | Specify contextual f32 presentation as part of program identity |  |
@@ -20,7 +18,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-2c6613](.tickets/tk-2c6613.md) | open | medium | task | Inject independent host-side snapshot restore allocation failure |  |
 | [tk-4b79c2](.tickets/tk-4b79c2.md) | in_progress | medium | bug | Do not discard a valid embedded manifest at the request size boundary | claude until 2026-12-04T18:30:15Z |
 | [tk-9328fb](.tickets/tk-9328fb.md) | open | medium | task | Reconcile manual tick failure postconditions and the exit-4 error table |  |
-| [tk-fb8ddf](.tickets/tk-fb8ddf.md) | in_progress | medium | bug | Preserve declaration order for typed struct JSON through CLI output | claude until 2026-12-04T18:29:49Z |
 | [tk-0355a2](.tickets/tk-0355a2.md) | open | low | idea | &#91;v0.2&#93; Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | open | low | idea | &#91;v0.2&#93; Language: modules, generics &#38; second-class closures |  |
 | [tk-549aab](.tickets/tk-549aab.md) | open | low | idea | &#91;v0.2&#93; Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |
@@ -142,7 +139,9 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-5e72ba](.tickets/tk-5e72ba.md) | done | medium | bug | Store: exec replies ok before its journal record is synced; uncertain event append does not stop service |  |
 | [tk-3aff40](.tickets/tk-3aff40.md) | done | medium | bug | Host: the update point takes the request mutex on every pass; DESIGN.md §2 and §7.2 specify one predicted-not-taken atomic load |  |
 | [tk-dab552](.tickets/tk-dab552.md) | done | medium | task | Tests: ABI header descriptor layouts, include allow-list and &#95;Noreturn placement (v0.1 audit, round 2) |  |
+| [tk-d2563c](.tickets/tk-d2563c.md) | done | medium | task | Decide whether apply --migrate admits a same-source state repair |  |
 | [tk-0ced9d](.tickets/tk-0ced9d.md) | done | medium | bug | Make the full benchmark validator reject missing measurements |  |
+| [tk-a6dc79](.tickets/tk-a6dc79.md) | done | medium | task | Specify how apply handles valid full-source edits its patch grammar cannot express |  |
 | [tk-18a66f](.tickets/tk-18a66f.md) | done | medium | bug | Stop manual tick batches at --max-ticks |  |
 | [tk-d6f45c](.tickets/tk-d6f45c.md) | done | medium | bug | Use the nominal dt for the first scheduled step after manual or probation steps |  |
 | [tk-205a09](.tickets/tk-205a09.md) | done | medium | bug | Record the active invariant instead of inferring it from a substring |  |
@@ -167,6 +166,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-c60c93](.tickets/tk-c60c93.md) | done | medium | bug | Report bundle destination failures as E&#95;IO rather than E&#95;CC&#95;FAILED |  |
 | [tk-ddb0e8](.tickets/tk-ddb0e8.md) | done | medium | task | Check state and history after a rollback trial invariant failure |  |
 | [tk-f9a2f9](.tickets/tk-f9a2f9.md) | done | medium | bug | Use the supported IR decoding depth in the ir command |  |
+| [tk-fb8ddf](.tickets/tk-fb8ddf.md) | done | medium | bug | Preserve declaration order for typed struct JSON through CLI output |  |
 | [tk-a395a0](.tickets/tk-a395a0.md) | done | medium | task | Score the 50 ns guard target on measured thread CPU time, not maximum-clock projection |  |
 | [tk-810680](.tickets/tk-810680.md) | done | medium | bug | Reject mistyped budget verdicts when validating saved benchmark reports |  |
 | [tk-35cb33](.tickets/tk-35cb33.md) | done | low | bug | Remove the unneeded mut in compiler/crates/al-cli/tests/cli.rs |  |

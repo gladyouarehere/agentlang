@@ -37,7 +37,10 @@ bool al_json_null(al_json_t *w);
 /* Insert a trusted fragment containing exactly one encoded JSON value. */
 bool al_json_raw(al_json_t *w, const char *fragment, size_t len);
 
-enum { AL_JSON_MAX_DEPTH = 32, AL_JSON_MAX_INPUT = 1024 * 1024 };
+/* AL_JSON_MAX_INPUT bounds untrusted input such as a request line or a journal
+ * record. AL_JSON_MAX_ARTIFACT bounds a document embedded in a loaded artifact
+ * (its manifest), which the request limit does not apply to. */
+enum { AL_JSON_MAX_DEPTH = 32, AL_JSON_MAX_INPUT = 1024 * 1024, AL_JSON_MAX_ARTIFACT = 64 * 1024 * 1024 };
 
 typedef enum {
     AL_JSON_INVALID, AL_JSON_NULL, AL_JSON_BOOL, AL_JSON_I64, AL_JSON_U64,
@@ -59,6 +62,9 @@ typedef struct {
  * retain the input. On failure, err (if non-NULL) describes the error. */
 bool al_json_parse(al_json_doc_t *doc, const char *bytes, size_t len,
                    al_json_error_t *err);
+/* al_json_parse with AL_JSON_MAX_ARTIFACT instead of AL_JSON_MAX_INPUT. */
+bool al_json_parse_artifact(al_json_doc_t *doc, const char *bytes, size_t len,
+                            al_json_error_t *err);
 void al_json_doc_destroy(al_json_doc_t *doc);
 const al_json_value_t *al_json_root(const al_json_doc_t *doc);
 al_json_kind_t al_json_kind(const al_json_value_t *value);

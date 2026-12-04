@@ -1,11 +1,11 @@
 ---
 id: tk-a6dc79
 type: task
-status: open
+status: done
 priority: medium
 title: Specify how apply handles valid full-source edits its patch grammar cannot express
 created_at: 2026-12-04T06:57:56Z
-updated_at: 2026-12-04T07:11:55Z
+updated_at: 2026-12-04T17:53:13Z
 created_by: codex
 tags: v0.1-audit, design-decision, pre-v0.2
 depends_on:
@@ -36,3 +36,7 @@ tk-f05768, tk-2dc702 (closed).
 ## Log
 - 2026-12-04T06:57:56Z [codex] created
 - 2026-12-04T07:11:55Z [codex] updated
+- 2026-12-04T17:44:22Z [codex-apply] claimed (ttl=45m, pid=2694891)
+- 2026-12-04T17:45:02Z [codex-apply] note: DESIGN §§3/8.3 imply full-source editing while §4.5 cannot encode file/cell declaration trivia or removing a caps member. Keep the existing patch grammar and exactness guarantee: refuse those edits with E_APPLY_UNREPRESENTABLE and an edited-file location plus a workaround, rather than silently dropping trivia or widening the patch format. Existing representable patches keep their semantics.
+- 2026-12-04T17:45:41Z [codex-apply] note: Shared touch: add one entry to al-check/src/lib.rs so agentlang explain can resolve the new code; apply.rs already forwards structured checker diagnostics before emission or submission.
+- 2026-12-04T17:53:13Z [codex-apply] done: Implemented in 1782357; integrated on main. Diff tests (14), CLI explain registry, and live apply E2E pass.
