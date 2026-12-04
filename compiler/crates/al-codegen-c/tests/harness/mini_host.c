@@ -16,6 +16,7 @@
  *
  *   mini_host BASE.so --patch PARAMS [--after N] [--patch PARAMS [--after N]]... [--ticks N]
  *                     [--deadline-ms N] [--mem-limit BYTES]
+ *   mini_host BASE.so --query METHOD PARAMS [--ticks N]
  *
  * al_host_create starts BASE.so, al_host_tick runs --ticks steps (default 0), then every PARAMS
  * (a JSON object of patch parameters, DESIGN.md §8.2) is sent as a "patch" request through
@@ -261,6 +262,7 @@ typedef struct {
     char gen_dir[256];
     al_json_t out;
     const char *error;
+    const char *query, *query_params;
 } patch_run_t;
 
 static uint64_t fnv(uint64_t h, const void *p, size_t n)
@@ -379,7 +381,9 @@ static void *patch_thread(void *arg)
         ok = ok && al_json_key(j, "generation") && al_json_u64(j, al_host_generation(h)) &&
              al_json_key(j, "status") && al_json_u64(j, (uint64_t)al_host_status(h)) && al_json_object_end(j);
     }
-    ok = ok && al_json_array_end(j) && al_json_object_end(j);
+    ok = ok && al_json_array_end(j);
+    if (ok && r->query) ok = request(r, h, "query", r->query, r->query_params);
+    ok = ok && al_json_object_end(j);
     if (!ok && !r->error) r->error = "cannot encode the result";
     al_host_destroy(h);
     return NULL;
@@ -416,6 +420,7 @@ int main(int argc, char **argv)
             pr.params[pr.count++] = next;
             i++;
         }
+        else if (!strcmp(a, "--query") && i + 2 < argc) { pr.query = argv[++i]; pr.query_params = argv[++i]; }
         else if (!strcmp(a, "--after") && next && pr.count) { pr.after[pr.count - 1] = strtoul(next, NULL, 10); i++; }
         else if (!strcmp(a, "--ticks") && next) { r.ticks = strtoul(next, NULL, 10); ticks_given = true; i++; }
         else if (!strcmp(a, "--deadline-ms") && next) { r.deadline_ms = (unsigned)strtoul(next, NULL, 10); i++; }
@@ -434,7 +439,7 @@ int main(int argc, char **argv)
         else return fail("usage", a);
     }
     if (!r.so_path) return fail("usage", "mini_host CELL.so [--ticks N] [--deadline-ms N] [--dt S] [--poke OFF=V] [--wait]");
-    if (pr.count) {
+    if (pr.count || pr.query) {
         pr.base_so = r.so_path;
         pr.ticks = ticks_given ? r.ticks : 0;
         pr.deadline_ms = r.deadline_ms;

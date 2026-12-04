@@ -300,6 +300,7 @@ fn counter.init() -> Cells {
     let h3 = arena_alloc(inout cells, Cell { d: 4, v: 0 });
     let h4 = arena_alloc(inout cells, Cell { d: 5, v: 0 });
     let h5 = arena_alloc(inout cells, Cell { d: 6, v: 0 });
+    let h6 = arena_alloc(inout cells, Cell { d: 7, v: 0 });
     assert arena_free(inout cells, h1);
     assert arena_free(inout cells, h4);
     return Cells { cells: move cells, seq: 0, last: None };
@@ -311,11 +312,11 @@ fn counter.step(inout s: Cells, dt: f64) -> void {
 }
 ";
 
-/// Converts slots 0, 2 and 3, then divides by zero on slot 5 (`d == 6`).
+/// Earlier occupied slots convert successfully; `d` selects the slot that divides by zero.
 const CELLS_TRAP: &str = "\
 patch counter base #{{ir_hash}} {
     migrate Cell#{{type_hash:Cell}} -> Cell (old) {
-        return Cell { v: 600 / (old.d - 6), ..old };
+        return Cell { v: 600 / (old.d - {{d}}), ..old };
     }
 }
 ";
@@ -330,41 +331,49 @@ patch counter base #{{ir_hash}} {
 
 #[test]
 fn trap_on_a_later_element_rejects_and_a_retry_matches_a_fresh_run() {
-    let live = live(COUNTER_CELLS_GUARD);
-    let bad = patch(&live, CELLS_TRAP);
+    let live = live(CELLS);
+    let [bad_at_5, bad_at_6] = [6, 7].map(|d| patch(&live, &CELLS_TRAP.replace("{{d}}", &d.to_string())));
     let good = patch(&live, CELLS_OK);
     for sanitize in [false, true] {
-        let out = apply(&live, 0, &[(bad.params.clone(), 2), (good.params.clone(), 0)], sanitize);
+        let out = apply(&live, 0, &[
+            (bad_at_5.params.clone(), 0), (bad_at_6.params.clone(), 2), (good.params.clone(), 0),
+        ], sanitize);
         let before = &out["before"]["result"]["value"];
-        let items: Vec<_> = before["cells"]["items"].as_array().unwrap().iter().map(|i| i["handle"]["index"].as_u64().unwrap()).collect();
-        assert_eq!(items, [0, 2, 3, 5], "holes at 1 and 4: {before}");
+        let items: Vec<_> = before["cells"]["items"].as_array().unwrap().iter()
+            .map(|i| (i["handle"]["index"].as_u64().unwrap(), i["value"]["d"].as_i64().unwrap()))
+            .collect();
+        assert_eq!(items, [(0, 1), (2, 3), (3, 4), (5, 6), (6, 7)], "holes at 1 and 4: {before}");
 
-        let failed = &out["patches"][0];
-        let error = &failed["reply"]["error"];
-        assert_eq!(error["code"], "E_MIGRATION_TRAP", "{failed}");
-        assert_eq!(error["details"]["rolled_back"], false);
-        let fault = &error["details"]["fault"];
-        assert_eq!(fault["trap"], "TRAP_DIV_ZERO", "{fault}");
-        assert_eq!(fault["phase"], "migrate");
+        let patches = out["patches"].as_array().unwrap();
         let func = format!("migrate Cell#{} -> Cell", &live.ir.types["Cell"].type_hash[..8]);
-        assert_eq!(fault["function"], func.as_str(), "{fault}");
-        assert_eq!(fault["expr"], "600 / (old.d - 6)", "{fault}");
-        assert_eq!((fault["line"].as_u64(), fault["column"].as_u64()), (Some(3), Some(26)), "{fault}");
-        // Values, holes and generations are those of the old state, which was never written.
-        assert_eq!(&failed["state"]["result"]["value"], before);
-        assert_eq!(failed["old_digest_before"], failed["old_digest_after"]);
-        assert_eq!(failed["old_state_is_live"], true);
-        assert_eq!(failed["generation"], 1);
+        for (failed, d) in patches[..2].iter().zip([6, 7]) {
+            let error = &failed["reply"]["error"];
+            assert_eq!(error["code"], "E_MIGRATION_TRAP", "{failed}");
+            assert_eq!(error["details"]["rolled_back"], false);
+            let fault = &error["details"]["fault"];
+            assert_eq!(fault["trap"], "TRAP_DIV_ZERO", "{fault}");
+            assert_eq!(fault["phase"], "migrate");
+            assert_eq!(fault["function"], func.as_str(), "{fault}");
+            assert_eq!(fault["expr"], format!("600 / (old.d - {d})").as_str(), "{fault}");
+            assert_eq!((fault["line"].as_u64(), fault["column"].as_u64()), (Some(3), Some(26)), "{fault}");
+            // Values, holes and generations are those of the old state, which was never written.
+            assert_eq!(&failed["state"]["result"]["value"], before);
+            assert_eq!(failed["old_digest_before"], failed["old_digest_after"]);
+            assert_eq!(failed["old_state_is_live"], true);
+            assert_eq!(failed["generation"], 1);
+        }
 
         // The old code continues on the old free list: the next allocations reuse slot 4, then 1.
         let reference = apply(&live, 2, &[(good.params.clone(), 0)], sanitize);
+        let failed = &patches[1];
         assert_eq!(failed["state_later"]["result"]["value"], reference["before"]["result"]["value"]);
         let later = &failed["state_later"]["result"]["value"];
         assert_eq!(later["last"], json!({"some": {"index": 1, "gen": 3}}), "{later}");
 
         // A valid retry produces exactly what it produces without the failed attempt.
-        let retry = &out["patches"][1];
+        let retry = &patches[2];
         assert_eq!(retry["reply"]["ok"], true, "{retry}");
+        assert_eq!(retry["old_digest_before"], retry["old_digest_after"], "retry modified the old arena");
         let fresh = &reference["patches"][0];
         assert_eq!(fresh["reply"]["ok"], true, "{fresh}");
         assert_eq!(retry["state"]["result"]["value"], fresh["state"]["result"]["value"]);
@@ -377,8 +386,36 @@ fn trap_on_a_later_element_rejects_and_a_retry_matches_a_fresh_run() {
     }
 }
 
-/// [`CELLS`]; the name says what the tests rely on: the step allocates every tick.
-const COUNTER_CELLS_GUARD: &str = CELLS;
+#[test]
+fn identity_migration_clones_independent_arena_buffers() {
+    let live = live(CELLS);
+    let built = patch(&live, "\
+patch counter base #{{ir_hash}} {
+    migrate Cells#{{type_hash:Cells}} -> Cells (old) {
+        return Cells { seq: old.seq + 10, ..old };
+    }
+
+    fn counter.step(inout s: Cells, dt: f64) -> void {
+        assert arena_free(inout s.cells, unwrap(s.last));
+        s.last = Some(arena_alloc(inout s.cells, Cell { d: 99, v: 42 }));
+    }
+}
+");
+    for sanitize in [false, true] {
+        let out = apply(&live, 1, &[(built.params.clone(), 0)], sanitize);
+        let before = &out["before"]["result"]["value"];
+        let p = &out["patches"][0];
+        let after = &p["state"]["result"]["value"];
+        assert_eq!(p["reply"]["result"]["migrated"], true, "{p}");
+        // Reusing an occupied slot exercises writes to both buffers without growing the arena.
+        assert_eq!(before["last"], json!({"some": {"index": 4, "gen": 3}}));
+        assert_eq!(after["last"], json!({"some": {"index": 4, "gen": 5}}));
+        assert_eq!(after["cells"]["items"][3], json!({
+            "handle": {"index": 4, "gen": 5}, "value": {"d": 99, "v": 42},
+        }));
+        assert_eq!(p["old_digest_before"], p["old_digest_after"], "probation modified the old arena");
+    }
+}
 
 const PARTICLES: &str = "\
 struct Vec2 {
@@ -602,6 +639,11 @@ fn different_migrations_of_the_same_program_never_share_a_binary() {
     let three = patch(&live, &COUNTER_V2.replace("multiplier: 2, ..old", "multiplier: 3, ..old"));
     let (a, b) = (&two.report, &three.report);
     assert_eq!(a.manifest.ir_hash, b.manifest.ir_hash, "the same merged program");
+    assert_eq!(
+        std::fs::read(a.dir.join("ir.json")).unwrap(),
+        std::fs::read(b.dir.join("ir.json")).unwrap(),
+        "different migrations must publish identical canonical IR bytes for the same program",
+    );
     assert_ne!(a.bundle_hash, b.bundle_hash);
     assert_ne!(a.binary.file_name(), b.binary.file_name());
     let code_only = patch(&live, "\

@@ -26,10 +26,25 @@ const PROBE: &str = r#"
 
 struct al_t_State { int32_t f_x; };
 
-int main(void)
+static void capture_log(al_ctx_t *ctx, int64_t n) { *(int64_t *)ctx->host = n; }
+
+int main(int argc, char **argv)
 {
     const al_unit_descriptor_t *unit = al_unit_describe();
     assert(unit->abi_version == AL_RT_ABI_VERSION && unit->descriptor_size == sizeof *unit);
+    assert(argc == 2);
+    if (strcmp(argv[1], "exec") == 0) {
+        assert(unit->kind == AL_UNIT_EXEC && unit->run_exec && !unit->run_eval);
+        assert(unit->import_count == 1 && strcmp(unit->imports[0].name, "al_log_i64") == 0);
+        int64_t logged = -1;
+        const al_fnptr_t imports[] = {(al_fnptr_t)capture_log};
+        al_ctx_t ctx = {.imports = imports, .host = &logged};
+        struct al_t_State state = {7};
+        unit->run_exec(&ctx, &state, NULL);
+        assert(state.f_x == 20 && logged == 20);
+        return 0;
+    }
+    assert(strcmp(argv[1], "eval") == 0);
     assert(unit->kind == AL_UNIT_EVAL && unit->run_eval && !unit->run_exec);
     assert(!unit->import_count && !unit->imports);
     assert(unit->result_type < unit->type_count);
@@ -73,19 +88,22 @@ fn reachable_functions_and_new_result_type_build_cleanly_on_gcc_and_clang() {
         assert_eq!(built.unit_hash, hash);
         assert_eq!(built.so_path, dir.path().join(format!("unit-{hash}.so")));
 
-        let probe_c = dir.path().join("probe.c");
-        let probe = dir.path().join("probe");
-        fs::write(&probe_c, PROBE).unwrap();
-        let output = Command::new(cc).args(["-std=c17", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-I"])
-            .arg(common::repo().join("runtime/include")).arg(&probe_c).arg(&built.so_path).arg("-o").arg(&probe).output().unwrap();
-        assert!(output.status.success(), "{cc}: {}", String::from_utf8_lossy(&output.stderr));
-        let output = Command::new(&probe).output().unwrap();
-        assert!(output.status.success(), "{cc}: {}", String::from_utf8_lossy(&output.stderr));
-
+        let eval_so = built.so_path;
         let opts = BuildOptions { cc: Some(cc.into()), ..BuildOptions::default() };
         let built = build_unit(&live, &exec, platform, dir.path(), &opts).unwrap_or_else(|e| panic!("{cc}: {e}: {}", e.details));
         assert_eq!(built.cc_output, "", "{cc} emitted diagnostics");
         assert_eq!(built.symbols.exported, ["al_unit_describe"]);
+
+        let probe_c = dir.path().join("probe.c");
+        let probe = dir.path().join("probe");
+        fs::write(&probe_c, PROBE).unwrap();
+        for (kind, so) in [("eval", eval_so), ("exec", built.so_path)] {
+            let output = Command::new(cc).args(["-std=c17", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-I"])
+                .arg(common::repo().join("runtime/include")).arg(&probe_c).arg(so).arg("-o").arg(&probe).output().unwrap();
+            assert!(output.status.success(), "{cc} {kind}: {}", String::from_utf8_lossy(&output.stderr));
+            let output = Command::new(&probe).arg(kind).env("LD_BIND_NOW", "1").output().unwrap();
+            assert!(output.status.success(), "{cc} {kind}: {}", String::from_utf8_lossy(&output.stderr));
+        }
     }
 }
 

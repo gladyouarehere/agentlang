@@ -1,4 +1,4 @@
-"""With TYPE, emit one ordinary .al program; with TYPE HOST BUNDLE, check its steps."""
+"""Emit a .al program with TYPE, or verify its steps with TYPE HOST BUNDLE TOOLCHAIN."""
 import json
 import operator
 import random
@@ -113,7 +113,7 @@ def source(t, rows, ops):
     print('        s.next += 1;\n    }\n}')
 
 
-def verify(t, host, bundle, rows, ops):
+def verify(t, host, bundle, toolchain, rows, ops, wrong_first=False):
     for idx, (expr, dest) in enumerate(ops):
         start = 0
         while start < len(rows):
@@ -121,7 +121,7 @@ def verify(t, host, bundle, rows, ops):
             # first-field u32 index; the mini host never injects an arithmetic operand.
             args = [host, bundle, '--dt', str(idx), '--poke', f'0={start}']
             run = subprocess.run(args, capture_output=True, text=True, check=False)
-            context = f'seed={SEED} {expr}, start={start}, input={rows[start]}'
+            context = f'{toolchain} {t} seed={SEED} {expr}, start={start}, input={rows[start]}'
             assert run.returncode == 0, (context, run.returncode, run.stdout, run.stderr)
             report = json.loads(run.stdout)
             state, trap = report['state'], report['trap']
@@ -129,13 +129,17 @@ def verify(t, host, bundle, rows, ops):
             assert start <= end <= len(rows), (context, report)
             for i in range(start, min(end + 1, len(rows))):
                 want = expected(t, expr, dest, *rows[i])
+                if wrong_first and idx == 0 and i == 0:
+                    want += 1
                 if i < end:
                     got = state['v_' + dest][i]
                 else:
                     assert (report['status'] == 'parked' and trap and trap['fn'] == 'numeric.step'
                             and trap['phase'] == 'step' and not trap['signal']), (context, want, report)
                     got = trap['code'], trap['what']
-                assert type(want) is type(got) and want == got, (context, rows[i], 'expected', want, 'actual', got)
+                assert type(want) is type(got) and want == got, (
+                    f'{toolchain} {t} seed={SEED} {expr}, row={i}, input={rows[i]}: '
+                    f'expected {want!r}, actual {got!r}')
             if end == len(rows):
                 assert report['status'] == 'running' and trap is None, (context, report)
             start = end + 1
@@ -147,4 +151,6 @@ if __name__ == '__main__':
     if len(sys.argv) == 2:
         source(ty, rows, ops)
     else:
-        verify(ty, *sys.argv[2:], rows, ops)
+        host, bundle, toolchain, *options = sys.argv[2:]
+        assert options in ([], ['--wrong-first']), options
+        verify(ty, host, bundle, toolchain, rows, ops, wrong_first=bool(options))
