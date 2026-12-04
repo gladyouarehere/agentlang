@@ -177,11 +177,13 @@ static al_host_store_outcome_t st_commit(void *user, al_host_t *host, const al_h
     return store_outcome;
 }
 
-static void st_before_destroy(void *user, al_host_t *host)
+static bool st_before_destroy(void *user, al_host_t *host, al_host_error_t *err)
 {
     (void)user;
     (void)host;
+    (void)err;
     rec("checkpoint");
+    return true;
 }
 
 static bool st_fault_restore(void *user, al_host_t *host)
@@ -1240,6 +1242,20 @@ static void test_dt(void)
     EXPECT(r, is_str(&r, "result.timing.dt", "measured"));
     drop(&r);
     stop(&l);
+
+    cfg.start_paused = true;
+    for (int probation = 0; probation <= 1; probation++) {
+        l = start(&cfg, "cell_counter_v1");
+        if (probation)
+            patch_ok(l.h, "cell_counter_v2", IR_C2, IR_C1, "\"probation_ticks\":1");
+        else
+            call_ok(l.h, "tick", NULL);
+        sleep_ms(30);
+        call_ok(l.h, "resume", NULL);
+        ticks(l.h, 1);
+        CHECK(al_host_tick_count(l.h) == 2 && state_f64(l.h, "last_dt") == 0.016);
+        stop(&l);
+    }
 
     l = start_default("cell_counter_v1");
     sleep_ms(40);

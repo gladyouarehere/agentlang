@@ -18,6 +18,7 @@ import concurrent.futures
 import json
 import math
 import os
+from pathlib import Path
 import shutil
 import statistics
 import subprocess
@@ -144,27 +145,45 @@ def cpufreq(cpu, name):
         return 0
 
 
-def guard_row(cc_name, o, max_khz):
-    """One guard row. ns_per_call is the thread's CPU time per call, so time the pinned thread
-    waited while another process ran on its CPU is not charged to the guard (the wall time is
-    reported as wall_ns_per_call). The cost of a guarded call is a fixed number of cycles; its
-    time in ns scales with the clock the CPU runs at, and on a laptop that clock falls by half
-    or more while other processes load the package. The budget is therefore judged on the
-    cycles per call converted at the CPU's maximum clock (the time on an otherwise idle
-    machine); the measured ns and clock are reported beside it. Without cpufreq the measured
-    ns decide."""
-    ns, khz = o["ns_per_call"], o.get("khz") or []
-    x = median(ns)
-    row = {"compiler": cc_name, "ns_per_call": rnd(x), "wall_ns_per_call": rnd(median(o["wall_ns_per_call"])),
-           "budget_ns": GUARD_BUDGET_NS}
-    if max_khz and len(khz) == len(ns) and all(k > 0 for k in khz):
-        cycles = median([n * k / 1e6 for n, k in zip(ns, khz)])
-        at_max = cycles / (max_khz / 1e6)
-        row.update({"cpu_mhz": rnd(median(khz) / 1e3, 1), "cpu_max_mhz": rnd(max_khz / 1e3, 1),
-                    "cycles_per_call": rnd(cycles, 1), "ns_at_max_clock": rnd(at_max),
-                    "budget_basis": "max_clock", "within_budget": at_max <= GUARD_BUDGET_NS})
-    else:
-        row.update({"budget_basis": "measured", "within_budget": x <= GUARD_BUDGET_NS})
+def guard_conditions(cpu):
+    def attribute(path):
+        try:
+            return Path(path).read_text().strip()
+        except OSError:
+            return None
+
+    freq = Path(f"/sys/devices/system/cpu/cpu{cpu}/cpufreq")
+    models = (attribute("/proc/cpuinfo") or "").splitlines()
+    return {"cpu": cpu, "arch": os.uname().machine, "os": os.uname().sysname,
+            "model": next((s.split(":", 1)[1].strip() for s in models if s.startswith("model name")), None),
+            "ac_online": attribute("/sys/class/power_supply/AC/online"),
+            "driver": attribute(freq / "scaling_driver"), "governor": attribute(freq / "scaling_governor"),
+            "epp": attribute(freq / "energy_performance_preference"),
+            "operator_confirmed": os.environ.get("BENCH_GUARD_REFERENCE") == "1"}
+
+
+def guard_row(cc_name, o, conditions):
+    """Only the median measured thread time decides; optional telemetry is descriptive."""
+    ns = o["ns_per_call"]
+    reference = (conditions["operator_confirmed"] and conditions["cpu"] == 5
+                 and conditions["model"] == "Intel(R) Core(TM) Ultra 7 255H"
+                 and conditions["arch"] == "x86_64" and conditions["os"] == "Linux"
+                 and conditions["ac_online"] == "1" and conditions["driver"] in (None, "intel_pstate")
+                 and conditions["governor"] in (None, "powersave") and conditions["epp"] in (None, "performance")
+                 and cc_name in ("gcc 16.2.1", "clang 23.1.3") and o["abi_version"] == 1
+                 and o["calls"] == 1000000 and len(ns) == 9)
+    row = {"compiler": cc_name, "abi_version": o["abi_version"], "conditions": conditions, "reference": reference,
+           "calls_per_sample": o["calls"], "samples": len(ns), "budget_basis": "thread_cpu",
+           "budget_ns": GUARD_BUDGET_NS if reference else None,
+           "within_budget": median(ns) <= GUARD_BUDGET_NS if reference else None,
+           "endpoint_khz": o["khz"], "user_cycles": o["user_cycles"]}
+    for key in ("ns_per_call", "wall_ns_per_call"):
+        xs = o[key]
+        row[key] = {"median": median(xs), "p95": p95(xs), "min": min(xs), "max": max(xs)}
+    # Effective user cycles / thread time over the batch, not a sampled core clock.
+    row["effective_mhz_estimate"] = [
+        c["cycles"] * c["enabled_ns"] / c["running_ns"] / (n * o["calls"]) * 1000 if c else None
+        for c, n in zip(o["user_cycles"], ns)]
     return row
 
 
@@ -424,13 +443,9 @@ def main():
                     *freq_args)
         if "error" in o:
             raise BenchError(f"guard {cc}: {o['error']}: {o.get('detail', '')}")
-        g = guard_row(cc_name, o, cpufreq(cpu, "cpuinfo_max_freq"))
+        g = guard_row(cc_name, o, guard_conditions(cpu))
         guard.append(g)
-        if g["budget_basis"] == "max_clock":
-            log(f"guard {cc_name}: {g['ns_per_call']:.1f} ns per call at {g['cpu_mhz']:.0f} MHz = "
-                f"{g['cycles_per_call']:.0f} cycles = {g['ns_at_max_clock']:.1f} ns at {g['cpu_max_mhz']:.0f} MHz")
-        else:
-            log(f"guard {cc_name}: {g['ns_per_call']:.1f} ns per call (CPU clock unknown)")
+        log(f"guard {cc_name}: median {g['ns_per_call']['median']:.1f} ns thread CPU per call")
 
     # 5. Snapshot clone, with the first compiler (the clone is runtime code).
     cc0 = compilers[0][0]

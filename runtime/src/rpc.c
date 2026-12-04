@@ -752,13 +752,11 @@ static void handle_signals(al_rpc_t *s)
     collect_signals();
     sig_atomic_t seen = signal_count;
     if (seen == s->seen_signals) return;
-    if (s->seen_signals == 0) {
-        pthread_mutex_lock(&s->mu);
-        s->sig_stop = true;
-        publish_pending(s);
-        pthread_cond_signal(&s->cv);
-        pthread_mutex_unlock(&s->mu);
-    }
+    pthread_mutex_lock(&s->mu);
+    s->sig_stop = true;
+    publish_pending(s);
+    pthread_cond_signal(&s->cv);
+    pthread_mutex_unlock(&s->mu);
     if (seen >= 2) (void)al_guard_request(al_host_guard(s->host), AL_POLL_INTERRUPT);
     s->seen_signals = seen;
 }
@@ -1056,34 +1054,41 @@ static void wait_until(al_rpc_t *s, uint64_t deadline)
     pthread_mutex_unlock(&s->mu);
 }
 
-/* SIGINT, SIGTERM, --max-ticks and on-fault exit end like the shutdown method. */
-static void shutdown_host(al_rpc_t *s)
-{
-    static const char request[] = "{\"v\":1,\"id\":null,\"method\":\"shutdown\"}";
-    al_json_doc_t doc = {0};
-    al_json_t reply = {0};
-    if (al_json_parse(&doc, request, sizeof(request) - 1, NULL))
-        al_host_request(s->host, &doc, al_json_root(&doc), &reply);
-    al_json_destroy(&reply);
-    al_json_doc_destroy(&doc);
-}
-
 int al_rpc_run(al_rpc_t *s)
 {
     al_host_t *host = s->host;
     uint64_t period = (uint64_t)al_host_tick_ms(host) * NS_PER_MS;
     uint64_t next = now_ns();
-    while (!al_host_should_exit(host, NULL)) {
+    for (;;) {
+        int status = 0;
+        bool exiting = al_host_should_exit(host, &status);
         /* Update point: one predicted-not-taken acquire load (DESIGN.md §7.2). */
         unsigned pending = atomic_load_explicit(&s->pending, memory_order_acquire);
+        if (exiting || (pending & PENDING_SIGNAL)) {
+            if (!exiting) {
+                pthread_mutex_lock(&s->mu);
+                s->sig_stop = false;
+                publish_pending(s);
+                pthread_mutex_unlock(&s->mu);
+            }
+            al_host_error_t err;
+            al_host_error_init(&err);
+            if (al_host_finalize(host, &err)) return status;
+            fprintf(stderr, "agentlang-host: final checkpoint: %s: %s\n", err.code, err.message);
+            if (exiting || al_host_should_exit(host, NULL)) {
+                al_host_stop_service(host); /* teardown must not retry or run destroy */
+                return AL_HOST_EXIT_FAULT;
+            }
+            atomic_store(&s->status, al_host_status(host));
+            continue; /* known signal veto: serve the paused/parked cell for retry */
+        }
         if (pending) {
-            if (pending & PENDING_SIGNAL) break; /* sig_stop is never cleared */
             /* Requests run one at a time in arrival order. */
             for (req_t *r; !al_host_should_exit(host, NULL) && (r = claim(s));) {
                 execute(s, r);
                 atomic_store(&s->status, al_host_status(host));
             }
-            if (al_host_should_exit(host, NULL)) break;
+            if (al_host_should_exit(host, NULL)) continue;
         }
         uint64_t now = now_ns();
         if (now >= next) {
@@ -1095,11 +1100,6 @@ int al_rpc_run(al_rpc_t *s)
         }
         wait_until(s, next);
     }
-    shutdown_host(s);
-    atomic_store(&s->status, al_host_status(host));
-    int status = 0;
-    (void)al_host_should_exit(host, &status);
-    return status;
 }
 
 void al_rpc_stop(al_rpc_t *s)
