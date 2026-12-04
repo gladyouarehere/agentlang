@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use al_syntax::{ExprKind, NamedType, Program, QName, TokenKind, Type, TypeKind};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{ProgramIr, TypeTable, hash, layout::scalar_hash, qname, type_name, walk::expressions};
@@ -18,7 +19,8 @@ pub(crate) fn slots(ast: &Program) -> Vec<Option<String>> {
 }
 
 pub(crate) fn encode(ir: &ProgramIr) -> Result<Value, String> {
-    let mut tree = serde_json::to_value(&ir.ast).map_err(|e| e.to_string())?;
+    let mut tree = ir.ast.serialize(serde_stacker::Serializer::new(serde_json::value::Serializer))
+        .map_err(|e| e.to_string())?;
     let mut types = ir.expression_types.iter();
     walk_wire(&mut tree, &mut |node, negated| {
         if node.contains_key("expr") {
@@ -64,7 +66,7 @@ pub(crate) fn decode(value: &Value) -> Result<(Program, Vec<Option<String>>), St
         }
         Ok(())
     })?;
-    let ast = serde_json::from_value(tree).map_err(|e| e.to_string())?;
+    let ast = Program::deserialize(serde_stacker::Deserializer::new(tree)).map_err(|e| e.to_string())?;
     validate_types(&ast, &types)?;
     Ok((ast, types))
 }
@@ -476,6 +478,19 @@ fn body_preimage(mut body: Value, types: &TypeTable) -> Result<Value, String> {
 }
 
 fn semantic(value: &mut Value, types: &TypeTable) -> Result<(), String> {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        semantic_node(value, types)?;
+        match value {
+            Value::Object(node) => pending.extend(node.values_mut().rev()),
+            Value::Array(values) => pending.extend(values.iter_mut().rev()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn semantic_node(value: &mut Value, types: &TypeTable) -> Result<(), String> {
     if let Some(kind) = value.get_mut("kind") {
         if kind.get("type_kind").is_some() {
             walk_wire(value, &mut |node, _| {
@@ -494,46 +509,35 @@ fn semantic(value: &mut Value, types: &TypeTable) -> Result<(), String> {
         }
         *value = kind.take();
     }
-    match value {
-        Value::Object(node) => {
-            if let Some(ty) = node.get_mut("type") {
-                *ty = type_hash(types, ty.as_str().ok_or("invalid type slot")?)?.into();
-            }
-            if node.contains_key("radix") {
-                *value = node.remove("value").ok_or("missing integer value")?;
-                return Ok(());
-            }
-            match node.get("expr").or_else(|| node.get("pattern")).and_then(Value::as_str) {
-                Some("float") => {
-                    let bits = object(node.get_mut("value"))?.remove("bits").ok_or("missing float bits")?;
-                    node.insert("value".into(), bits);
-                }
-                Some("call") => {
-                    let callee = &mut node.get_mut("value").ok_or("missing call arguments")?[0];
-                    let name: QName = serde_json::from_value(callee.take()).map_err(|e| e.to_string())?;
-                    *callee = qname(&name).into();
-                }
-                Some("variant") => {
-                    let old = &mut node.get_mut("value").ok_or("missing variant arguments")?[0];
-                    let name: NamedType = serde_json::from_value(old.take()).map_err(|e| e.to_string())?;
-                    *old = named_hash(types, &name)?.into();
-                }
-                Some("struct") => {
-                    // The result type already identifies the struct by hash.
-                    object(node.get_mut("value"))?.remove("name");
-                }
-                _ => {}
-            }
-            for child in node.values_mut() {
-                semantic(child, types)?;
-            }
+    if let Value::Object(node) = value {
+        if let Some(ty) = node.get_mut("type") {
+            *ty = type_hash(types, ty.as_str().ok_or("invalid type slot")?)?.into();
         }
-        Value::Array(values) => {
-            for child in values {
-                semantic(child, types)?;
-            }
+        if node.contains_key("radix") {
+            *value = node.remove("value").ok_or("missing integer value")?;
+            return Ok(());
         }
-        _ => {}
+        match node.get("expr").or_else(|| node.get("pattern")).and_then(Value::as_str) {
+            Some("float") => {
+                let bits = object(node.get_mut("value"))?.remove("bits").ok_or("missing float bits")?;
+                node.insert("value".into(), bits);
+            }
+            Some("call") => {
+                let callee = &mut node.get_mut("value").ok_or("missing call arguments")?[0];
+                let name: QName = serde_json::from_value(callee.take()).map_err(|e| e.to_string())?;
+                *callee = qname(&name).into();
+            }
+            Some("variant") => {
+                let old = &mut node.get_mut("value").ok_or("missing variant arguments")?[0];
+                let name: NamedType = serde_json::from_value(old.take()).map_err(|e| e.to_string())?;
+                *old = named_hash(types, &name)?.into();
+            }
+            Some("struct") => {
+                // The result type already identifies the struct by hash.
+                object(node.get_mut("value"))?.remove("name");
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
