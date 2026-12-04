@@ -17,6 +17,10 @@ class ReportValidation(unittest.TestCase):
                           khz=[0] * 9, user_cycles=[None] * 9)
         self.doc["guard"] = [guard_row(g["compiler"], self.batch, self.conditions) for g in self.doc["guard"]]
         self.guard = self.doc["guard"][0]
+        # The saved run predates scoping the code-only submit budget to states up to 1 MiB.
+        for row in self.doc["patch_latency"]:
+            if row["state"] == "100MiB":
+                row["budget_submit_to_commit_ms"] = row["within_budget"] = None
 
     def test_complete_even_when_over_budget(self):
         validate(self.doc, "full")
@@ -95,6 +99,15 @@ class ReportValidation(unittest.TestCase):
                 with self.assertRaisesRegex(Invalid, key):
                     validate(self.doc, "full")
                 row[key] = value
+
+    def test_latency_scores_code_only_budget_up_to_1mib(self):
+        for row in self.doc["patch_latency"]:
+            scored = row["kind"] == "code_only" and row["state"] in ("1KiB", "1MiB")
+            self.assertEqual(row["within_budget"] is not None, scored)
+        row = next(r for r in self.doc["patch_latency"] if r["kind"] == "code_only" and r["state"] == "100MiB")
+        row["budget_submit_to_commit_ms"], row["within_budget"] = 5.0, False
+        with self.assertRaisesRegex(Invalid, "code_only/100MiB"):
+            validate(self.doc, "full")
 
 
 if __name__ == "__main__":

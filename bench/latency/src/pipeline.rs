@@ -24,21 +24,27 @@ fn errors(ds: &[Diagnostic]) -> Option<String> {
 pub struct Prog {
     pub ir: ProgramIr,
     ir_hash: String,
-    /// (type hash, type name) of the manifest.
-    types: Vec<(String, String)>,
+    /// (type hash, type name, size, align) of the manifest.
+    types: Vec<(String, String, u32, u32)>,
 }
 
 impl Prog {
     fn from_final(fin: &FinalIr) -> Result<Prog, String> {
         let ir = al_ir::parse(&fin.ir_json).map_err(|e| format!("cannot decode ir.json: {e}"))?;
-        let types = fin.manifest.types.iter().map(|(h, t)| (h.clone(), t.name.clone())).collect();
+        let types = fin.manifest.types.iter().map(|(h, t)| (h.clone(), t.name.clone(), t.size, t.align)).collect();
         Ok(Prog { ir, ir_hash: fin.ir_hash.clone(), types })
     }
 
     pub fn ir_hash(&self) -> &str { &self.ir_hash }
 
     pub fn type_hash(&self, name: &str) -> Result<String, String> {
-        self.types.iter().find(|(_, t)| t == name).map(|(h, _)| h.clone())
+        self.types.iter().find(|(_, t, _, _)| t == name).map(|(h, ..)| h.clone())
+            .ok_or_else(|| format!("type {name} not in the manifest"))
+    }
+
+    /// (size, align) of a type, from the manifest.
+    pub fn layout(&self, name: &str) -> Result<(u64, u64), String> {
+        self.types.iter().find(|(_, t, _, _)| t == name).map(|&(_, _, size, align)| (size as u64, align as u64))
             .ok_or_else(|| format!("type {name} not in the manifest"))
     }
 }

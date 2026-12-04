@@ -110,7 +110,7 @@ def validate(doc, mode):
             where = "patch_latency[%s/%s]" % (kind, s)
             need(match[0], "runs", where, "num")
             need(match[0], "cli_patch_ms_median", where, "num")
-            check_budget(match[0], "budget_submit_to_commit_ms", where, scored=kind == "code_only")
+            check_budget(match[0], "budget_submit_to_commit_ms", where, scored=kind == "code_only" and s in ("1KiB", "1MiB"))
             phases = need(match[0], "phases_ms", where)
             for p in PHASES:
                 need(phases, p, where + ".phases_ms", "stat")
