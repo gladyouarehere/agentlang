@@ -8,6 +8,17 @@ fn largest() -> u8 {
     return 255;
 }
 
+struct Lengths {
+    typed: [u8; 255u8],
+    untyped: [u8; 256],
+}
+
+fn repeated() -> u8 {
+    let typed = [1u8; 255u8];
+    let untyped = [2u8; 256];
+    return typed[254] + untyped[255];
+}
+
 struct State {
     n: i64,
 }

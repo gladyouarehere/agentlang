@@ -1,7 +1,7 @@
 //! Checker-side types and the declarations of a program they refer to.
 use std::collections::BTreeMap;
 
-use al_ir::{ProgramIr, TypeTable, intern_type, qname};
+use al_ir::{ArrayCountError, ProgramIr, TypeTable, array_count, intern_type, qname};
 use al_syntax::{
     FileKind, IntegerLiteral, ItemKind, Mode, NamedType, Node, Primitive, Radix, Signature, Span, Type, TypeKind,
 };
@@ -165,8 +165,8 @@ impl Model {
             TypeKind::Named(NamedType { name, hash: None }) => return self.named(name),
             TypeKind::Named(_) => return Ty::Error,
             TypeKind::Array(t, n) => match array_len(n) {
-                Some(n) => Ty::Array(Box::new(self.resolve(t)), n),
-                None => Ty::Error,
+                Ok(n) => Ty::Array(Box::new(self.resolve(t)), n),
+                Err(_) => Ty::Error,
             },
             TypeKind::Arena(t) => Ty::Arena(Box::new(self.resolve(t))),
             TypeKind::Handle(t) => Ty::Handle(Box::new(self.resolve(t))),
@@ -195,9 +195,9 @@ impl Model {
 
 }
 
-pub(crate) fn array_len(n: &IntegerLiteral) -> Option<u32> {
-    let radix = match n.radix { Radix::Binary => 2, Radix::Decimal => 10, Radix::Hex => 16 };
-    u32::from_str_radix(&n.digits, radix).ok().filter(|n| *n != 0)
+/// The length of an array type or repeat expression; the error says which diagnostic rejects it.
+pub(crate) fn array_len(n: &IntegerLiteral) -> Result<u32, ArrayCountError> {
+    array_count(n)
 }
 
 pub(crate) fn dummy_span() -> Span {

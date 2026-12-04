@@ -117,7 +117,7 @@ Each row names a representative oracle or the first external test that can obser
 | `E_LEX_INVALID_UTF8` | [`invalid_source_utf8_reports_original_location`](../../compiler/crates/al-syntax/src/lexer.rs) passes raw bytes to the lexer; `.al` fixtures are UTF-8 |
 | `E_LEX_UNEXPECTED_CHAR` | [`syntax/fail/non_ascii_identifier.al`](syntax/fail/non_ascii_identifier.al), [`syntax/fail/unexpected_character.al`](syntax/fail/unexpected_character.al) |
 | `E_LEX_UNTERMINATED_STRING` | [`syntax/fail/unterminated_string.al`](syntax/fail/unterminated_string.al) |
-| `E_LITERAL_RANGE` | [`check/fail/float-literal-range.al`](check/fail/float-literal-range.al), [`check/fail/inferred-literal-range.al`](check/fail/inferred-literal-range.al) |
+| `E_LITERAL_RANGE` | [`check/fail/float-literal-range.al`](check/fail/float-literal-range.al), [`check/fail/inferred-literal-range.al`](check/fail/inferred-literal-range.al), [`check/fail/array-length-literal-range.al`](check/fail/array-length-literal-range.al), [`check/fail/repeat-count-literal-range.al`](check/fail/repeat-count-literal-range.al) |
 | `E_LOAD_FAILED` | **External:** `runtime/tests/test_host.c` (`tk-9d3982`). cannot load the private native image → gate refusal |
 | `E_MATCH_DUPLICATE_ARM` | [`check/fail/match-repeats-some.al`](check/fail/match-repeats-some.al), [`check/fail/match-repeats-variant.al`](check/fail/match-repeats-variant.al) |
 | `E_MATCH_NOT_EXHAUSTIVE` | [`check/fail/match-missing-none.al`](check/fail/match-missing-none.al), [`check/fail/match-missing-variant.al`](check/fail/match-missing-variant.al) |

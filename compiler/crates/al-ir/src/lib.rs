@@ -9,7 +9,7 @@ mod wire;
 
 pub use canonical::{PrefixError, resolve_prefix};
 use canonical::{canonical, digest, hash, parse_json};
-pub use layout::{FieldLayout, TypeLayout, TypeTable, intern_type, layouts};
+pub use layout::{ArrayCountError, FieldLayout, TypeLayout, TypeTable, array_count, intern_type, layouts};
 pub use lower::{FrameSlot, lower, qname, signature, type_name};
 pub use manifest::*;
 pub use migrate::{MigrateFn, lower_migrate};

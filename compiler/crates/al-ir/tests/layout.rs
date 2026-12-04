@@ -186,6 +186,15 @@ fn invalid_declarations_and_storage_have_specific_diagnostics() {
         ("struct S { a: Option<[u8; 4294967295]> }", "E_TARGET_UNSUPPORTED"),
         ("struct S { a: Arena<[u8; 4294967295]> }", "E_TARGET_UNSUPPORTED"),
         ("struct S { a: u64, b: [u8; 4294967287] }", "E_TARGET_UNSUPPORTED"),
+        ("struct S { a: [u8; 256u8] }", "E_LITERAL_RANGE"),
+        ("struct S { a: [u8; 0x100u8] }", "E_LITERAL_RANGE"),
+        ("struct S { a: [u8; 128i8] }", "E_LITERAL_RANGE"),
+        ("struct S { a: [u8; 4294967296u32] }", "E_LITERAL_RANGE"),
+        ("struct S { a: [u8; 18446744073709551616usize] }", "E_LITERAL_RANGE"),
+        ("struct S { a: [u8; 0u8] }", "E_ARRAY_LEN_ZERO"),
+        ("struct S { a: [u8; 4294967296u64] }", "E_TARGET_UNSUPPORTED"),
+        ("fn f() -> void { let x = [0u8; 256u8]; }", "E_LITERAL_RANGE"),
+        ("fn f() -> void { let x = [0u8; 0b1_0000_0000u8]; }", "E_LITERAL_RANGE"),
         ("struct S { a: Option<str> }", "E_STR_NOT_STORABLE"),
         ("struct S { a: Handle<str> }", "E_STR_NOT_STORABLE"),
         ("fn f(in s: str) -> void {}", "E_STR_NOT_STORABLE"),
@@ -206,6 +215,20 @@ fn invalid_declarations_and_storage_have_specific_diagnostics() {
     let table = valid("extern \"C\" fn al_log_str(in msg: str) caps [log] -> void;");
     assert!(!table.contains_key("str"));
     assert!(!table.contains_key("void"));
+}
+
+#[test]
+fn suffixed_array_lengths_that_fit_their_type_count_like_unsuffixed_ones() {
+    let table = valid("struct S { a: [u8; 255u8], b: [u8; 256], c: [u16; 0xffu8], d: [bool; 127i8] }");
+    assert_eq!(table["[u8; 255]"].count, Some(255));
+    assert_eq!(table["[u8; 256]"].count, Some(256));
+    assert_eq!(table["[u16; 255]"].size, 510);
+    assert_eq!(table["[bool; 127]"].count, Some(127));
+    assert_eq!(valid("struct T { e: [u8; 4294967295u32] }")["[u8; 4294967295]"].size, u32::MAX);
+    let (_, diagnostics) = analyze("struct S {\n    a: [u8; 256u8],\n}");
+    let diagnostic = &diagnostics[0];
+    assert_eq!((diagnostic.code, diagnostic.span.line, diagnostic.span.col), ("E_LITERAL_RANGE", 2, 13));
+    assert_eq!(diagnostic.details, serde_json::json!({"type": "u8", "digits": "256"}));
 }
 
 #[test]

@@ -750,10 +750,10 @@ impl<'a> Body<'a> {
             TypeKind::Array(t, n) => {
                 let e = self.written(t);
                 match array_len(n) {
-                    Some(n) => Ty::Array(Box::new(e), n),
-                    None => {
+                    Ok(n) => Ty::Array(Box::new(e), n),
+                    Err(error) => {
                         if self.unit {
-                            self.report("E_ARRAY_LEN_ZERO", &ty.span, "Array lengths are between 1 and 2^32 - 1", json!({"length": n.digits}));
+                            self.report(error.code(), ty.diagnostic_span(), error.message(), error.details(n));
                         }
                         Ty::Error
                     }
@@ -810,10 +810,10 @@ impl<'a> Body<'a> {
                     Ty::Error
                 } else {
                     match array_len(count) {
-                        Some(n) => self.inferred(Ty::Array(Box::new(ty), n), &e.span),
-                        None => {
+                        Ok(n) => self.inferred(Ty::Array(Box::new(ty), n), &e.span),
+                        Err(error) => {
                             if self.unit {
-                                self.report("E_ARRAY_LEN_ZERO", e.diagnostic_span(), "Array lengths are between 1 and 2^32 - 1", json!({"length": count.digits}));
+                                self.report(error.code(), e.diagnostic_span(), error.message(), error.details(count));
                             }
                             Ty::Error
                         }

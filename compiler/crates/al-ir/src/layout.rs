@@ -147,6 +147,70 @@ impl<'a> Shape<'a> {
     }
 }
 
+/// Why the length of an array type or repeat expression is not admitted (§4.5, §4.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrayCountError {
+    /// A suffixed length has no value of its suffix type (`E_LITERAL_RANGE`).
+    Range(Primitive),
+    /// The length is zero (`E_ARRAY_LEN_ZERO`).
+    Zero,
+    /// The length exceeds the ABI's 32-bit limit (`E_TARGET_UNSUPPORTED`).
+    Limit,
+}
+
+impl ArrayCountError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Range(_) => "E_LITERAL_RANGE",
+            Self::Zero => "E_ARRAY_LEN_ZERO",
+            Self::Limit => "E_TARGET_UNSUPPORTED",
+        }
+    }
+
+    pub fn message(self) -> String {
+        match self {
+            Self::Range(p) => format!("The literal does not fit {}", p.spelling()),
+            Self::Zero => "Arrays must have at least one element".into(),
+            Self::Limit => "Array length exceeds the ABI's 32-bit limit".into(),
+        }
+    }
+
+    pub fn details(self, literal: &IntegerLiteral) -> Value {
+        match self {
+            Self::Range(p) => json!({"type": p.spelling(), "digits": literal.digits}),
+            Self::Zero | Self::Limit => json!({"length": literal.digits}),
+        }
+    }
+}
+
+/// The element count written as an array length. Like any typed literal, a suffixed length must fit its
+/// suffix type before it counts (§4.7); every length is then between 1 and the ABI's 32-bit limit.
+pub fn array_count(literal: &IntegerLiteral) -> Result<u32, ArrayCountError> {
+    use Primitive::*;
+    let radix = match literal.radix { Radix::Decimal => 10, Radix::Hex => 16, Radix::Binary => 2 };
+    if let Some(p) = literal.suffix {
+        let max = match p {
+            I8 => i8::MAX.unsigned_abs().into(),
+            I16 => i16::MAX.unsigned_abs().into(),
+            I32 => i32::MAX.unsigned_abs().into(),
+            I64 => i64::MAX.unsigned_abs(),
+            U8 => u8::MAX.into(),
+            U16 => u16::MAX.into(),
+            U32 => u32::MAX.into(),
+            U64 | Usize => u64::MAX,
+            Bool | F32 | F64 => return Err(ArrayCountError::Range(p)),
+        };
+        if !u64::from_str_radix(&literal.digits, radix).is_ok_and(|value| value <= max) {
+            return Err(ArrayCountError::Range(p));
+        }
+    }
+    match u32::from_str_radix(&literal.digits, radix) {
+        Ok(0) => Err(ArrayCountError::Zero),
+        Ok(count) => Ok(count),
+        Err(_) => Err(ArrayCountError::Limit),
+    }
+}
+
 fn align_up(size: u32, align: u32) -> Option<u32> {
     size.checked_add((0u32.wrapping_sub(size)) & (align - 1))
 }
@@ -171,18 +235,11 @@ impl<'a> Graph<'a> {
     }
 
     fn count(&mut self, literal: &IntegerLiteral, span: &Span) -> Option<u32> {
-        let radix = match literal.radix { Radix::Decimal => 10, Radix::Hex => 16, Radix::Binary => 2 };
-        match u32::from_str_radix(&literal.digits, radix) {
-            Ok(0) => {
-                self.report("E_ARRAY_LEN_ZERO", span, "Arrays must have at least one element");
-                None
-            }
-            Ok(count) => Some(count),
-            Err(_) => {
-                self.report("E_TARGET_UNSUPPORTED", span, "Array length exceeds the ABI's 32-bit limit");
-                None
-            }
-        }
+        array_count(literal).map_err(|error| {
+            let mut diagnostic = diagnostic(error.code(), span, error.message());
+            diagnostic.details = error.details(literal);
+            self.diagnostics.push(diagnostic);
+        }).ok()
     }
 
     fn ty(&mut self, ty: &'a Type) -> Option<Edge<'a>> {
