@@ -10,7 +10,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | --- | --- | --- | --- | --- | --- |
 | [tk-c10d3a](.tickets/tk-c10d3a.md) | open | high | task | Settle log visibility and loss at a guarded activation boundary |  |
 | [tk-060fa2](.tickets/tk-060fa2.md) | open | high | bug | Preserve indeterminate patch and apply outcomes in the CLI |  |
-| [tk-96a0fe](.tickets/tk-96a0fe.md) | open | high | bug | Sync the surviving journal prefix before advertising a recovered head |  |
 | [tk-983171](.tickets/tk-983171.md) | open | high | bug | Publish the live recovery checkpoint before replacing faulted state |  |
 | [tk-c42191](.tickets/tk-c42191.md) | open | high | bug | Do not report a clean shutdown if its final checkpoint failed |  |
 | [tk-15c4d9](.tickets/tk-15c4d9.md) | open | high | bug | Reserve in-memory history resources before publishing a generation |  |
@@ -114,6 +113,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-00b51b](.tickets/tk-00b51b.md) | done | high | bug | Checkpoint at each due tick inside a paused tick batch |  |
 | [tk-12ef45](.tickets/tk-12ef45.md) | done | high | bug | Check active invariants when resuming a paused cell |  |
 | [tk-3ab953](.tickets/tk-3ab953.md) | done | high | bug | Keep failed restart cleanup from writing a shutdown anchor |  |
+| [tk-96a0fe](.tickets/tk-96a0fe.md) | done | high | bug | Sync the surviving journal prefix before advertising a recovered head |  |
 | [tk-a061b5](.tickets/tk-a061b5.md) | done | high | bug | Do not treat explicitly requested generation zero as an omitted rollback target |  |
 | [tk-a881a9](.tickets/tk-a881a9.md) | done | high | bug | Reject a cell name that does not match the explicit store |  |
 | [tk-c68dca](.tickets/tk-c68dca.md) | done | high | bug | Make surviving new store directory entries durable on retry |  |
