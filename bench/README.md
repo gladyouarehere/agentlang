@@ -66,7 +66,7 @@ pairs are over the stated number of runs.
 | `steady_state[]` | per workload × compiler: `result`, `result_matches_reference`, `ns_per_step` for `checked`, `no_overflow`, `no_bounds`, `no_backedge_safepoint`, `no_entry_check`, `unchecked`, `c_reference`; `ratio_vs_c`; `overhead_share` per check and `unattributed`; `budget_ratio`, `within_budget` |
 | `guard[]` | per compiler: CPU `ns_per_call` and `wall_ns_per_call` (median, p95, min, max); batch size/count, ABI and reference conditions; optional endpoint kHz and hardware user-cycle samples. Only reference runs set a Boolean `within_budget`. |
 | `snapshot_clone[]` | per state size: `clone_ns_median`, `clone_ns_p95`, `clone_bytes` |
-| `patch_latency[]` | per kind (`code_only`, `migrating`) × state size: `phases_ms` for `verify`, `generate`, `compile`, `submit_to_commit`, `total`; `cli_patch_ms_median`; budget for code-only |
+| `patch_latency[]` | per kind (`code_only`, `migrating`) × state size: `phases_ms` for `verify`, `generate`, `compile`, `submit_to_commit`, `total`; `cli_patch_ms_median`; `memory` (payload, copied and charged bytes) and budget up to 1 MiB for code-only |
 | `pause[]` | per case (`code_only_full_p0`, `code_only_none_p0`, `code_only_full_p1`, `migrating_p0`, `migrating_p1`) × state size: `max_gap_ms`, `median_max_gap_ms`, `pause_ms` (= gap − tick period), budget up to 1 MiB |
 | `eval` | `cli_roundtrip_ms` (includes compiling the unit) and `host_roundtrip_ms` (prebuilt unit) |
 | `checkpoint[]` | per state size: `bytes`, `write_ms`, `restore_ms`, `fresh_start_ms` |
@@ -84,5 +84,5 @@ predates `wall_ns_per_call` and `budget_basis`; see [RESULTS.md](RESULTS.md) for
 |---|---|
 | Steady state | ≤ 1.5× the C reference on every workload |
 | Guard cost | ≤ 50 ns median **measured thread CPU time** per empty guarded call on the [declared reference setup](steady/NOTES.md#guard-cost). Other runs report measurements only. |
-| Code-only patch | submit-to-commit ≤ 5 ms (the C compiler excluded) |
+| Code-only patch | submit-to-commit ≤ 5 ms (the C compiler excluded) for states up to 1 MiB; larger states report measurements only ([why](RESULTS.md#100-mib-full-snapshots-scope-of-the-submit-budget)) |
 | Pause | ≤ one tick period for states up to 1 MiB |

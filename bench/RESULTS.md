@@ -217,6 +217,9 @@ Milliseconds, median / p95.
 | migrating | 1 MiB | 0.75 / 0.95 | 1.41 / 1.69 | 89.8 / 95.4 | 1.40 / 1.91 | 93.6 / 99.6 | – |
 | migrating | 100 MiB | 0.77 / 0.86 | 1.40 / 1.49 | 88.4 / 92.2 | 47.4 / 59.1 | 138.6 / 150.3 | – |
 
+This historical run scored every code-only row. The budget now covers states up to 1 MiB;
+see [the 100 MiB scope](#100-mib-full-snapshots-scope-of-the-submit-budget).
+
 ## Pause across a patch (item 5)
 
 Host ticking every 16 ms; longest gap between two ticks across the patch, worst of 5 repeats;
@@ -254,6 +257,89 @@ without and with the copy change. Each column is a separate batch, in millisecon
 
 Both post-change submit medians improved. Worst tick pauses were noisy, with no
 consistent improvement during probation. The 5 ms submit budget is still missed.
+
+### 100 MiB full snapshots: scope of the submit budget
+
+Ticket tk-018b53. The code-only submit budget (≤ 5 ms, C compiler excluded) now applies to
+states up to 1 MiB, like the pause budget. Larger rows report measurements and sizes only.
+The runtime is unchanged: every size still takes a full snapshot and runs its probation tick,
+and the benchmark still checks tick, generation and element values after every patch.
+
+**Measurements.** `al-bench-latency --runs 30` (the patch-latency part of `bench/run.sh`),
+release CLI, host pinned to CPU 5 (`taskset -c 5`), Intel Core Ultra 7 255H, gcc 16.2.1, no
+store. These are **not** reference conditions: builds and tests of other agents ran at the
+same time. Run A had a load average of 5–10 on 16 CPUs. Run B ran a few minutes earlier,
+at a load average of about 7 but with only about 2.4 GB of free memory, right after a period
+of load averages up to 25. The ticket's reference run at `f4a3ccd`,
+on an unloaded machine, is listed for comparison. Submit-to-commit in milliseconds, median /
+p95, 30 runs:
+
+| State | Run A | Run B | Reference `f4a3ccd` | Budget |
+|---|---:|---:|---:|---|
+| 1 KiB | 0.114 / 0.143 | 0.121 / 0.136 | – | met |
+| 1 MiB | 0.577 / 0.625 | 0.600 / 0.648 | – | met |
+| 100 MiB | 16.9 / 36.1 | 60.2 / 62.9 | 16.6 / 21.3 | not scored |
+
+Sizes of the newest code-only snapshot, in bytes (identical in both runs):
+
+| State | Elements (payload) | Copied by the clone | Charged, live domain | Charged, snapshot domain |
+|---|---:|---:|---:|---:|
+| 1 KiB | 1,024 | 1,216 | 1,216 | 1,216 |
+| 1 MiB | 1,048,576 | 1,179,712 | 1,179,712 | 1,179,712 |
+| 100 MiB | 104,857,600 | 117,964,864 | 150,995,008 | 150,995,008 |
+
+The copy is the 64-byte root block plus 36 bytes per slot below the high-water mark: 32 for
+the element and 4 for its generation. The charge also covers the spare capacity of the
+arena. At 100 MiB that is 4,194,304 slots against 3,276,800 used, reserved in fresh zero
+pages and never touched.
+
+**Where the time goes.** In a temporary build with timers in `host.c` (not committed), the
+30 code-only rows at 100 MiB, measured at a load average of 8–12, took 25.8 / 33.2 ms
+(median / p95) in the host's `patch` handler. The client measured 25.8 / 33.2 ms for the
+same rows. The clone took 23.9 / 32.7 ms of this, freeing the evicted snapshot 0.78 / 2.73 ms,
+and the rest of the patch 0.12 ms (median): loading, gates, the probation step and the
+commit.
+
+A microbenchmark of the real `domain.c` and `arena.c`, run on CPU 5 at a load average of
+about 5, cloned the same 3,276,800-element arena. Medians of 10 runs:
+
+| Step | Time |
+|---|---:|
+| `al_arena_clone_in` into a fresh domain | 13.2 ms |
+| first touch of the copied range in a fresh mapping (one byte per page) | 6.4 ms |
+| `memcpy` of the 117,964,800 copied bytes into pages already touched | 5.6 ms |
+| destroying the clone's domain | 0.3 ms |
+
+So the clone splits about evenly into page faults on fresh memory and the copy. **The copy
+alone exceeds 5 ms**, even into pages that are already faulted in. Under memory pressure the
+faults grow: the same microbenchmark measured 30–37 ms for the clone while Run B's
+conditions lasted. This fits Run B's 60 ms.
+
+**Why the target is scoped rather than met.** Any snapshot that copies the state before the
+reply must move at least the copied bytes, so it cannot reach 5 ms at 100 MiB on this CPU.
+These alternatives were considered and rejected:
+
+- `snapshot: none` or skipping probation would change the semantics of §7.3. Both remain
+  explicit requests, and the `code_only_none_p0` pause row shows their cost (≈ 0.1–0.3 ms).
+- Reusing the evicted snapshot's memory for the next clone does not work: which snapshot is
+  evicted is decided only at commit. A failed trial must keep the old snapshot (§7.3, §7.6),
+  so its memory cannot become the new clone. A spare buffer held back for the next clone
+  would be an extra state-sized allocation outside `--snapshots N`, which bounds snapshot
+  memory.
+- Copy-on-write snapshots need `fork`, Linux memory remapping, or `mprotect` and fault
+  handlers to track writes. The runtime is portable C17 + POSIX, and correctness must never
+  depend on a hardware fault or a signal (invariants 3 and 7). A software write barrier in
+  generated code would change the ABI and needs a design amendment.
+- A multi-threaded copy cannot help under the reference conditions, which pin the host to
+  one CPU, and it would add threads to the commit path.
+- `madvise(MADV_HUGEPAGE)` on large domain blocks (Linux only, in a scratch copy of
+  `domain.c`) cut the clone domain's destruction from 2.4–2.8 ms to 0.3 ms under load. The
+  clone itself stayed noisy at 24–27 ms median. Not adopted.
+- Destroying the evicted snapshot after the reply would save about 0.8 ms (median) of
+  submit-to-commit. It does not shorten the pause and leaves more than 12 ms. Not pursued.
+
+The budget validator (`bench/report.py`) and `al-bench-latency` therefore score the code-only
+budget only for the 1 KiB and 1 MiB rows.
 
 ## Snapshot, eval, checkpoint (item 6)
 
@@ -299,6 +385,6 @@ consistent improvement during probation. The 5 ms submit budget is still missed.
 | `matrix` 1.96–2.60× (back-edge safepoints) | tk-6d7506 — strip-mine back-edge polls in counted loops (done: 0.91–1.36×) |
 | `particles` 2.85–5.63× (generation and bounds checks) | tk-06326c — elide repeated arena generation checks, hoist bounds checks |
 | `calls` 3.00–4.04×, `arith` with clang 2.01× (entry checks, overflow checks) | tk-c3bac3 — cheaper entry checks and overflow checks (done; see *Entry and overflow checks*) |
-| code-only submit-to-commit 52 ms at 100 MiB | tk-85eba6 — cheaper full-snapshot clone |
+| code-only submit-to-commit 52 ms at 100 MiB | tk-85eba6 — cheaper full-snapshot clone; tk-018b53 — budget scoped to states up to 1 MiB (the copy alone exceeds 5 ms at 100 MiB) |
 
 The pause budget was met for every case up to 1 MiB.

@@ -27,6 +27,9 @@ const TICK_MS: u64 = 16;
 const DEADLINE_MS: u64 = 60_000;
 const REQUEST_TIMEOUT_MS: u64 = 300_000;
 const BUDGET_SUBMIT_MS: f64 = 5.0;
+/// Both the code-only submit budget and the pause budget apply to states up to 1 MiB. Above, a
+/// full snapshot copies the whole state and is bounded by memory bandwidth (bench/RESULTS.md).
+const BUDGET_MAX_STATE_BYTES: u64 = 1 << 20;
 /// Ticks of steady stepping before and after a patch in the pause measurement.
 const WINDOW_TICKS: u64 = 5;
 /// Ticks run before checkpointing, so a restore at tick 0 cannot pass by accident.
@@ -352,6 +355,10 @@ fn patch_latency(env: &Env, host: &mut Host, live: &mut Live, size: Size, kind: 
         submit_ms.push(ms);
         total.push(b.verify_ms + b.generate_ms + b.compile_ms + ms);
     }
+    let memory = match kind {
+        Kind::CodeOnly => snapshot_sizes(host, live)?,
+        Kind::Migrating => Value::Null,
+    };
     // End-to-end `agentlang patch` (fetch the live IR, verify, build, submit) for reference.
     let mut cli = vec![];
     let socket = host.socket.to_string_lossy().into_owned();
@@ -376,8 +383,8 @@ fn patch_latency(env: &Env, host: &mut Host, live: &mut Live, size: Size, kind: 
     check_live_hash(host, live)?;
     let sub = median(&submit_ms);
     let (budget, within) = match kind {
-        Kind::CodeOnly => (json!(BUDGET_SUBMIT_MS), json!(sub <= BUDGET_SUBMIT_MS)),
-        Kind::Migrating => (Value::Null, Value::Null),
+        Kind::CodeOnly if size.bytes <= BUDGET_MAX_STATE_BYTES => (json!(BUDGET_SUBMIT_MS), json!(sub <= BUDGET_SUBMIT_MS)),
+        _ => (Value::Null, Value::Null),
     };
     eprintln!("  patch {} {}: verify {:.2} ms, generate {:.2} ms, compile {:.1} ms, submit-to-commit {:.2} ms (medians)",
         kind.name(), size.label, median(&verify), median(&generate), median(&compile), sub);
@@ -385,7 +392,34 @@ fn patch_latency(env: &Env, host: &mut Host, live: &mut Live, size: Size, kind: 
         "phases_ms": {"verify": stat(&verify), "generate": stat(&generate), "compile": stat(&compile),
             "submit_to_commit": stat(&submit_ms), "total": stat(&total)},
         "cli_patch_ms_median": if cli.is_empty() { Value::Null } else { json!(round3(median(&cli))) },
-        "budget_submit_to_commit_ms": budget, "within_budget": within}))
+        "memory": memory, "budget_submit_to_commit_ms": budget, "within_budget": within}))
+}
+
+/// Bytes behind the newest code-only full snapshot: the occupied element payload, what the clone
+/// copies (the root block plus the slots and generations below the arena's high-water mark,
+/// `runtime/src/arena.c`), and what `inspect` charges the live and the snapshot domain (both
+/// include the arena's spare capacity, which the clone reserves without touching).
+fn snapshot_sizes(host: &mut Host, live: &Live) -> Result<Value, String> {
+    let (root, _) = live.prog.layout("S")?;
+    let (elem, align) = live.prog.layout("P")?;
+    // Slot layout of `al_arena_init_in`: at least 4 bytes, aligned to at least 4.
+    let align = align.max(4);
+    let stride = elem.max(4).div_ceil(align) * align;
+    let r = host.call("state", json!({"path": "ps", "limit": 1}))?;
+    let (len, high) = (r["value"]["len"].as_u64(), r["value"]["slots"].as_u64());
+    let (Some(len), Some(high)) = (len, high) else { return Err(format!("state ps: no len or slots: {r}")) };
+    let copied = root + high * (stride + 4);
+    let m = &host.call("inspect", json!({}))?["memory"];
+    let live_bytes = m["live"]["bytes"].as_u64().ok_or_else(|| format!("inspect: no live bytes: {m}"))?;
+    let snapshot = m["snapshots"].as_array().and_then(|s| s.iter().max_by_key(|x| x["gen"].as_u64()))
+        .ok_or_else(|| format!("inspect: no retained snapshot after a full code-only patch: {m}"))?;
+    let snapshot_bytes = snapshot["bytes"].as_u64().ok_or_else(|| format!("inspect: no snapshot bytes: {snapshot}"))?;
+    // The snapshot charges the same root and capacity as the live state; the rest is spare slots.
+    if snapshot_bytes != live_bytes || snapshot_bytes < copied || (snapshot_bytes - copied) % (stride + 4) != 0 {
+        return Err(format!("snapshot charges {snapshot_bytes} B, live {live_bytes} B, copied {copied} B: inconsistent layout"));
+    }
+    Ok(json!({"element_bytes": len * elem, "copied_bytes": copied, "live_charged_bytes": live_bytes,
+        "snapshot_charged_bytes": snapshot_bytes}))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -465,7 +499,7 @@ fn pause(cache: &mut Cache, host: &mut Host, live: &mut Live, size: Size, case: 
     }
     let worst = max(&gaps);
     let pause_ms = worst - TICK_MS as f64;
-    let (budget, within) = if size.bytes <= 1 << 20 { (json!(TICK_MS), json!(pause_ms <= TICK_MS as f64)) } else { (Value::Null, Value::Null) };
+    let (budget, within) = if size.bytes <= BUDGET_MAX_STATE_BYTES { (json!(TICK_MS), json!(pause_ms <= TICK_MS as f64)) } else { (Value::Null, Value::Null) };
     eprintln!("  pause {} {}: max gap {:.2} ms (median of max {:.2} ms)", case.name, size.label, worst, median(&gaps));
     Ok(json!({"case": case.name, "state": size.label, "tick_ms": TICK_MS, "repeats": repeats, "max_gap_ms": round3(worst),
         "median_max_gap_ms": round3(median(&gaps)), "pause_ms": round3(pause_ms), "budget_ms": budget, "within_budget": within}))

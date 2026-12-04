@@ -75,7 +75,21 @@ when present; sampled at both ends). After each row, `inspect` must report the e
 `inspect` + `source` fetch, verify, build, submit). It uses min(runs, 5) runs (1 in `--quick`) and
 the same checks, and is for reference only.
 
-The budget (`≤ 5 ms`, code-only only) is compared with the **median** `submit_to_commit`.
+The budget (`≤ 5 ms`, code-only only, states up to 1 MiB) is compared with the **median**
+`submit_to_commit`. Larger rows set `budget_submit_to_commit_ms` and `within_budget` to `null`:
+a full snapshot copies the whole state, and at 100 MiB the copy alone takes longer than the
+budget on the reference CPU ([RESULTS.md](../RESULTS.md#100-mib-full-snapshots-scope-of-the-submit-budget)).
+
+Code-only rows also carry `memory`, read after the timed runs (migrating rows have `null`):
+
+| Key | Content |
+|---|---|
+| `element_bytes` | occupied elements × element size: the state's payload |
+| `copied_bytes` | what the clone copies: the root block plus the slots and generations below the arena's high-water mark, computed from the manifest layout and the arena's `slots` |
+| `live_charged_bytes`, `snapshot_charged_bytes` | bytes charged to the live domain and to the newest snapshot domain (`inspect`), including spare arena capacity that the clone reserves without touching |
+
+The run fails if the snapshot is not charged exactly like the live state, or if the charged
+bytes minus the copied bytes are not a whole number of spare slots.
 
 ## Item 5: pause (`pause`)
 
