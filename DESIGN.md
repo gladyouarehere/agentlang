@@ -269,7 +269,7 @@ To stop a `step` that does not return, the host raises `TRAP_INTERRUPT` / `TRAP_
 - Reserved words: `struct enum cell fn extern patch migrate in inout move let mut if else while for match return break continue assert true false cast truncate Some None void update_point`, plus all primitive type names and `Arena Handle Option str`.
 - Contextual words — special only in the positions the grammar gives them, ordinary identifiers everywhere else (so a field may be called `state` or `base`): `state caps invariant invariants base remove handles`. Built-in function names (§4.7) and `handles` cannot be used for user functions (`E_RESERVED_NAME`).
 - In a type, `>>` closes two angle brackets (`Option<Handle<Node>>`): the parser splits the token when it expects `>`.
-- Integer literals: decimal `42`, hex `0x2A`, binary `0b101010`, `_` separators allowed, optional type suffix (`42u8`). Float literals: `1.0`, `1e-3`, `2.5e10`, optional suffix (`1.5f32`). A float literal has a `.` followed by at least one digit, or an exponent — so `0..10` is two integers and a range, and `1.` is not a literal.
+- Integer literals: decimal `42`, hex `0x2A`, binary `0b101010`, optional type suffix (`42u8`). Decimal float literals have a fractional part (`1.0`), an exponent (`1E+3`), or both (`2.5e-10`), with an optional suffix (`1.5f32`). Exponents use `e` or `E`, an optional `+` or `-`, then digits. In integers and floats, `_` may separate digits within any digit run. A fractional part needs a digit immediately after the dot: `0..10` is a range, and `1.` is an integer followed by a dot. In `return 1.;` the parser expects a field name and reports `E_PARSE_UNEXPECTED_TOKEN` at `;`.
 - String literals: `"..."` with escapes `\n \t \r \\ \" \0 \xNN \u{H…}`.
 - `HASH`: `#` followed by 8 to 64 lowercase hex digits.
 - Comments: `// …` and `/// …` (doc) to end of line. There are no block comments. A comment attaches as *leading* trivia to the next item, field, variant, cell member, patch item, match arm, or statement, or as *trailing* trivia when it follows one of those on the same line. Comments in other positions are re-attached as leading trivia of the enclosing statement or item. Comments before a closing `}` attach to the enclosing block.
@@ -440,7 +440,7 @@ patch counter base #90e3ecb2 {
 
 **Control flow.** `if`, `while`, `for`, `match`, `break`, `continue`, `return` are statements; blocks have no value. Every non-`void` function must `return` on all paths, determined structurally (`E_MISSING_RETURN`); a `while` never counts as returning.
 - `for i in lo..hi { }` — `lo` and `hi` have the same integer type and are evaluated once; `i` is immutable; the range is half-open; no iterations if `lo >= hi`.
-- `for h in handles(in a) { }` — visits the occupied slots of arena `a` in ascending slot order, binding `h: Handle<T>`. The slot bound is fixed when the loop starts; each slot is tested when reached. No borrow is held across the body, so the body may read, write, allocate in, and free from `a`. Slots allocated beyond the initial bound are not visited.
+- `for h in handles(in a) { }` — visits the occupied slots of arena `a` in ascending slot order, binding `h: Handle<T>`. On entry, capture the arena's high watermark (`high`, §7.1); test each index in `[0, high)` for occupancy when reached. No borrow is held across the body, so the body may read, write, allocate in, and free from `a`. New slots at or above the captured bound are not visited, even if capacity was already reserved for them.
 - `match` scrutinizes an enum value or an `Option<T>`. Patterns: `Name::Variant`, `Some(x)`, `None`, `_`. Matches must be exhaustive (`E_MATCH_NOT_EXHAUSTIVE`) and arms must not repeat. Omitting `_` on enums is the recommended style: when a patch adds a variant, the compiler lists every `match` that must be updated.
 - `assert e;` raises `TRAP_ASSERT` if `e` is false.
 
@@ -482,7 +482,7 @@ Principle 8 is implemented here. Nothing below may be left to the C compiler or 
 | `cast<T>(e)` int → int | The same value, or `TRAP_CAST_RANGE` if not representable |
 | `truncate<T>(e)` int → int | The low bits (modular) |
 | `cast` int → float | Nearest representable value |
-| `cast` float → int | Truncation toward zero, or `TRAP_CAST_RANGE` for NaN or an out-of-range value |
+| `cast` float → int | Truncate a finite value toward zero, then check whether the resulting integer is representable. `cast<u8>(255.75)` is `255`; `cast<u8>(-0.75)` is `0`. A nonfinite input or an unrepresentable result raises `TRAP_CAST_RANGE` |
 | `cast` float ↔ float | IEEE conversion |
 | `cast` `bool` → int | `0` / `1`. There is no int → `bool` cast; write `x != 0` |
 | `cast` enum → `u32` | The discriminant. `u32` → enum: the variant, or `TRAP_CAST_RANGE` |
@@ -1015,7 +1015,7 @@ Requests are limited to 1 MiB. All methods except `ping` and `interrupt` are exe
 | `history` | Ordered generation history (§7.6); with a store, committed entries include `commit_id`, `parent_commit` and `artifact_id` across restarts (§7.8). |
 | `eval`, `exec` | §8.6. |
 | `checkpoint` | Write a checkpoint now (§7.8). |
-| `shutdown` | Graceful stop, in this order: stop ticking; write the final checkpoint when a store is configured; run `destroy` under the guard if the cell is running (skipped for a parked cell, whose state may be mid-update); answer requests still queued with `E_SHUTTING_DOWN`; remove socket and sidecar. `SIGTERM` and `SIGINT` do the same. |
+| `shutdown` | Graceful stop, in this order: stop ticking; write the final checkpoint when a store is configured; run `destroy` under the guard for a running or paused cell (skip a parked cell, whose state may be mid-update); answer requests still queued with `E_SHUTTING_DOWN`; remove socket and sidecar. `SIGTERM` and `SIGINT` do the same. |
 
 Parameters (defaults in parentheses), results, and method-specific errors:
 
@@ -1032,8 +1032,8 @@ Parameters (defaults in parentheses), results, and method-specific errors:
 | `tick` | `count` (1) | `ticks_run`, `tick`, `status` | `E_NOT_PAUSED`; a fault during a step parks the cell and is returned as `E_STEP_TRAP` / `E_STEP_TIMEOUT` with `details.fault` |
 | `interrupt` | — | `interrupted` (false when no entry was running) | |
 | `history` | — | `entries` | |
-| `eval` | `so_path`, `base_ir_hash`, `deadline_ms` (200) | `type`, `type_hash`, `value` | `E_LOAD_FAILED`, `E_ABI_MISMATCH`, `E_CELL_MISMATCH`, `E_UNIT_STALE_BASE`, `E_IMPORT_UNAVAILABLE`, `E_CAP_NOT_GRANTED`, `E_EVAL_TRAP`, `E_EVAL_TIMEOUT` |
-| `exec` | as `eval` | as `eval` when the unit has a result, else empty | as `eval` with `E_EXEC_TRAP`, `E_EXEC_TIMEOUT`, plus `E_INVARIANT_VIOLATION`; `details.restored` is true |
+| `eval` | `so_path`, `base_ir_hash`, `deadline_ms` (200) | `type`, `type_hash`, `value` | `E_LOAD_FAILED`, `E_ABI_MISMATCH`, `E_CELL_MISMATCH`, `E_UNIT_STALE_BASE`, `E_STATE_HASH_MISMATCH` (unit expects a different state type), `E_IMPORT_UNAVAILABLE`, `E_CAP_NOT_GRANTED`, `E_EVAL_TRAP`, `E_EVAL_TIMEOUT` |
+| `exec` | as `eval` | as `eval` when the unit has a result, else empty | same pre-execution gates as `eval`; then `E_EXEC_TRAP`, `E_EXEC_TIMEOUT` or `E_INVARIANT_VIOLATION` with `details.restored` true on snapshot restoration |
 | `checkpoint` | — | `path`, `bytes`, `tick` | `E_NO_STORE`, `E_STORE_WRITE` |
 | `shutdown` | — | — | |
 
@@ -1117,6 +1117,7 @@ Positions are 1-based; columns count Unicode scalar values. Trap names appear in
 | CLI (`agentlang`) | `E_IO` (a file cannot be read or written; exit 3), `E_TRANSPORT` (connecting failed, or the connection closed before a complete reply: the request may or may not have taken effect; exit 3), `E_HOST_NOT_FOUND`, `E_HOST_START` (the host exited before its ready line without a structured error; exit 3), `E_HOST_EXIT` (a foreground host exited non-zero without a structured error; exit 3), `E_FMT_DIFF` (`fmt --check`: not canonical; exit 1) |
 | Patch invariant list | `E_PATCH_INVARIANT_LIST` (repeated clear or clear mixed with replacement predicates) |
 | Host state | `E_STATE_INVALID` (structural validation failed after a native signal; restore an independent snapshot or restart from a checkpoint) |
+| Native trap reporting (§7.1) | `TRAP_SIGNAL` for a numeric code above `AL_TRAP_SIGNAL_BASE` (tier 2: `100 + signo`); `TRAP_UNKNOWN` for an unmapped code at or below that base. These names describe `fault.code`; neither adds a numbered language trap. |
 | Warnings | `W_UNUSED_VARIABLE`, `W_UNUSED_PARAM`, `W_CAP_UNUSED`, `W_MIGRATE_UNUSED` |
 
 Runtime error codes are listed per method in §8.2. A ticket that needs a code not listed here or elsewhere in this document adds it to this table in the same change.
@@ -1182,7 +1183,7 @@ One normative encoding of values is used by `state`, `eval`, and checkpoint meta
 | `[T; N]` | array |
 | `Option<T>` | `null` or `{"some": v}` |
 | `Handle<T>` | `{"index": i, "gen": g}` |
-| `Arena<T>` | `{"len": n, "slots": s, "items": [ {"handle": {…}, "value": v}, … ]}`, occupied slots in index order, paginated |
+| `Arena<T>` | `{"len": n, "slots": s, "items": [ {"handle": {…}, "value": v}, … ]}`. `len` counts occupied slots; `slots` is the high watermark (zero if never used, otherwise one past the highest index ever used), not allocated capacity. `items` lists occupied slots in index order, paginated. |
 
 Every reply states the value's type name and `type_hash`, and whether it was truncated.
 
@@ -1298,3 +1299,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A31 | Quarantine structurally invalid live state after a tier-2 signal (§§7.4–7.5, 8.2, 8.4). | An invariant check or repair may itself access damaged arena metadata. Recovery must replace the state rather than execute on it. |
 | A32 | Specify the existing `ping.queued` result field (§8.2). | Clients and tests can observe a request waiting for an update point without guessing from elapsed time. |
 | A33 | Specify full-source `apply` options and require an explicit base choice (§8.3). | Reusing an old full source against a newer generation can undo another edit. Never infer consent from an omitted hash; even an explicit `--assume-current` submission is anchored to the generation it fetched. |
+| A34 | Define decimal float spelling and float-to-int endpoints (§§4.5, 4.8); use the arena high watermark for `handles` and JSON `slots` (§§4.7, 8.7). Clarify paused shutdown, unit state-hash gates and native trap names (§§8.2, 8.4). | Readers and conformance tests need one answer at numeric boundaries, regardless of spare arena capacity, and stable names for failures already reported by the host. |
