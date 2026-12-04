@@ -32,7 +32,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-783682](.tickets/tk-783682.md) | open | medium | bug | Reclaim abandoned local arenas even under cleanup allocation pressure |  |
 | [tk-a2494c](.tickets/tk-a2494c.md) | open | medium | bug | Retain full accepted exec source in durable history and skipped&#95;exec |  |
 | [tk-d546b4](.tickets/tk-d546b4.md) | open | medium | bug | Validate complete durable event records on store open |  |
-| [tk-e6a783](.tickets/tk-e6a783.md) | open | medium | bug | Report the probationary instance tick on candidate failure |  |
 | [tk-04e1c9](.tickets/tk-04e1c9.md) | open | medium | task | Specify contextual f32 presentation as part of program identity |  |
 | [tk-13cdfa](.tickets/tk-13cdfa.md) | open | medium | task | Settle derived composite conversions for Handle retargeting |  |
 | [tk-1c9c1b](.tickets/tk-1c9c1b.md) | open | medium | bug | Report overflow of an inferred array layout during ordinary checking |  |
@@ -154,6 +153,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-dab552](.tickets/tk-dab552.md) | done | medium | task | Tests: ABI header descriptor layouts, include allow-list and &#95;Noreturn placement (v0.1 audit, round 2) |  |
 | [tk-0ced9d](.tickets/tk-0ced9d.md) | done | medium | bug | Make the full benchmark validator reject missing measurements |  |
 | [tk-18a66f](.tickets/tk-18a66f.md) | done | medium | bug | Stop manual tick batches at --max-ticks |  |
+| [tk-e6a783](.tickets/tk-e6a783.md) | done | medium | bug | Report the probationary instance tick on candidate failure |  |
 | [tk-4af212](.tickets/tk-4af212.md) | done | medium | task | Do not round integer expectations in the native conformance oracle |  |
 | [tk-cae30d](.tickets/tk-cae30d.md) | done | medium | bug | Enforce integer-literal suffix ranges on array counts |  |
 | [tk-1052f7](.tickets/tk-1052f7.md) | done | medium | task | Prove the ALSTATE arena capacity saturation boundary without a huge allocation |  |
