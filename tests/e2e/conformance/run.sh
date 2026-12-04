@@ -7,6 +7,8 @@ corpus=$here/../../conformance
 . "$E2E_LIB/common.sh"
 export AGENTLANG
 
+python3 -B -m unittest discover -s "$here" -p test_check.py || exit 1
+
 run_case() (
     fixture=$1
     e2e_init

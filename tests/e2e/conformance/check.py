@@ -26,15 +26,18 @@ def al(command, *args, status=0):
     return reply
 
 
-def expect_value(actual, expected, path):
+def expect_value(actual, expected, path, *, allow_extra_fields=False):
     # Python otherwise equates booleans with 0/1. Decimal keeps parsed fractions
     # separate from binary floats; JSON integers retain arbitrary precision.
-    if isinstance(expected, dict) and isinstance(actual, dict) and actual.keys() == expected.keys():
-        for key in expected:
-            expect_value(actual[key], expected[key], f"{path}.{key}")
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        if not allow_extra_fields:
+            require(actual.keys() == expected.keys(), f"{path}: expected {expected!r}, got {actual!r}")
+        for key, value in expected.items():
+            require(key in actual, f"{path}.{key}: missing in {actual}")
+            expect_value(actual[key], value, f"{path}.{key}", allow_extra_fields=allow_extra_fields)
     elif isinstance(expected, list) and isinstance(actual, list) and len(actual) == len(expected):
         for index, (a, e) in enumerate(zip(actual, expected)):
-            expect_value(a, e, f"{path}[{index}]")
+            expect_value(a, e, f"{path}[{index}]", allow_extra_fields=allow_extra_fields)
     else:
         numeric = isinstance(actual, (int, Decimal)) and isinstance(expected, (int, Decimal))
         require((type(actual) is type(expected) or
@@ -46,12 +49,6 @@ def state():
     result = al("state")["result"]
     require(result["truncated"] is False, f"unexpectedly truncated state: {result}")
     return result["value"]
-
-
-def expect_fields(actual, expected):
-    for key, value in expected.items():
-        require(key in actual, f"state.{key}: missing in {actual}")
-        expect_value(actual[key], value, f"state.{key}")
 
 
 def inspect():
@@ -85,7 +82,8 @@ def run_case(fixture):
     if "expect-status" in annotations:
         expect_value(live["status"], annotations["expect-status"], "inspect.status")
     if "expect-state" in annotations:
-        expect_fields(state(), json.loads(annotations["expect-state"], parse_float=Decimal))
+        expected = json.loads(annotations["expect-state"], parse_float=Decimal)
+        expect_value(state(), expected, "state", allow_extra_fields=True)
     if question:
         print(f"{fixture.name}: {question}; observed status={live['status']}, "
               f"fault={live['last_fault']}, state={state()}")
@@ -123,7 +121,7 @@ def patch_case(fixture):
             expect_value(live["tick"], ticks + probation, "post-patch tick")
             expect_value(live["ir_hash"], verify["result"]["ir_hash"], "post-patch ir_hash")
             expect_value(live["generation"], before["generation"] + 1, "post-patch generation")
-            expect_fields(state(), apply["state_after"])
+            expect_value(state(), apply["state_after"], "state", allow_extra_fields=True)
             return
         error = al("patch", patch, *grant, *options, status=4)["error"]
         expect_value(error["code"], apply["error"], "patch error.code")
