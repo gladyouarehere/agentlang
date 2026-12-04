@@ -93,21 +93,33 @@ static void floating_point(void) {
     static const struct { double value; const char *text; } doubles[] = {
         {1.23456789012345, "1.23456789012345"},
         {1.234567890123456, "1.234567890123456"},
+        {0x1.fffffffffffffp-1, "0.9999999999999999"},
         {0x1.0000000000001p0, "1.0000000000000002"},
-        {-0.0, "-0"}, {DBL_MAX, NULL}, {DBL_TRUE_MIN, NULL},
+        {0.0, "0"}, {-0.0, "-0"},
+        {DBL_TRUE_MIN, "5e-324"}, {0x0.0000000000002p-1022, "1e-323"},
+        {0x0.fffffffffffffp-1022, "2.225073858507201e-308"},
+        {DBL_MIN, "2.2250738585072014e-308"},
+        {DBL_MAX, "1.7976931348623157e+308"},
+        {0x1p-1017, "7.120236347223045e-307"},
     };
     static const struct { float value; const char *text; } floats[] = {
         {1.23456f, "1.23456"},
         {1.234567f, "1.234567"},
         {1.2345678f, "1.2345678"},
         {0x1.400016p+3f, "10.0000105"},
-        {-0.0f, "-0"}, {FLT_MAX, NULL}, {FLT_TRUE_MIN, NULL},
+        {0x1.fffffep-1f, "0.99999994"}, {0x1.000002p0f, "1.0000001"},
+        {0.0f, "0"}, {-0.0f, "-0"},
+        {FLT_TRUE_MIN, "1e-45"}, {0x1p-148f, "3e-45"},
+        {0x1.fffffcp-127f, "1.1754942e-38"},
+        {FLT_MIN, "1.1754944e-38"},
+        {FLT_MAX, "3.4028235e+38"},
+        {-0x1p-96f, "-1.2621775e-29"},
     };
     al_json_t w = {0};
     al_json_doc_t doc = {0};
     for (size_t i = 0; i < sizeof(doubles) / sizeof(doubles[0]); ++i) {
         assert(al_json_f64(&w, doubles[i].value));
-        if (doubles[i].text) assert(strcmp(al_json_data(&w), doubles[i].text) == 0);
+        assert(strcmp(al_json_data(&w), doubles[i].text) == 0);
         double actual;
         assert(al_json_get_f64(parse(&doc, al_json_data(&w)), &actual));
         assert(memcmp(&actual, &doubles[i].value, sizeof(actual)) == 0);
@@ -115,10 +127,12 @@ static void floating_point(void) {
     }
     for (size_t i = 0; i < sizeof(floats) / sizeof(floats[0]); ++i) {
         assert(al_json_f32(&w, floats[i].value));
-        if (floats[i].text) assert(strcmp(al_json_data(&w), floats[i].text) == 0);
+        assert(strcmp(al_json_data(&w), floats[i].text) == 0);
+        float actual = strtof(al_json_data(&w), NULL);
+        assert(memcmp(&actual, &floats[i].value, sizeof(actual)) == 0);
         double number;
         assert(al_json_get_f64(parse(&doc, al_json_data(&w)), &number));
-        float actual = (float)number;
+        actual = (float)number;
         assert(memcmp(&actual, &floats[i].value, sizeof(actual)) == 0);
         al_json_destroy(&w);
     }

@@ -20,7 +20,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-13cdfa](.tickets/tk-13cdfa.md) | open | medium | task | Settle derived composite conversions for Handle retargeting |  |
 | [tk-2c6613](.tickets/tk-2c6613.md) | open | medium | task | Inject independent host-side snapshot restore allocation failure |  |
 | [tk-4b79c2](.tickets/tk-4b79c2.md) | in_progress | medium | bug | Do not discard a valid embedded manifest at the request size boundary | claude until 2026-12-04T18:30:15Z |
-| [tk-4e8f96](.tickets/tk-4e8f96.md) | open | medium | bug | Reconcile shortest round-trip float JSON with the fixed minimum precision algorithm |  |
 | [tk-9328fb](.tickets/tk-9328fb.md) | open | medium | task | Reconcile manual tick failure postconditions and the exit-4 error table |  |
 | [tk-fb8ddf](.tickets/tk-fb8ddf.md) | in_progress | medium | bug | Preserve declaration order for typed struct JSON through CLI output | claude until 2026-12-04T18:29:49Z |
 | [tk-0355a2](.tickets/tk-0355a2.md) | open | low | idea | &#91;v0.2&#93; Content-addressed object cache for incremental patch builds |  |
@@ -161,6 +160,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-ee9e6e](.tickets/tk-ee9e6e.md) | done | medium | bug | Accept combined legal block and expression depth throughout canonical IR |  |
 | [tk-1052f7](.tickets/tk-1052f7.md) | done | medium | task | Prove the ALSTATE arena capacity saturation boundary without a huge allocation |  |
 | [tk-4d695a](.tickets/tk-4d695a.md) | done | medium | task | Test trapping invariants at fresh start, not only after restore |  |
+| [tk-4e8f96](.tickets/tk-4e8f96.md) | done | medium | bug | Reconcile shortest round-trip float JSON with the fixed minimum precision algorithm |  |
 | [tk-a353f8](.tickets/tk-a353f8.md) | done | medium | bug | Round JSON call argument decimals directly to the declared binary32 type |  |
 | [tk-ac62b2](.tickets/tk-ac62b2.md) | done | medium | bug | Emit the canonical IR bytes without adding whitespace in plain ir and source --ir |  |
 | [tk-acf62c](.tickets/tk-acf62c.md) | done | medium | bug | Keep later state containers paged at maximum public limit |  |
