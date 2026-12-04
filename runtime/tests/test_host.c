@@ -78,6 +78,35 @@ static void copy_bytes(const char *src, const char *dst, bool in_place)
     CHECK(close(fd) == 0);
 }
 
+/* ---- Allocation failure injection ------------------------------------------ */
+
+/* Linked with -Wl,--wrap=realloc,--wrap=strdup: an armed point fails once. */
+void *__real_realloc(void *p, size_t n);
+char *__real_strdup(const char *s);
+void *__wrap_realloc(void *p, size_t n);
+char *__wrap_strdup(const char *s);
+
+static size_t fail_realloc_size; /* 0: disarmed */
+static const char *fail_strdup_text;
+
+void *__wrap_realloc(void *p, size_t n)
+{
+    if (fail_realloc_size && n == fail_realloc_size) {
+        fail_realloc_size = 0;
+        return NULL;
+    }
+    return __real_realloc(p, n);
+}
+
+char *__wrap_strdup(const char *s)
+{
+    if (fail_strdup_text && s && strcmp(s, fail_strdup_text) == 0) {
+        fail_strdup_text = NULL;
+        return NULL;
+    }
+    return __real_strdup(s);
+}
+
 /* ---- Event recorder (observers, store, log sink) -------------------------- */
 
 static char events[1024][160];
@@ -148,6 +177,7 @@ static const al_host_observer_t recorder = {obs_event, obs_commit, NULL};
 
 static al_host_store_outcome_t store_outcome = AL_HOST_STORE_COMMITTED;
 static bool reserve_fails;
+static bool arm_in_commit; /* st_commit arms the next history growth and the note "reserve-note" */
 static al_host_commit_t last_commit;
 
 static bool st_reserve(void *user, al_host_t *host, uint64_t gen, al_host_error_t *err)
@@ -173,6 +203,14 @@ static al_host_store_outcome_t st_commit(void *user, al_host_t *host, const al_h
         (unsigned long long)c->target_gen, c->dirty_since_parent, c->probation_ticks, c->grant_count);
     CHECK(c->artifact_path && access(c->artifact_path, R_OK) == 0);
     CHECK(c->desc && c->state);
+    if (arm_in_commit) {
+        size_t n;
+        (void)al_host_history(host, &n);
+        size_t cap = 32;
+        while (cap <= n) cap *= 2;
+        fail_realloc_size = cap * sizeof(al_host_history_entry_t);
+        fail_strdup_text = "reserve-note";
+    }
     if (store_outcome == AL_HOST_STORE_VETO) al_host_error_set(err, "E_STORE_WRITE", "pre-append failure (test)");
     return store_outcome;
 }
@@ -197,7 +235,9 @@ static bool st_fault_restore(void *user, al_host_t *host)
 static void reset_recorder(void)
 {
     nevents = 0;
-    veto_next = reserve_fails = false;
+    veto_next = reserve_fails = arm_in_commit = false;
+    fail_realloc_size = 0;
+    fail_strdup_text = NULL;
     store_outcome = AL_HOST_STORE_COMMITTED;
 }
 
@@ -2841,6 +2881,105 @@ static void test_store_veto_untouched(void)
     stop(&l);
 }
 
+/* Appends filler entries until the history holds exactly n (a growth boundary when n is 32). */
+static void fill_history(al_host_t *h, size_t n)
+{
+    size_t have;
+    (void)al_host_history(h, &have);
+    CHECK(have <= n);
+    for (; have < n; have++) {
+        al_host_history_entry_t e = {.kind = "exec", .status = "applied"};
+        e.fault.invariant_index = -1;
+        CHECK(al_host_history_append(h, &e) != 0);
+    }
+}
+
+static const al_host_history_entry_t *last_entry(al_host_t *h)
+{
+    size_t n;
+    const al_host_history_entry_t *hist = al_host_history(h, &n);
+    CHECK(n > 0);
+    return &hist[n - 1];
+}
+
+/* history.reserve (§7.3, §7.6): a generation is published only with its history entry. */
+static void test_history_reserve(void)
+{
+    const size_t slot = sizeof(al_host_history_entry_t);
+    /* The initial generation: no entry, no start. */
+    reset_recorder();
+    al_host_config_t cfg;
+    config(&cfg);
+    fail_realloc_size = 32 * slot;
+    reply_t r = create_fails(&cfg, "cell_counter_v1");
+    EXPECT(r, is_str(&r, "error.code", "E_OOM") && fail_realloc_size == 0);
+    drop(&r);
+
+    const char *extra = "\"grant\":[\"clock\"],\"probation_ticks\":2,\"note\":\"reserve-note\"";
+    for (int store = 0; store < 2; store++) {
+        for (int note = 0; note < 2; note++) {
+            reset_recorder();
+            config(&cfg);
+            cfg.grants_set = true; /* nothing granted at start */
+            al_host_config_add_observer(&cfg, &recorder);
+            if (store) cfg.store = (al_host_store_t){.reserve_gen = st_reserve, .commit = st_commit};
+            live_host_t l = start(&cfg, "cell_counter_v1");
+            al_host_t *h = l.h;
+            ticks(h, 2);
+            fill_history(h, 32);
+            char *before = state_text(h);
+            uint64_t tick = al_host_tick_count(h);
+            nevents = 0;
+            if (note) fail_strdup_text = "reserve-note";
+            else fail_realloc_size = 64 * slot;
+            r = patch(h, "cell_counter_clock", IR_CK, IR_C1, extra);
+            expect_error(&r, "E_OOM");
+            EXPECT(r, !flag(&r, "error.details.rolled_back"));
+            drop(&r);
+            CHECK(fail_realloc_size == 0 && fail_strdup_text == NULL);
+            /* Refused before activation: no generation, no vote, no store call. */
+            CHECK(rec_count("ev:activate") == 0 && rec_count("oncommit") == 0);
+            CHECK(rec_count("reserve:") == 0 && rec_count("store:") == 0);
+            CHECK(rec_count("ev:hist:patch:active") == 0 && rec_count("ev:hist:start:superseded") == 0);
+            EXPECT_LAST(h, "patch:rejected:null:E_OOM");
+            expect_untouched(h, before, 1, 0); /* code, state, status and grants */
+            CHECK(al_host_tick_count(h) == tick && al_host_generation(h) == 1);
+            r = inspect(h);
+            EXPECT(r, is_str(&r, "result.ir_hash", IR_C1) && count(&r, "result.history.ring") == 0);
+            drop(&r);
+            free(before);
+            /* The refusal consumed no generation number. */
+            patch_ok(h, "cell_counter_clock", IR_CK, IR_C1, extra);
+            const al_host_history_entry_t *e = last_entry(h);
+            CHECK(al_host_generation(h) == 2 && e->gen == 2 && strcmp(e->status, "active") == 0);
+            CHECK(e->note && strcmp(e->note, "reserve-note") == 0 && e->grant && strcmp(e->grant, "clock") == 0);
+            stop(&l);
+        }
+    }
+
+    /* Nothing allocates after the terminal participant committed: failures armed inside
+     * it never fire, and the synced generation is recorded in full. */
+    reset_recorder();
+    config(&cfg);
+    cfg.grants_set = true;
+    al_host_config_add_observer(&cfg, &recorder);
+    cfg.store = (al_host_store_t){.reserve_gen = st_reserve, .commit = st_commit};
+    live_host_t l = start(&cfg, "cell_counter_v1");
+    al_host_t *h = l.h;
+    fill_history(h, 32);
+    arm_in_commit = true;
+    r = patch(h, "cell_counter_clock", IR_CK, IR_C1, extra);
+    expect_ok(&r);
+    drop(&r);
+    CHECK(fail_realloc_size == 64 * slot && fail_strdup_text != NULL);
+    reset_recorder();
+    const al_host_history_entry_t *e = last_entry(h);
+    CHECK(al_host_generation(h) == 2 && e->gen == 2 && strcmp(e->status, "active") == 0);
+    CHECK(e->note && strcmp(e->note, "reserve-note") == 0);
+    EXPECT_LAST(h, "patch:active:2:-");
+    stop(&l);
+}
+
 static int64_t wall_ms(void)
 {
     struct timespec t;
@@ -3269,7 +3408,7 @@ static void *cell_main(void *arg)
         {"retention", test_retention}, {"rollback_trials", test_rollback_trials},
         {"reclaim_domains", test_reclaim_domains},
         {"store_veto_untouched", test_store_veto_untouched},
-        {"history_timestamps", test_history_timestamps},
+        {"history_timestamps", test_history_timestamps}, {"history_reserve", test_history_reserve},
         {"snapshot_rollback_targets", test_snapshot_rollback_targets},
         {"dt_nominal_gap", test_dt_nominal_gap}, {"tick_timeout", test_tick_timeout},
         {"step_timing", test_step_timing}, {"park_spin_state", test_park_spin_state},

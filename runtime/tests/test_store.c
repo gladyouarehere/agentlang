@@ -549,6 +549,33 @@ static bool armed_left(void)
     return false;
 }
 
+/* Linked with -Wl,--wrap=realloc,--wrap=strdup: an armed allocation fails once. */
+void *__real_realloc(void *p, size_t n);
+char *__real_strdup(const char *s);
+void *__wrap_realloc(void *p, size_t n);
+char *__wrap_strdup(const char *s);
+
+static size_t fail_realloc_size; /* 0: disarmed */
+static const char *fail_strdup_text;
+
+void *__wrap_realloc(void *p, size_t n)
+{
+    if (fail_realloc_size && n == fail_realloc_size) {
+        fail_realloc_size = 0;
+        return NULL;
+    }
+    return __real_realloc(p, n);
+}
+
+char *__wrap_strdup(const char *s)
+{
+    if (fail_strdup_text && s && strcmp(s, fail_strdup_text) == 0) {
+        fail_strdup_text = NULL;
+        return NULL;
+    }
+    return __real_strdup(s);
+}
+
 /* ---- Sessions: a store and its host, as agentlang-host wires them --------------------- */
 
 typedef struct launch {
@@ -3244,6 +3271,73 @@ static void test_store_after_sync(void)
     }
 }
 
+/* Appends entries the store does not journal until the history holds exactly n. */
+static void fill_history(al_host_t *h, size_t n)
+{
+    size_t have;
+    (void)al_host_history(h, &have);
+    CHECK(have <= n);
+    for (; have < n; have++) {
+        al_host_history_entry_t e = {.kind = "filler", .status = "noted"};
+        e.fault.invariant_index = -1;
+        CHECK(al_host_history_append(h, &e) != 0);
+    }
+}
+
+/* history.reserve (§7.3, §7.6): a commit's history entry is reserved before the store
+ * sees it; a failure leaves the store, state and generation untouched. */
+static void test_history_reserve(void)
+{
+    const size_t slot = sizeof(al_host_history_entry_t);
+    path_t store = new_dir("history-reserve");
+    session_t se;
+    open_ok(&se, store.p, &(launch_t){.cell = "cell_counter_v1"});
+    ticks(se.h, 2);
+    for (int note = 0; note < 2; note++) {
+        if (!note) fill_history(se.h, 32); /* the next entry needs a new history slot */
+        size_t before_records = journal_count(store.p);
+        char *before = state_text(se.h);
+        if (note) fail_strdup_text = "reserve-note";
+        else fail_realloc_size = 64 * slot;
+        reply_t r = call(se.h, "patch", "{\"so_path\":\"%s\",\"ir_hash\":\"%s\",\"base_ir_hash\":\"%s\","
+                         "\"probation_ticks\":0,\"note\":\"reserve-note\"}", fx("cell_counter_v2"), IR_C2, IR_C1);
+        expect_error(&r, "E_OOM");
+        EXPECT(r, !flag(&r, "error.details.rolled_back"));
+        drop(&r);
+        CHECK(fail_realloc_size == 0 && fail_strdup_text == NULL);
+        /* Only the rejected attempt is journaled: no reservation, no commit, HEAD unchanged. */
+        CHECK(journal_count(store.p) == before_records + 1);
+        r = journal_rec(store.p, -1);
+        EXPECT(r, is_str(&r, "type", "attempt") && is_str(&r, "status", "rejected") &&
+                      is_str(&r, "error", "E_OOM"));
+        drop(&r);
+        CHECK(records_where(store.p, "reserve", "gen", 2) == 0 && records_where(store.p, "commit", "gen", 2) == 0);
+        expect_head(store.p, 2);
+        char *now = state_text(se.h);
+        CHECK(strcmp(before, now) == 0);
+        free(now);
+        free(before);
+        CHECK(al_host_generation(se.h) == 1 && al_host_status(se.h) == AL_HOST_RUNNING);
+    }
+    /* The refusal consumed no generation; the commit is journaled and survives restart. */
+    CHECK(patch_ok(se.h, "cell_counter_v2", IR_C2, IR_C1, 0) == 2);
+    CHECK(records_where(store.p, "commit", "gen", 2) == 1);
+    close_session(&se);
+
+    /* Recovery: without its history entry the recovered generation is not started. */
+    size_t records = journal_count(store.p);
+    fail_realloc_size = 32 * slot;
+    reply_t r = open_fail(store.p, &(launch_t){.restore = true}, "E_OOM");
+    drop(&r);
+    CHECK(fail_realloc_size == 0 && journal_count(store.p) == records);
+    open_ok(&se, store.p, &(launch_t){.restore = true});
+    CHECK(al_host_generation(se.h) == 2);
+    r = call(se.h, "inspect", "{\"brief\":true}");
+    EXPECT(r, ok(&r) && is_str(&r, "result.ir_hash", IR_C2));
+    drop(&r);
+    close_session(&se);
+}
+
 static void *cell_main(void *arg)
 {
     (void)arg;
@@ -3269,6 +3363,7 @@ static void *cell_main(void *arg)
         {"records_grants", test_records_grants}, {"checkpoint", test_checkpoint},
         {"required_anchor", test_required_anchor}, {"restart_selection", test_restart_selection},
         {"new_anchor_park", test_new_anchor_park}, {"restore_invariant", test_restore_invariant},
+        {"history_reserve", test_history_reserve},
         {"extension", test_extension}, /* last: process-wide extension state */
     };
     const char *only = getenv("AL_TEST_STORE_ONLY");
