@@ -11,7 +11,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-c10d3a](.tickets/tk-c10d3a.md) | open | high | task | Settle log visibility and loss at a guarded activation boundary |  |
 | [tk-060fa2](.tickets/tk-060fa2.md) | open | high | bug | Preserve indeterminate patch and apply outcomes in the CLI |  |
 | [tk-983171](.tickets/tk-983171.md) | open | high | bug | Publish the live recovery checkpoint before replacing faulted state |  |
-| [tk-c42191](.tickets/tk-c42191.md) | open | high | bug | Do not report a clean shutdown if its final checkpoint failed |  |
 | [tk-15c4d9](.tickets/tk-15c4d9.md) | open | high | bug | Reserve in-memory history resources before publishing a generation |  |
 | [tk-2d5c09](.tickets/tk-2d5c09.md) | open | high | bug | Validate affected state after tier-2 events in units and migration |  |
 | [tk-895f3c](.tickets/tk-895f3c.md) | open | high | bug | Account for frame-relative memory accesses in host stack qualification |  |
@@ -115,6 +114,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-96a0fe](.tickets/tk-96a0fe.md) | done | high | bug | Sync the surviving journal prefix before advertising a recovered head |  |
 | [tk-a061b5](.tickets/tk-a061b5.md) | done | high | bug | Do not treat explicitly requested generation zero as an omitted rollback target |  |
 | [tk-a881a9](.tickets/tk-a881a9.md) | done | high | bug | Reject a cell name that does not match the explicit store |  |
+| [tk-c42191](.tickets/tk-c42191.md) | done | high | bug | Do not report a clean shutdown if its final checkpoint failed |  |
 | [tk-c68dca](.tickets/tk-c68dca.md) | done | high | bug | Make surviving new store directory entries durable on retry |  |
 | [tk-32b0e7](.tickets/tk-32b0e7.md) | done | high | bug | Recheck place lifetime after evaluating an index |  |
 | [tk-4ad2a8](.tickets/tk-4ad2a8.md) | done | high | bug | Resolve historical type annotations on migration locals before C lowering |  |

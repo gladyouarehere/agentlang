@@ -1482,11 +1482,21 @@ static void test_signal_shutdown(void)
         spawn_opts_t o = {.cell = "rpc_counter_barrier", .dir = dir,
                           .args = {"--tick-ms", "1", "--store", store, "--checkpoint-every", "0"}};
         int gate = start_step_gate(&h, &o);
+        char checkpoints[1024], saved[1024];
+        snprintf(checkpoints, sizeof(checkpoints), "%s/checkpoints", store);
+        snprintf(saved, sizeof(saved), "%s/saved-checkpoints", store);
+        CHECK(rename(checkpoints, saved) == 0);
         wait_ping(&h, 0, 2); /* The next 1 ms tick is due. */
         CHECK(kill(h.pid, signals[i]) == 0);
         call_ok(&h, "ping"); /* The RPC thread processes pending signals before replying to ping. */
         CHECK(write(gate, "+", 1) == 1);
         close(gate);
+        reply_t paused = call(&h, "{\"v\":1,\"id\":\"i\",\"method\":\"inspect\",\"params\":{\"brief\":true}}");
+        EXPECT(paused, ok_reply(&paused) && is_str(&paused, "result.status", "paused"));
+        drop(&paused);
+        CHECK(state_count(&h) == 1 && markers(&h, "destroy") == 0);
+        CHECK(rename(saved, checkpoints) == 0);
+        CHECK(kill(h.pid, signals[i]) == 0);
         CHECK(wait_exit(&h) == 0);
         check_clean(&h);
         CHECK(markers(&h, "barrier-step") == 1);
@@ -1505,6 +1515,29 @@ static void test_signal_shutdown(void)
         rm_tree(store);
         free(store);
     }
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
+static void test_final_checkpoint_exit(void)
+{
+    char *dir = new_dir("exit"), *store = new_dir("exit-store");
+    host_t h;
+    spawn_opts_t o = {.cell = "rpc_counter_barrier", .dir = dir,
+                      .args = {"--store", store, "--max-ticks", "1", "--checkpoint-every", "0"}};
+    int gate = start_step_gate(&h, &o);
+    char checkpoints[1024], saved[1024];
+    snprintf(checkpoints, sizeof(checkpoints), "%s/checkpoints", store);
+    snprintf(saved, sizeof(saved), "%s/saved-checkpoints", store);
+    CHECK(rename(checkpoints, saved) == 0);
+    CHECK(write(gate, "+", 1) == 1);
+    close(gate);
+    CHECK(wait_exit(&h) == AL_HOST_EXIT_FAULT);
+    CHECK(markers(&h, "destroy") == 0 && h.err && strstr(h.err, "E_STORE_WRITE"));
+    check_clean(&h);
+    host_free(&h);
+    rm_tree(store);
+    free(store);
     CHECK(rmdir(dir) == 0);
     free(dir);
 }
@@ -2640,6 +2673,7 @@ int main(void)
         {"tick_rollback", test_tick_rollback}, {"paused_resume", test_paused_resume},
         {"eval_exec", test_eval_exec}, {"checkpoint", test_checkpoint},
         {"signal_shutdown", test_signal_shutdown}, {"parked_shutdown", test_parked_shutdown},
+        {"final_checkpoint_exit", test_final_checkpoint_exit},
         {"update_point", test_update_point},
         {"update_point_thread", test_update_point_thread},
     };

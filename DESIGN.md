@@ -1026,6 +1026,8 @@ Each request line may contain at most 1 MiB (1,048,576 bytes), **excluding** its
 | `checkpoint` | Write a checkpoint now (§7.8). |
 | `shutdown` | Graceful stop, in this order: stop ticking; write the final checkpoint when a store is configured; run `destroy` under the guard for a running or paused cell (skip a parked cell, whose state may be mid-update); answer requests still queued with `E_SHUTTING_DOWN`; remove socket and sidecar. `SIGTERM` and `SIGINT` do the same. |
 
+If the final checkpoint fails before journal publication, `shutdown` returns the store error without running `destroy`. The live cell stays paused (or parked); repair the store and retry. A signal reports the same failure on stderr and permits another shutdown request or signal. If the process must exit (`--max-ticks` or `--on-fault exit`), it exits 1 without `destroy` on checkpoint failure. An uncertain append or sync instead stops service without `destroy`, exits 1, and returns `E_STORE_WRITE` with `details.indeterminate: true` to the requesting client. Only journal recovery can determine which checkpoint survived.
+
 Parameters (defaults in parentheses), results, and method-specific errors:
 
 | Method | `params` | `result` | Errors |
@@ -1044,7 +1046,7 @@ Parameters (defaults in parentheses), results, and method-specific errors:
 | `eval` | `so_path`, `base_ir_hash`, `deadline_ms` (200) | `type`, `type_hash`, `value` | `E_LOAD_FAILED`, `E_ABI_MISMATCH`, `E_CELL_MISMATCH`, `E_UNIT_STALE_BASE`, `E_STATE_HASH_MISMATCH` (unit expects a different state type), `E_IMPORT_UNAVAILABLE`, `E_CAP_NOT_GRANTED`, `E_EVAL_TRAP`, `E_EVAL_TIMEOUT` |
 | `exec` | as `eval` | as `eval` when the unit has a result, else empty | same pre-execution gates as `eval`; then `E_EXEC_TRAP`, `E_EXEC_TIMEOUT` or `E_INVARIANT_VIOLATION` with `details.restored` true on snapshot restoration |
 | `checkpoint` | — | `path`, `bytes`, `tick` | `E_NO_STORE`, `E_STORE_WRITE` |
-| `shutdown` | — | — | |
+| `shutdown` | — | — | `E_STORE_WRITE` on final checkpoint I/O failure |
 
 Every method can also fail with `E_BAD_REQUEST`, `E_UNKNOWN_METHOD`, `E_CELL_BUSY`, `E_SHUTTING_DOWN`, or `E_OOM`. Fault-carrying errors put the fault record (trap name, function, line, column, expression text, or the violated invariant's text) in `details.fault`.
 For an expression site, `function`, `line` and `column` locate the expression in the canonical source; `expr` carries the single-line UTF-8 prefix specified in §4.8.
