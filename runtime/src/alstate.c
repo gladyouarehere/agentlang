@@ -444,12 +444,29 @@ static bool dec_u32(decoder *d, uint32_t *out, const char *what)
     return true;
 }
 
+/* Internal sizing predicates, also exercised without allocating at the ABI limits. */
+bool al_alstate_charge_fits(size_t charge, size_t bytes, size_t limit)
+{
+    return bytes <= SIZE_MAX - charge && (!limit || charge + bytes <= limit);
+}
+
+/* The wire gate has already checked 0 < high < NIL and stride is nonzero. */
+uint32_t al_alstate_arena_sizes(uint32_t high, uint32_t stride, size_t *slots, size_t *gens)
+{
+    uint32_t cap = 8;
+    while (cap < high) cap = cap > RETIRED / 2 ? RETIRED : cap * 2;
+    if (cap > SIZE_MAX / stride) return 0;
+    *slots = (size_t)cap * stride;
+    *gens = (size_t)cap * sizeof(uint32_t);
+    return cap;
+}
+
 /* Quota check before the allocation, then the test hook, then the domain. */
 static void *dec_alloc(decoder *d, size_t bytes, size_t align)
 {
     uint32_t index = d->alloc_index++;
     size_t limit = d->opts ? d->opts->mem_limit : 0;
-    if (bytes > SIZE_MAX - d->charge || (limit && d->charge + bytes > limit)) {
+    if (!al_alstate_charge_fits(d->charge, bytes, limit)) {
         fail(d->err, "E_OOM", "the restored state exceeds the memory limit", d->pos);
         return NULL;
     }
@@ -480,12 +497,12 @@ static bool dec_arena(decoder *d, const al_type_desc_t *t, unsigned char *p)
     if (high > (d->end - d->pos) / 4) return dec_invalid(d, "arena high exceeds the payload");
     if (high) {
         if (!a.stride) return dec_invalid(d, "arena element stride does not fit u32");
-        uint32_t cap = 8;
-        while (cap < high) cap = cap > RETIRED / 2 ? RETIRED : cap * 2;
-        if (cap > SIZE_MAX / a.stride) return dec_invalid(d, "arena buffer size overflows");
-        a.slots = dec_alloc(d, (size_t)cap * a.stride, a.align);
+        size_t slots, gens;
+        uint32_t cap = al_alstate_arena_sizes(high, a.stride, &slots, &gens);
+        if (!cap) return dec_invalid(d, "arena buffer size overflows");
+        a.slots = dec_alloc(d, slots, a.align);
         if (!a.slots) return false;
-        a.gens = dec_alloc(d, (size_t)cap * sizeof(uint32_t), _Alignof(uint32_t));
+        a.gens = dec_alloc(d, gens, _Alignof(uint32_t));
         if (!a.gens) return false;
         a.cap = cap;
     }
