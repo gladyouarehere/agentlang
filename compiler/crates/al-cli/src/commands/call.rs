@@ -166,3 +166,7 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     };
     unit::submit(ctx, &mut client, &live, checked, deadline)
 }
+
+#[cfg(test)]
+#[path = "../../tests/cli_modules/call_args.rs"]
+mod call_args;
