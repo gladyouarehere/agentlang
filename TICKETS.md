@@ -19,7 +19,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-f32a0c](.tickets/tk-f32a0c.md) | open | high | task | Requalify the v0.1 release candidate at one post-fix commit |  |
 | [tk-d2563c](.tickets/tk-d2563c.md) | open | medium | task | Decide whether apply --migrate admits a same-source state repair |  |
 | [tk-a6dc79](.tickets/tk-a6dc79.md) | open | medium | task | Specify how apply handles valid full-source edits its patch grammar cannot express |  |
-| [tk-d6f45c](.tickets/tk-d6f45c.md) | open | medium | bug | Use the nominal dt for the first scheduled step after manual or probation steps |  |
 | [tk-205a09](.tickets/tk-205a09.md) | open | medium | bug | Record the active invariant instead of inferring it from a substring |  |
 | [tk-2155e6](.tickets/tk-2155e6.md) | open | medium | bug | Use durable history for the store-backed inspect summary |  |
 | [tk-254058](.tickets/tk-254058.md) | open | medium | bug | Apply the configured per-domain quota to replacement state |  |
@@ -36,9 +35,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-4b79c2](.tickets/tk-4b79c2.md) | open | medium | bug | Do not discard a valid embedded manifest at the request size boundary |  |
 | [tk-4e8f96](.tickets/tk-4e8f96.md) | open | medium | bug | Reconcile shortest round-trip float JSON with the fixed minimum precision algorithm |  |
 | [tk-9328fb](.tickets/tk-9328fb.md) | open | medium | task | Reconcile manual tick failure postconditions and the exit-4 error table |  |
-| [tk-a353f8](.tickets/tk-a353f8.md) | open | medium | bug | Round JSON call argument decimals directly to the declared binary32 type |  |
 | [tk-fb8ddf](.tickets/tk-fb8ddf.md) | open | medium | bug | Preserve declaration order for typed struct JSON through CLI output |  |
-| [tk-a395a0](.tickets/tk-a395a0.md) | open | medium | task | Score the 50 ns guard target on measured thread CPU time, not maximum-clock projection |  |
 | [tk-0355a2](.tickets/tk-0355a2.md) | open | low | idea | &#91;v0.2&#93; Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | open | low | idea | &#91;v0.2&#93; Language: modules, generics &#38; second-class closures |  |
 | [tk-549aab](.tickets/tk-549aab.md) | open | low | idea | &#91;v0.2&#93; Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |
@@ -152,6 +149,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-dab552](.tickets/tk-dab552.md) | done | medium | task | Tests: ABI header descriptor layouts, include allow-list and &#95;Noreturn placement (v0.1 audit, round 2) |  |
 | [tk-0ced9d](.tickets/tk-0ced9d.md) | done | medium | bug | Make the full benchmark validator reject missing measurements |  |
 | [tk-18a66f](.tickets/tk-18a66f.md) | done | medium | bug | Stop manual tick batches at --max-ticks |  |
+| [tk-d6f45c](.tickets/tk-d6f45c.md) | done | medium | bug | Use the nominal dt for the first scheduled step after manual or probation steps |  |
 | [tk-e6a783](.tickets/tk-e6a783.md) | done | medium | bug | Report the probationary instance tick on candidate failure |  |
 | [tk-1c9c1b](.tickets/tk-1c9c1b.md) | done | medium | bug | Report overflow of an inferred array layout during ordinary checking |  |
 | [tk-4af212](.tickets/tk-4af212.md) | done | medium | task | Do not round integer expectations in the native conformance oracle |  |
@@ -159,11 +157,13 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-cae30d](.tickets/tk-cae30d.md) | done | medium | bug | Enforce integer-literal suffix ranges on array counts |  |
 | [tk-1052f7](.tickets/tk-1052f7.md) | done | medium | task | Prove the ALSTATE arena capacity saturation boundary without a huge allocation |  |
 | [tk-4d695a](.tickets/tk-4d695a.md) | done | medium | task | Test trapping invariants at fresh start, not only after restore |  |
+| [tk-a353f8](.tickets/tk-a353f8.md) | done | medium | bug | Round JSON call argument decimals directly to the declared binary32 type |  |
 | [tk-ac62b2](.tickets/tk-ac62b2.md) | done | medium | bug | Emit the canonical IR bytes without adding whitespace in plain ir and source --ir |  |
 | [tk-acf62c](.tickets/tk-acf62c.md) | done | medium | bug | Keep later state containers paged at maximum public limit |  |
 | [tk-c60c93](.tickets/tk-c60c93.md) | done | medium | bug | Report bundle destination failures as E&#95;IO rather than E&#95;CC&#95;FAILED |  |
 | [tk-ddb0e8](.tickets/tk-ddb0e8.md) | done | medium | task | Check state and history after a rollback trial invariant failure |  |
 | [tk-f9a2f9](.tickets/tk-f9a2f9.md) | done | medium | bug | Use the supported IR decoding depth in the ir command |  |
+| [tk-a395a0](.tickets/tk-a395a0.md) | done | medium | task | Score the 50 ns guard target on measured thread CPU time, not maximum-clock projection |  |
 | [tk-810680](.tickets/tk-810680.md) | done | medium | bug | Reject mistyped budget verdicts when validating saved benchmark reports |  |
 | [tk-35cb33](.tickets/tk-35cb33.md) | done | low | bug | Remove the unneeded mut in compiler/crates/al-cli/tests/cli.rs |  |
 | [tk-dcffa5](.tickets/tk-dcffa5.md) | done | low | bug | test&#95;guard: test&#95;fast&#95;path CPU-time bound fails under ASan on a loaded machine |  |

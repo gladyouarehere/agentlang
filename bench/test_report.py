@@ -3,21 +3,26 @@ from pathlib import Path
 import unittest
 
 from report import Invalid, validate
+from steady.steady import guard_row
 
 
 class ReportValidation(unittest.TestCase):
     def setUp(self):
         self.doc = json.loads(Path(__file__).with_name("reference-run.json").read_text())
         # Synthetic guard samples: the saved run predates separate wall and CPU timings.
-        for row in self.doc["guard"]:
-            row.update(ns_per_call=60, wall_ns_per_call=80, budget_basis="measured", within_budget=False)
+        self.conditions = dict(cpu=5, model="Intel(R) Core(TM) Ultra 7 255H", arch="x86_64", os="Linux",
+                               ac_online="1", driver="intel_pstate", governor="powersave", epp="performance",
+                               operator_confirmed=True)
+        self.batch = dict(abi_version=1, calls=1000000, ns_per_call=[60] * 9, wall_ns_per_call=[80] * 9,
+                          khz=[0] * 9, user_cycles=[None] * 9)
+        self.doc["guard"] = [guard_row(g["compiler"], self.batch, self.conditions) for g in self.doc["guard"]]
         self.guard = self.doc["guard"][0]
-        self.guard.update(budget_basis="max_clock", cpu_mhz=3000, cpu_max_mhz=3000,
-                          cycles_per_call=180, ns_at_max_clock=60)
 
     def test_complete_even_when_over_budget(self):
         validate(self.doc, "full")
         self.doc["mode"] = "quick"
+        self.doc["guard"] = [guard_row(g["compiler"], dict(self.batch, calls=200000), self.conditions)
+                             for g in self.doc["guard"]]
         for key in ("pause", "snapshot_clone", "patch_latency", "checkpoint"):
             self.doc[key] = [row for row in self.doc[key] if row["state"] != "100MiB"]
         validate(self.doc, "quick")
@@ -45,12 +50,22 @@ class ReportValidation(unittest.TestCase):
                 stats[stat] = value
 
     def test_guard_requires_current_measurements(self):
-        for key in ("wall_ns_per_call", "budget_basis", "cpu_mhz", "cpu_max_mhz",
-                    "cycles_per_call", "ns_at_max_clock"):
+        for key in ("wall_ns_per_call", "budget_basis", "reference", "calls_per_sample"):
             value = self.guard.pop(key)
             with self.assertRaisesRegex(Invalid, "missing " + key):
                 validate(self.doc, "full")
             self.guard[key] = value
+
+    def test_guard_scores_only_median_thread_time(self):
+        for khz in ([0] * 9, [5100000] * 9, [1800000, 5100000, 2800000] * 3):
+            for ns, verdict in ((50, True), (50.000001, False)):
+                batch = dict(self.batch, khz=khz, ns_per_call=[ns] * 5 + [70] * 4)
+                self.assertIs(guard_row("gcc 16.2.1", batch, self.conditions)["within_budget"], verdict)
+                self.assertIsNone(guard_row("gcc 16.2.1", batch, dict(self.conditions, ac_online="0"))["within_budget"])
+        counter = dict(cycles=200000000, enabled_ns=60000000, running_ns=30000000)
+        row = guard_row("gcc 16.2.1", dict(self.batch, user_cycles=[counter] * 9), self.conditions)
+        self.assertIs(row["within_budget"], False)
+        self.assertAlmostEqual(row["effective_mhz_estimate"][0], 400000 / 60)
 
     def test_scored_rows_require_a_boolean_verdict(self):
         for section in ("steady_state", "guard", "patch_latency", "pause"):

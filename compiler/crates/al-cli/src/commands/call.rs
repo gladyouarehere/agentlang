@@ -1,10 +1,10 @@
 //! Translate typed JSON arguments into literals, never interpolate unvalidated user text.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use al_ir::{ProgramIr, TypeTable, qname, type_name};
 use al_syntax::{CellMemberKind, FileKind, ItemKind, Mode, Signature};
-use serde_json::{Value, json};
+use serde_json::{json, value::RawValue};
 
 use super::{Command, connect, unit, verify};
 use crate::args::{Args, Spec};
@@ -50,12 +50,13 @@ fn contains_handles<'a>(types: &'a TypeTable, root: &'a str) -> bool {
     false
 }
 
-fn float(v: &Value, ty: &str) -> Option<String> {
-    if let Some(s) = v.as_str() {
-        let numerator = match s { "NaN" => "0.0", "Infinity" => "1.0", "-Infinity" => "-1.0", _ => return None };
+fn float(v: &RawValue, ty: &str) -> Option<String> {
+    let n = v.get();
+    if n.starts_with('"') {
+        let s: String = serde_json::from_str(n).ok()?;
+        let numerator = match s.as_str() { "NaN" => "0.0", "Infinity" => "1.0", "-Infinity" => "-1.0", _ => return None };
         return Some(format!("({numerator}{ty} / 0.0{ty})"));
     }
-    let n = v.as_number()?.to_string();
     if ty == "f32" {
         let x: f32 = n.parse().ok()?;
         x.is_finite().then(|| format!("{x:?}f32"))
@@ -65,44 +66,47 @@ fn float(v: &Value, ty: &str) -> Option<String> {
     }
 }
 
-fn literal(types: &TypeTable, ty: &str, v: &Value, out: &mut String) -> Option<()> {
+// Keep JSON number tokens intact until the declared leaf type determines their precision.
+fn literal(types: &TypeTable, ty: &str, v: &RawValue, out: &mut String) -> Option<()> {
     let t = types.get(ty)?;
     match t.kind.as_str() {
         "struct" => {
-            if v.as_object()?.len() != t.fields.len() { return None; }
+            let fields: BTreeMap<String, &RawValue> = serde_json::from_str(v.get()).ok()?;
+            if fields.len() != t.fields.len() { return None; }
             write!(out, "{ty} {{").ok()?;
             for f in &t.fields {
                 write!(out, "{}: ", f.name).ok()?;
-                literal(types, &f.ty, v.get(&f.name)?, out)?;
+                literal(types, &f.ty, fields.get(&f.name)?, out)?;
                 out.push(',');
             }
             out.push('}');
         }
         "enum" => {
-            let variant = v.as_str()?;
-            if !t.variants.iter().any(|s| s == variant) { return None; }
+            let variant: String = serde_json::from_str(v.get()).ok()?;
+            if !t.variants.contains(&variant) { return None; }
             write!(out, "{ty}::{variant}").ok()?;
         }
         "array" => {
-            let a = v.as_array()?;
+            let a: Vec<&RawValue> = serde_json::from_str(v.get()).ok()?;
             if a.len() != t.count? as usize { return None; }
             out.push('[');
             for x in a { literal(types, t.elem.as_deref()?, x, out)?; out.push(','); }
             out.push(']');
         }
         "option" => {
-            if v.is_null() { out.push_str("None"); } else {
-                if v.as_object()?.len() != 1 { return None; }
+            if v.get() == "null" { out.push_str("None"); } else {
+                let fields: BTreeMap<String, &RawValue> = serde_json::from_str(v.get()).ok()?;
+                if fields.len() != 1 { return None; }
                 out.push_str("Some(");
-                literal(types, t.elem.as_deref()?, v.get("some")?, out)?;
+                literal(types, t.elem.as_deref()?, fields.get("some")?, out)?;
                 out.push(')');
             }
         }
-        _ if ty == "bool" => out.push_str(if v.as_bool()? { "true" } else { "false" }),
+        _ if ty == "bool" => out.push_str(match v.get() { "true" => "true", "false" => "false", _ => return None }),
         _ if matches!(ty, "f32" | "f64") => out.push_str(&float(v, ty)?),
         _ if ty.starts_with(['u', 'i']) => {
             let bits = t.size * 8;
-            let n: i128 = v.as_number()?.to_string().parse().ok()?;
+            let n: i128 = v.get().parse().ok()?;
             let signed = ty.starts_with('i');
             let limit = 1i128 << (bits - u32::from(signed));
             if n < if signed { -limit } else { 0 } || n >= limit { return None; }
@@ -144,12 +148,12 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
         call.push_str(", ");
         if p.mode == Mode::InOut {
             write!(prefix, "let mut arg{i}: {ty} = ").unwrap();
-            literal(&live.ir.types, &ty, &v, &mut prefix).ok_or_else(invalid)?;
+            literal(&live.ir.types, &ty, v, &mut prefix).ok_or_else(invalid)?;
             prefix.push_str(";\n");
             write!(call, "inout arg{i}").unwrap();
         } else {
             if p.mode == Mode::In { call.push_str("in "); }
-            literal(&live.ir.types, &ty, &v, &mut call).ok_or_else(invalid)?;
+            literal(&live.ir.types, &ty, v, &mut call).ok_or_else(invalid)?;
         }
     }
     call.push(')');

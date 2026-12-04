@@ -37,7 +37,7 @@ fn integer_lowering_uses_exact_signed_and_unsigned_bounds() {
     ] {
         let mut out = String::new();
         let value = serde_json::from_str(token).unwrap();
-        assert_eq!(literal(&ir.types, ty, &value, &mut out).is_some(), accepted, "{token} as {ty}");
+        assert_eq!(literal(&ir.types, ty, value, &mut out).is_some(), accepted, "{token} as {ty}");
         if accepted {
             assert_eq!(out, format!("{token}{ty}"));
         }
