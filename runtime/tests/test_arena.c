@@ -265,6 +265,8 @@ static void test_clone(uint32_t size, uint32_t align, uint32_t stride, bool exac
     unsigned char slots_before[CAP * SRC_STRIDE];
     uint32_t gens_before[CAP];
     assert(src.cap == CAP && src.stride == SRC_STRIDE);
+    /* Spare payload is not state and must not be copied into a new domain. */
+    memset(al_arena_slot(&src, USED), 0x5a, (CAP - USED) * SRC_STRIDE);
     memcpy(slots_before, src.slots, sizeof slots_before);
     memcpy(gens_before, src.gens, sizeof gens_before);
 
@@ -301,7 +303,9 @@ static void test_clone(uint32_t size, uint32_t align, uint32_t stride, bool exac
     assert(memcmp(dst.gens, gens_before, gen_bytes) == 0);
     if (exact) {
         assert(dst.align == src.align);
-        assert(memcmp(dst.slots, slots_before, sizeof slots_before) == 0);
+        assert(memcmp(dst.slots, slots_before, USED * SRC_STRIDE) == 0);
+        unsigned char zero[(CAP - USED) * SRC_STRIDE] = {0};
+        assert(memcmp(al_arena_slot(&dst, USED), zero, sizeof zero) == 0);
     }
     for (uint32_t i = 0; i < USED; ++i) {
         bool live = (gens_before[i] & 1) != 0;
