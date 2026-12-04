@@ -10,7 +10,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | --- | --- | --- | --- | --- | --- |
 | [tk-76f647](.tickets/tk-76f647.md) | open | high | task | &#91;v0.2 S6&#93; Prove the managed release boundary and recovery in real processes |  |
 | [tk-f2c1f7](.tickets/tk-f2c1f7.md) | open | high | task | &#91;v0.2 S7&#93; Qualify and document the integrated v0.2 release candidate |  |
-| [tk-cce88b](.tickets/tk-cce88b.md) | in_progress | medium | task | &#91;v0.2 S5&#93; Ship a runnable two-principal demo and agent/operator runbook | claude until 2026-12-05T00:34:07Z |
 
 ## Closed tickets
 
@@ -171,6 +170,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-a3a566](.tickets/tk-a3a566.md) | done | medium | bug | Resolve an explicit socket path without scanning the runtime directory |  |
 | [tk-0ddeef](.tickets/tk-0ddeef.md) | done | medium | task | &#91;v0.2 S1&#93; Add explicit agent and operator clients with truthful JSON outcomes |  |
 | [tk-b416bf](.tickets/tk-b416bf.md) | done | medium | task | &#91;v0.2 S0&#93; Model approval, same-hash repairs and lost replies against durable outcomes |  |
+| [tk-cce88b](.tickets/tk-cce88b.md) | done | medium | task | &#91;v0.2 S5&#93; Ship a runnable two-principal demo and agent/operator runbook |  |
 | [tk-7bac92](.tickets/tk-7bac92.md) | done | medium | bug | managed&#95;host tests intermittently fail: ManagedHost::open returns Kind(WouldBlock) |  |
 | [tk-0355a2](.tickets/tk-0355a2.md) | cancelled | low | idea | Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | cancelled | low | idea | Language: modules, generics &#38; second-class closures |  |
