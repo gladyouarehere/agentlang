@@ -27,7 +27,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-018b53](.tickets/tk-018b53.md) | open | low | improvement | Resolve the 100 MiB full-snapshot code-only submit budget on a reference host |  |
 | [tk-3c9d49](.tickets/tk-3c9d49.md) | in_progress | low | improvement | Address Clang overflow-check cost in the arith workload without relaxing traps | codex until 2026-12-04T18:40:25Z |
 | [tk-b309d4](.tickets/tk-b309d4.md) | in_progress | low | improvement | Track stack addresses copied into general registers in host stack qualification | codex until 2026-12-04T18:38:50Z |
-| [tk-d7f85b](.tickets/tk-d7f85b.md) | open | low | bug | coverage.md cites a renamed al-check diff test |  |
 
 ## Closed tickets
 
@@ -173,3 +172,4 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-581455](.tickets/tk-581455.md) | done | low | improvement | Separate remaining Clang particle-handle and representation cost before optimizing |  |
 | [tk-766da5](.tickets/tk-766da5.md) | done | low | improvement | Resolve the recursive calls benchmark budget without weakening entry or overflow checks |  |
 | [tk-665e4d](.tickets/tk-665e4d.md) | done | low | bug | Handle legal deep IR on standard Rust debug worker stacks |  |
+| [tk-d7f85b](.tickets/tk-d7f85b.md) | done | low | bug | coverage.md cites a renamed al-check diff test |  |
