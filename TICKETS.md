@@ -27,7 +27,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-d16802](.tickets/tk-d16802.md) | open | high | bug | Qualify and record the effective compiler arguments consistently |  |
 | [tk-f32a0c](.tickets/tk-f32a0c.md) | open | high | task | Requalify the v0.1 release candidate at one post-fix commit |  |
 | [tk-d2563c](.tickets/tk-d2563c.md) | open | medium | task | Decide whether apply --migrate admits a same-source state repair |  |
-| [tk-0ced9d](.tickets/tk-0ced9d.md) | open | medium | bug | Make the full benchmark validator reject missing measurements |  |
 | [tk-a6dc79](.tickets/tk-a6dc79.md) | open | medium | task | Specify how apply handles valid full-source edits its patch grammar cannot express |  |
 | [tk-18a66f](.tickets/tk-18a66f.md) | open | medium | bug | Stop manual tick batches at --max-ticks |  |
 | [tk-d6f45c](.tickets/tk-d6f45c.md) | open | medium | bug | Use the nominal dt for the first scheduled step after manual or probation steps |  |
@@ -157,6 +156,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-5e72ba](.tickets/tk-5e72ba.md) | done | medium | bug | Store: exec replies ok before its journal record is synced; uncertain event append does not stop service |  |
 | [tk-3aff40](.tickets/tk-3aff40.md) | done | medium | bug | Host: the update point takes the request mutex on every pass; DESIGN.md §2 and §7.2 specify one predicted-not-taken atomic load |  |
 | [tk-dab552](.tickets/tk-dab552.md) | done | medium | task | Tests: ABI header descriptor layouts, include allow-list and &#95;Noreturn placement (v0.1 audit, round 2) |  |
+| [tk-0ced9d](.tickets/tk-0ced9d.md) | done | medium | bug | Make the full benchmark validator reject missing measurements |  |
 | [tk-4af212](.tickets/tk-4af212.md) | done | medium | task | Do not round integer expectations in the native conformance oracle |  |
 | [tk-cae30d](.tickets/tk-cae30d.md) | done | medium | bug | Enforce integer-literal suffix ranges on array counts |  |
 | [tk-4d695a](.tickets/tk-4d695a.md) | done | medium | task | Test trapping invariants at fresh start, not only after restore |  |

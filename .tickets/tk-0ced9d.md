@@ -1,11 +1,11 @@
 ---
 id: tk-0ced9d
 type: bug
-status: open
+status: done
 priority: medium
 title: Make the full benchmark validator reject missing measurements
 created_at: 2026-12-04T06:57:56Z
-updated_at: 2026-12-04T07:18:44Z
+updated_at: 2026-12-04T12:29:17Z
 created_by: codex
 tags: v0.1-audit, verification-tooling, non-blocking
 depends_on:
@@ -37,3 +37,6 @@ tk-fe5ae0 and tk-8c305e (closed).
 - 2026-12-04T06:57:56Z [codex] created
 - 2026-12-04T07:11:55Z [codex] updated
 - 2026-12-04T07:18:44Z [codex] note: Additional f4a3ccd audit evidence: The checked-in old bench/reference-run.json also has guard rows without wall_ns_per_call (inspect their keys). bench/report.py:72–82 does not require the documented wall time. Apply the same current-producer schema validation to guard timing, distinguishing legacy display compatibility if retained.
+- 2026-12-04T12:26:48Z [codex-1110206] claimed (ttl=30m, pid=1110206)
+- 2026-12-04T12:28:33Z [codex-1110206] note: Validated all five pause cases at every mode size, both eval median/p95 pairs, and both current guard timing profiles. Historical reference-run.json remains unchanged and is documented as historical. Four focused unittest cases and CLI checks for full/quick tables, over-budget data, legacy input and mode mismatch passed. No workload timings remeasured.
+- 2026-12-04T12:29:17Z [codex-1110206] done: Implemented and pushed in d4e36ea786 (agent/tk-0ced9d-1110206); focused report tests and CLI checks pass.
