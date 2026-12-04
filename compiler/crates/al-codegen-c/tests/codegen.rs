@@ -59,23 +59,22 @@ fn counter_builds_cleanly_with_each_compiler() {
 
 #[test]
 fn nested_blocks_and_calls_roundtrip_and_generate_at_the_syntax_limits() {
-    // Exercise the debug compiler with the CLI's typical main-thread stack, not libtest's 2 MiB.
-    std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(|| {
-        let source = format!(
-            "struct S {{ count: i64 }}
-             cell c {{ state: S; caps: []; }}
-             fn c.init() -> S {{ return S {{ count: 0 }}; }}
-             fn id(n: i64) -> i64 {{ return n; }}
-             fn c.step(inout s: S, dt: f64) -> void {{ {}s.count = {}1{}; {} }}",
-            "if true {".repeat(127), "id(".repeat(127), ")".repeat(127), "}".repeat(127),
-        );
-        let original = al_ir::finalize(&program(&source), None).unwrap();
-        let decoded = al_ir::parse(&original.ir_json).unwrap();
-        let generated = al_codegen_c::generate(&decoded, &al_codegen_c::GenOptions {
-            platform: al_check::Platform::base(), lineage: None, triple: "x86_64-unknown-linux-gnu",
-        }).unwrap();
-        assert_eq!(generated.ir_hash, original.ir_hash);
-    }).unwrap().join().unwrap();
+    let source = format!(
+        "struct S {{ count: i64 }}
+         cell c {{ state: S; caps: []; }}
+         fn c.init() -> S {{ return S {{ count: 0 }}; }}
+         fn id(n: i64) -> i64 {{ return n; }}
+         fn c.step(inout s: S, dt: f64) -> void {{ {}s.count = {}1{}; {} }}",
+        "if true {".repeat(127), "id(".repeat(127), ")".repeat(127), "}".repeat(127),
+    );
+    let original = al_ir::finalize(&program(&source), None).unwrap();
+    let decoded = al_ir::parse(&original.ir_json).unwrap();
+    let generated = al_codegen_c::generate(&decoded, &al_codegen_c::GenOptions {
+        platform: al_check::Platform::base(), lineage: None, triple: "x86_64-unknown-linux-gnu",
+    }).unwrap();
+    assert_eq!(generated.ir_json, original.ir_json);
+    assert_eq!(generated.ir_hash, original.ir_hash);
+    assert_eq!(generated.manifest.functions["c.step"].body_hash, original.fn_body_hashes["c.step"]);
 }
 
 fn writable_symbols(so: &std::path::Path) -> std::collections::BTreeSet<String> {
