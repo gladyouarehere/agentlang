@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Steady-state overhead, guard cost and snapshot clone benchmarks (tk-fe5ae0).
+
+    python3 -I bench/steady/steady.py [--quick] [--agentlang PATH]
+
+Builds every workload of bench/programs with `agentlang build`, recompiles its generated.c
+with gcc and clang (whichever are installed) in six variants (checked, and with individual
+checks compiled out through a private copy of the runtime header and of generated.c), builds
+the C references of bench/ref and the harness bench/harness/bench_host.c, validates that every
+binary reaches the specified result, and only then reports timings. Everything is built under
+${BENCH_BUILD:-<repo>/build/bench}/steady. Exactly one JSON object is printed on stdout;
+progress goes to stderr. Exit status 0 on success, 1 on any build, run or validation error.
+Timings never cause a failure: budgets are targets, not gates. See bench/steady/NOTES.md.
+"""
+
+import argparse
+import concurrent.futures
+import json
+import math
+import os
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BENCH = os.path.dirname(HERE)
+REPO = os.path.dirname(BENCH)
+RUNTIME = os.path.join(REPO, "runtime")
+
+WORKLOADS = ["arith", "particles", "calls", "arrays", "matrix"]
+VARIANTS = ["checked", "no_overflow", "no_bounds", "no_backedge_safepoint", "no_entry_check", "unchecked"]
+# Which checks each variant compiles out.
+VARIANT_REMOVES = {
+    "checked": set(),
+    "no_overflow": {"overflow"},
+    "no_bounds": {"bounds"},
+    "no_backedge_safepoint": {"backedge"},
+    "no_entry_check": {"entry"},
+    "unchecked": {"overflow", "bounds", "backedge", "entry"},
+}
+SHARE_KEYS = [("overflow", "no_overflow"), ("bounds", "no_bounds"),
+              ("backedge_safepoint", "no_backedge_safepoint"), ("entry_check", "no_entry_check")]
+
+# The specified result of every workload: the state's `checksum` after init and exactly
+# VALIDATE_STEPS steps. Computed independently with a Python model of each workload (integer
+# arithmetic exact, f64 operations in the same order, IEEE-754 binary64 like C without
+# contraction); every timed binary, each variant and each C reference must reproduce it.
+VALIDATE_STEPS = 3
+EXPECTED = {
+    "arith": 6708802629025,
+    "particles": 378888.96088156773,
+    "calls": 77025,
+    "arrays": 8946429921157,
+    "matrix": 163721.875,
+}
+
+STEADY_BUDGET_RATIO = 1.5
+GUARD_BUDGET_NS = 50
+STATE_SIZES = [("1KiB", 1024, 32), ("1MiB", 1024 * 1024, 32768), ("100MiB", 100 * 1024 * 1024, 3276800)]
+
+SHIPPED_FLAGS = ["-std=c17", "-O2", "-fPIC", "-shared", "-fvisibility=hidden", "-fno-strict-aliasing",
+                 "-ffp-contract=off", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
+REF_FLAGS = ["-std=c17", "-O2", "-fPIC", "-shared", "-fno-strict-aliasing", "-ffp-contract=off",
+             "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
+HOST_FLAGS = ["-std=c17", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
+HOST_SOURCES = ["guard", "domain", "arena", "reflect", "json", "platform", "host"]
+
+# Text of the shipped header that the benchmark-only variants replace. Each must occur exactly
+# once, so any change to the header fails loudly instead of measuring the wrong thing.
+HEADER_PATCHES = {
+    "overflow": [
+        ("#ifdef AL_PRIVATE_OVERFLOW_BUILTINS\n# define AL_PRIVATE_CHECK_BIN",
+         "#ifndef AL_PRIVATE_OVERFLOW_BUILTINS\n"
+         "# error \"benchmark variant without overflow checks needs the overflow builtins\"\n"
+         "#endif\n"
+         "#ifdef AL_PRIVATE_OVERFLOW_BUILTINS\n# define AL_PRIVATE_CHECK_BIN"),
+        ("    if (__builtin_##OP##_overflow(a, b, &out)) al_trap(ctx, AL_TRAP_INT_OVERFLOW, site); \\\n",
+         "    (void)__builtin_##OP##_overflow(a, b, &out); (void)ctx; (void)site; \\\n"),
+    ],
+    "bounds": [
+        ("    if (i >= n)\n        al_trap(ctx, AL_TRAP_INDEX_OOB, site);\n    return i;\n",
+         "    (void)ctx; (void)n; (void)site;\n    return i;\n"),
+        ("    if (!al_arena_live(a, h))\n        al_trap(ctx, AL_TRAP_STALE_HANDLE, site);\n"
+         "    return al_arena_slot(a, h.index);\n",
+         "    (void)ctx; (void)site;\n    return al_arena_slot(a, h.index);\n"),
+    ],
+}
+
+
+class BenchError(Exception):
+    pass
+
+
+def log(msg):
+    print(f"steady: {msg}", file=sys.stderr, flush=True)
+
+
+def run(cmd, cwd=None, what=None):
+    p = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if p.returncode != 0:
+        raise BenchError(f"{what or cmd[0]} failed (exit {p.returncode}): {' '.join(cmd)}\n"
+                         f"{p.stdout[-2000:]}{p.stderr[-4000:]}")
+    return p.stdout
+
+
+def find_agentlang(arg):
+    if arg:
+        if os.path.isfile(arg) and os.access(arg, os.X_OK):
+            return os.path.abspath(arg)
+        raise BenchError(f"--agentlang {arg} is not an executable file")
+    for cand in [os.environ.get("AGENTLANG"),
+                 os.path.join(REPO, "compiler/target/release/agentlang"),
+                 os.path.join(REPO, "compiler/target/debug/agentlang"),
+                 shutil.which("agentlang")]:
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return os.path.abspath(cand)
+    raise BenchError("no agentlang binary: pass --agentlang PATH, set AGENTLANG, or build compiler/")
+
+
+def pick_cpu():
+    """One CPU for all timed runs: $BENCH_CPU, else the highest-numbered of the allowed CPUs
+    with the highest maximum frequency (on hybrid machines a performance core), so that runs
+    do not migrate between cores of different speeds."""
+    allowed = sorted(os.sched_getaffinity(0))
+    if os.environ.get("BENCH_CPU"):
+        cpu = int(os.environ["BENCH_CPU"])
+        if cpu not in allowed:
+            raise BenchError(f"BENCH_CPU={cpu} is not an allowed CPU")
+        return cpu
+
+    def max_freq(cpu):
+        try:
+            with open(f"/sys/devices/system/cpu/cpu{cpu}/cpufreq/cpuinfo_max_freq") as f:
+                return int(f.read())
+        except (OSError, ValueError):
+            return 0
+    return max(allowed, key=lambda c: (max_freq(c), c))
+
+
+def find_compilers():
+    found = []
+    for cc in ("gcc", "clang"):
+        path = shutil.which(cc)
+        if not path:
+            continue
+        ver = run([path, "-dumpfullversion" if cc == "gcc" else "-dumpversion"], what=cc).strip()
+        found.append((cc, path, f"{cc} {ver}"))
+    if not found:
+        raise BenchError("neither gcc nor clang is installed")
+    return found
+
+
+# ---- Variants ------------------------------------------------------------------------------
+
+def patch_header(text, removes, variant):
+    for check in sorted(removes & HEADER_PATCHES.keys()):
+        for old, new in HEADER_PATCHES[check]:
+            n = text.count(old)
+            if n != 1:
+                raise BenchError(f"variant {variant}: header pattern for {check} occurs {n} times, "
+                                 "expected exactly once (agentlang_rt.h changed?)")
+            text = text.replace(old, new)
+    banner = (f"/* PRIVATE BENCHMARK COPY (bench/steady, variant {variant}): checks compiled out: "
+              f"{', '.join(sorted(removes)) or 'none'}. Never shipped. */\n")
+    return banner + text
+
+
+def classify_polls(lines, name):
+    """Indices of the entry pairs (stack check line) and back-edge polls of generated.c.
+
+    Generated code has exactly two poll shapes: every function entry is the line
+    `al_stack_check(ctx, N);` followed by `al_safepoint(ctx, N);`, and every loop back-edge is
+    `for (;;) {` followed by `al_safepoint(ctx, M);`. Anything else is an error, so a change of
+    the generator cannot silently mis-attribute a check."""
+    entries, backedges, owned = [], [], set()
+    for i, line in enumerate(lines):
+        s = line.strip()
+        nxt = lines[i + 1].strip() if i + 1 < len(lines) else ""
+        if s.startswith("al_stack_check("):
+            if not (s.endswith(");") and nxt.startswith("al_safepoint(ctx, ") and nxt.endswith(");")):
+                raise BenchError(f"{name}: stack check at line {i + 1} is not followed by its entry poll")
+            entries.append(i)
+            owned.add(i + 1)
+        elif s == "for (;;) {":
+            if not (nxt.startswith("al_safepoint(ctx, ") and nxt.endswith(");")):
+                raise BenchError(f"{name}: loop at line {i + 1} does not start with a back-edge poll")
+            backedges.append(i + 1)
+            owned.add(i + 1)
+    for i, line in enumerate(lines):
+        if "al_safepoint(" in line and i not in owned:
+            raise BenchError(f"{name}: safepoint at line {i + 1} is neither an entry nor a back-edge poll")
+        if "al_stack_check(" in line and i not in entries:
+            raise BenchError(f"{name}: unexpected stack check at line {i + 1}")
+    if not entries:
+        raise BenchError(f"{name}: no function entry checks found")
+    return entries, backedges
+
+
+def patch_generated(text, removes, name):
+    lines = text.split("\n")
+    entries, backedges = classify_polls(lines, name)
+    drop = set()
+    if "entry" in removes:
+        for i in entries:
+            drop.update((i, i + 1))
+    if "backedge" in removes:
+        drop.update(backedges)
+    return "\n".join(line for i, line in enumerate(lines) if i not in drop), len(entries), len(backedges)
+
+
+# ---- Statistics ----------------------------------------------------------------------------
+
+def median(xs):
+    return statistics.median(xs)
+
+
+def p95(xs):
+    s = sorted(xs)
+    return s[max(0, math.ceil(0.95 * len(s)) - 1)]
+
+
+def rnd(x, nd=3):
+    return round(x, nd)
+
+
+# ---- Main ----------------------------------------------------------------------------------
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--quick", action="store_true", help="fewer steps and samples, 1 KiB and 1 MiB states")
+    ap.add_argument("--agentlang", help="the agentlang binary (default: $AGENTLANG, compiler/target, PATH)")
+    args = ap.parse_args()
+    t_start = time.monotonic()
+
+    if args.quick:
+        steps, rounds, samples, warmup = 10, 1, 5, 2
+        guard_calls, guard_samples = 200000, 5
+        sizes = [(s, 200 if s[0] == "1KiB" else 30) for s in STATE_SIZES[:2]]
+    else:
+        steps, rounds, samples, warmup = 40, 3, 7, 5
+        guard_calls, guard_samples = 1000000, 9
+        sizes = [(s, {"1KiB": 2000, "1MiB": 200, "100MiB": 10}[s[0]]) for s in STATE_SIZES]
+
+    agentlang = find_agentlang(args.agentlang)
+    compilers = find_compilers()
+    out = os.path.join(os.environ.get("BENCH_BUILD") or os.path.join(REPO, "build", "bench"), "steady")
+    if os.path.isdir(out):
+        shutil.rmtree(out)
+    os.makedirs(out)
+    log(f"agentlang {agentlang}; compilers {', '.join(c[2] for c in compilers)}; build dir {out}")
+
+    # 1. Bundles: generated.c and the header it was generated against.
+    programs = {w: os.path.join(BENCH, "programs", f"{w}.al") for w in WORKLOADS + ["empty"]}
+    tmpl = open(os.path.join(BENCH, "programs", "state.al.tmpl")).read()
+    os.makedirs(os.path.join(out, "src"))
+    for label, _, n in sizes_list(sizes):
+        p = os.path.join(out, "src", f"state_{label}.al")
+        with open(p, "w") as f:
+            f.write(tmpl.replace("{{N}}", str(n)))
+        programs[f"state_{label}"] = p
+
+    def build_bundle(name):
+        bundle = os.path.join(out, "bundles", f"{name}.albundle")
+        run([agentlang, "--json", "build", programs[name], "-o", bundle], what=f"agentlang build {name}")
+        return name, bundle
+
+    jobs = max(2, os.cpu_count() or 2)
+    log(f"building {len(programs)} bundles")
+    with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
+        bundles = dict(ex.map(build_bundle, programs))
+
+    shipped_header = open(os.path.join(RUNTIME, "include", "agentlang_rt.h")).read()
+    for name, bundle in bundles.items():
+        if open(os.path.join(bundle, "agentlang_rt.h")).read() != shipped_header:
+            log(f"warning: {name}: the bundle's agentlang_rt.h differs from runtime/include/agentlang_rt.h")
+
+    # 2. Compile everything: harness, references, cell variants.
+    tasks = []  # (description, cmd, cwd)
+    hosts, refs, cells, poll_counts = {}, {}, {}, {}
+    for cc, path, _ in compilers:
+        host = os.path.join(out, cc, "bench_host")
+        os.makedirs(os.path.dirname(host), exist_ok=True)
+        hosts[cc] = host
+        tasks.append((f"{cc} bench_host", [path] + HOST_FLAGS + ["-I", os.path.join(RUNTIME, "include"),
+                      "-I", os.path.join(BENCH, "ref"), os.path.join(BENCH, "harness", "bench_host.c")] +
+                      [os.path.join(RUNTIME, "src", f"{s}.c") for s in HOST_SOURCES] +
+                      ["-o", host, "-pthread", "-ldl", "-lm"], None))
+        for w in WORKLOADS:
+            so = os.path.join(out, cc, "ref", f"{w}.so")
+            os.makedirs(os.path.dirname(so), exist_ok=True)
+            refs[(cc, w)] = so
+            tasks.append((f"{cc} ref {w}", [path] + REF_FLAGS + ["-I", os.path.join(BENCH, "ref"),
+                          os.path.join(BENCH, "ref", f"{w}.c"), "-o", so], None))
+        cell_sets = [(w, VARIANTS) for w in WORKLOADS] + [("empty", ["checked"])]
+        if cc == compilers[0][0]:
+            cell_sets += [(f"state_{label}", ["checked"]) for label, _, _ in sizes_list(sizes)]
+        for name, variants in cell_sets:
+            gen = open(os.path.join(bundles[name], "generated.c")).read()
+            header = open(os.path.join(bundles[name], "agentlang_rt.h")).read()
+            for v in variants:
+                d = os.path.join(out, cc, "cells", name, v)
+                os.makedirs(d)
+                removes = VARIANT_REMOVES[v]
+                text, ne, nb = patch_generated(gen, removes, f"{name}/{v}")
+                poll_counts[name] = (ne, nb)
+                with open(os.path.join(d, "generated.c"), "w") as f:
+                    f.write(text)
+                with open(os.path.join(d, "agentlang_rt.h"), "w") as f:
+                    f.write(patch_header(header, removes, v) if removes else header)
+                cells[(cc, name, v)] = os.path.join(d, "cell.so")
+                # Quoted includes search the file's own directory first: the private header.
+                tasks.append((f"{cc} {name}/{v}", [path] + SHIPPED_FLAGS + ["generated.c", "-o", "cell.so"], d))
+    log(f"compiling {len(tasks)} objects with {jobs} jobs")
+    with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
+        list(ex.map(lambda t: run(t[1], cwd=t[2], what=t[0]), tasks))
+    for w in WORKLOADS:
+        ne, nb = poll_counts[w]
+        log(f"{w}: {ne} entry checks, {nb} back-edge polls in generated.c")
+    t_built = time.monotonic()
+    cpu = pick_cpu()
+    os.sched_setaffinity(0, {cpu})
+    log(f"timed runs pinned to CPU {cpu}")
+
+    def harness(cc, *argv):
+        text = run([hosts[cc]] + [str(a) for a in argv], what=f"bench_host {argv[0]} {argv[1]}")
+        try:
+            return json.loads(text.strip().splitlines()[-1])
+        except (ValueError, IndexError) as e:
+            raise BenchError(f"bench_host printed no JSON: {text!r}") from e
+
+    # 3. Steady state. Configurations of one workload and compiler run in interleaved rounds so
+    # that a slow drift of the machine affects every variant alike.
+    errors = []
+    steady = []
+    for w in WORKLOADS:
+        for cc, _, cc_name in compilers:
+            configs = [(v, "step", cells[(cc, w, v)]) for v in VARIANTS] + [("c_reference", "ref", refs[(cc, w)])]
+            ns = {c[0]: [] for c in configs}
+            results, finals = {}, {}
+            for r in range(rounds):
+                for key, mode, so in configs:
+                    o = harness(cc, mode, so, "--steps", steps, "--samples", samples, "--warmup", warmup,
+                                "--validate", VALIDATE_STEPS)
+                    if "error" in o:
+                        raise BenchError(f"{w} {cc} {key}: {o['error']}: {o.get('detail', '')}")
+                    ns[key] += o["ns_per_step"]
+                    results.setdefault(key, set()).add(o["result"])
+                    finals.setdefault(key, set()).add(o["result_final"])
+            # Validation before any timing is interpreted.
+            ok = True
+            for key in ns:
+                if results[key] != {EXPECTED[w]}:
+                    errors.append(f"{w} {cc_name} {key}: result {sorted(results[key])} != specified {EXPECTED[w]}")
+                    ok = False
+                if finals[key] != finals["c_reference"] or len(finals[key]) != 1:
+                    errors.append(f"{w} {cc_name} {key}: result after the timed steps {sorted(finals[key])} "
+                                  f"!= C reference {sorted(finals['c_reference'])}")
+                    ok = False
+            med = {k: median(v) for k, v in ns.items()}
+            checked, ref = med["checked"], med["c_reference"]
+            gap = checked - ref
+            share = {}
+            for key, variant in SHARE_KEYS:
+                share[key] = rnd((checked - med[variant]) / gap, 4) if gap else 0.0
+            share["unattributed"] = rnd(1 - sum(share.values()), 4)
+            ratio = checked / ref
+            steady.append({
+                "workload": w, "compiler": cc_name, "steps_per_sample": steps, "samples": rounds * samples,
+                "result": EXPECTED[w], "result_matches_reference": ok,
+                "ns_per_step": {k: rnd(med[k]) for k in VARIANTS + ["c_reference"]},
+                "ratio_vs_c": rnd(ratio, 4), "overhead_share": share,
+                "budget_ratio": STEADY_BUDGET_RATIO, "within_budget": ratio <= STEADY_BUDGET_RATIO,
+            })
+            log(f"{w:9s} {cc_name:14s} ratio {ratio:5.2f}  checked {checked / 1e3:8.1f} us  "
+                f"C {ref / 1e3:8.1f} us  {'ok' if ok else 'MISMATCH'}")
+
+    # 4. Guard cost: guarded calls of the empty step.
+    guard = []
+    for cc, _, cc_name in compilers:
+        o = harness(cc, "guard", cells[(cc, "empty", "checked")], "--calls", guard_calls, "--samples", guard_samples)
+        if "error" in o:
+            raise BenchError(f"guard {cc}: {o['error']}: {o.get('detail', '')}")
+        x = median(o["ns_per_call"])
+        guard.append({"compiler": cc_name, "ns_per_call": rnd(x), "budget_ns": GUARD_BUDGET_NS,
+                      "within_budget": x <= GUARD_BUDGET_NS})
+        log(f"guard {cc_name}: {x:.1f} ns per call")
+
+    # 5. Snapshot clone, with the first compiler (the clone is runtime code).
+    cc0 = compilers[0][0]
+    clone = []
+    for (label, nominal, n), runs in sizes:
+        o = harness(cc0, "clone", cells[(cc0, f"state_{label}", "checked")], "--runs", runs)
+        if "error" in o:
+            raise BenchError(f"clone {label}: {o['error']}: {o.get('detail', '')}")
+        xs = o["clone_ns"]
+        clone.append({"state": label, "state_bytes_nominal": nominal, "elements": n, "runs": runs,
+                      "clone_ns_median": rnd(median(xs)), "clone_ns_p95": rnd(p95(xs)),
+                      "clone_bytes": o["clone_bytes"]})
+        log(f"clone {label}: median {median(xs) / 1e3:.1f} us, {o['clone_bytes']} bytes")
+
+    if errors:
+        raise BenchError(f"validation failed ({len(errors)} mismatches):\n" + "\n".join(errors))
+    log(f"done: build {t_built - t_start:.1f} s, total {time.monotonic() - t_start:.1f} s")
+    print(json.dumps({"steady_state": steady, "guard": guard, "snapshot_clone": clone}))
+
+
+def sizes_list(sizes):
+    return [s for s, _ in sizes]
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BenchError as e:
+        log(f"error: {e}")
+        print(json.dumps({"error": str(e).split("\n")[0], "details": str(e)}))
+        sys.exit(1)

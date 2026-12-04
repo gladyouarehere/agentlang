@@ -1,0 +1,436 @@
+/* bench_host: the in-process measurement harness of the steady-state benchmarks (tk-fe5ae0).
+ *
+ *   bench_host step  CELL.so --steps N --samples K [--warmup W] [--validate V]
+ *   bench_host ref   REF.so  --steps N --samples K [--warmup W] [--validate V]
+ *   bench_host guard CELL.so --calls N --samples K
+ *   bench_host clone CELL.so --runs R
+ *
+ * Adapted from compiler/crates/al-codegen-c/tests/harness/mini_host.c. Everything runs on a
+ * cell thread with a fixed stack mapping (al_host_run_cell_thread), as in the host.
+ *
+ * step:  loads a cell, implements al_host_api_t with the runtime's guard and allocation
+ *        domain, runs init and the invariants under al_guard_run, then exactly V steps
+ *        (default 3) and reads the state field "checksum" (u64 or f64): that is the validated
+ *        "result". Then W warm-up steps and K samples of N steps, each step called through
+ *        al_guard_run with no deadline, exactly as the host's hot path (DESIGN.md §7.2).
+ * ref:   the same protocol for a hand-written C reference (bench/ref/bench_ref.h), whose
+ *        step is called directly through the function pointer the shared object returns.
+ * guard: K samples of N guarded calls of the cell's step (the empty cell): the fixed cost
+ *        of one tick.
+ * clone: runs init, then R times: a fresh allocation domain, the root state allocated in it,
+ *        and al_reflect_clone of the live state timed alone; reports the clone domain's bytes
+ *        (al_domain_bytes) and checks that the clone has the same content as the source.
+ *
+ * Prints exactly one JSON object on stdout, {"error": ...} with exit status 2 on failure. */
+#define _XOPEN_SOURCE 700
+#include "agentlang_guard.h"
+#include "agentlang_host.h"
+#include "agentlang_host_base.h"
+#include "agentlang_mem.h"
+#include "agentlang_platform.h"
+#include "agentlang_reflect.h"
+
+#include "bench_ref.h"
+
+#include <dlfcn.h>
+#include <inttypes.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define DT 0.016
+
+typedef struct {
+    const char *mode, *so_path;
+    unsigned long steps, samples, warmup, validate, runs;
+
+    const al_cell_descriptor_t *d;
+    const bench_ref_t *ref;
+    al_ctx_t ctx;
+    al_ctx_host_t hctx;
+    al_host_api_t api;
+    al_domain_t *domain;
+    al_fnptr_t *imports;
+    void *state;
+    int32_t invariant;
+
+    /* Outcome. */
+    const char *error;
+    char detail[160];
+    char result[64], result_final[64];
+    double *ns;          /* per sample, or per run in clone mode */
+    size_t clone_bytes;
+} bench_t;
+
+static uint64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+
+static al_domain_t *ctx_domain(al_ctx_t *ctx) { return ((al_ctx_host_t *)ctx->host)->domain; }
+
+static void api_arena_init(al_ctx_t *ctx, al_arena_t *a, uint32_t size, uint32_t align)
+{
+    (void)ctx;
+    al_arena_init_in(a, size, align);
+}
+
+static void api_arena_destroy(al_ctx_t *ctx, al_arena_t *a) { al_arena_destroy_in(ctx_domain(ctx), a); }
+
+static al_handle_t api_arena_alloc(al_ctx_t *ctx, al_arena_t *a, const void *elem, uint32_t size, uint32_t site)
+{
+    al_handle_t h;
+    if (!al_arena_alloc_in(ctx_domain(ctx), a, elem, size, &h)) al_guard_trap(ctx, AL_TRAP_OOM, site);
+    return h;
+}
+
+static bool api_arena_free(al_ctx_t *ctx, al_arena_t *a, al_handle_t h)
+{
+    (void)ctx;
+    return al_arena_free_in(a, h);
+}
+
+static void api_arena_clone_shape(al_ctx_t *ctx, const al_arena_t *src, al_arena_t *dst, uint32_t size,
+                                  uint32_t align, uint32_t site)
+{
+    if (!al_arena_clone_shape_in(ctx_domain(ctx), src, dst, size, align)) al_guard_trap(ctx, AL_TRAP_OOM, site);
+}
+
+static void call_init(al_ctx_t *ctx, void *arg)
+{
+    bench_t *b = arg;
+    b->d->init(ctx, b->state);
+}
+
+static void call_step(al_ctx_t *ctx, void *arg)
+{
+    bench_t *b = arg;
+    b->d->step(ctx, b->state, DT);
+}
+
+static void call_invariants(al_ctx_t *ctx, void *arg)
+{
+    bench_t *b = arg;
+    b->invariant = b->d->check_invariants(ctx, b->state);
+}
+
+static bool guarded(bench_t *b, al_guard_t *g, al_guard_fn fn, const char *phase)
+{
+    al_guard_result_t res;
+    al_guard_run(g, fn, b, 0, &res);
+    if (res.kind == AL_GUARD_OK) return true;
+    b->error = "trap";
+    const al_trap_site_t *s = res.site < b->d->trap_site_count ? &b->d->trap_sites[res.site] : NULL;
+    snprintf(b->detail, sizeof b->detail, "%s in %s at %s:%u:%u", al_trap_name(res.code), phase,
+             s ? s->fn : "?", s ? s->line : 0, s ? s->col : 0);
+    return false;
+}
+
+static void format_u64(char *buf, size_t n, uint64_t v) { snprintf(buf, n, "%" PRIu64, v); }
+
+static void format_f64(char *buf, size_t n, double v)
+{
+    if (isfinite(v)) snprintf(buf, n, "%.17g", v);
+    else snprintf(buf, n, "null");
+}
+
+/* The state's "checksum" field, formatted as a JSON number. */
+static bool cell_result(bench_t *b, char *buf, size_t n)
+{
+    const al_type_desc_t *st = &b->d->types[b->d->state_type];
+    if (st->kind != AL_K_STRUCT) return false;
+    for (uint32_t i = 0; i < st->count; i++) {
+        const al_field_desc_t *f = &st->fields[i];
+        if (strcmp(f->name, "checksum") != 0) continue;
+        const unsigned char *p = (const unsigned char *)b->state + f->offset;
+        uint32_t kind = b->d->types[f->type].kind;
+        if (kind == AL_K_U64) {
+            uint64_t v;
+            memcpy(&v, p, sizeof v);
+            format_u64(buf, n, v);
+            return true;
+        }
+        if (kind == AL_K_F64) {
+            double v;
+            memcpy(&v, p, sizeof v);
+            format_f64(buf, n, v);
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+static void ref_result(bench_t *b, char *buf, size_t n)
+{
+    if (b->ref->result_kind == BENCH_RESULT_U64) format_u64(buf, n, b->ref->result_u64(b->state));
+    else format_f64(buf, n, b->ref->result_f64(b->state));
+}
+
+/* ---- Content digest of a state (clone validation) ------------------------------------ */
+
+static uint64_t fnv(uint64_t h, const void *p, size_t n)
+{
+    const unsigned char *c = p;
+    for (size_t i = 0; i < n; i++) h = (h ^ c[i]) * UINT64_C(1099511628211);
+    return h;
+}
+
+/* Values field by field (no padding), arenas by their counts and used slots, never by the
+ * buffer addresses, so a correct clone has the digest of its source. */
+static uint64_t digest(uint64_t h, const al_type_desc_t *types, uint32_t type, const unsigned char *p)
+{
+    const al_type_desc_t *t = &types[type];
+    switch (t->kind) {
+    case AL_K_ARENA: {
+        const al_arena_t *a = (const al_arena_t *)(const void *)p;
+        h = fnv(h, &a->high, sizeof a->high);
+        h = fnv(h, &a->len, sizeof a->len);
+        h = fnv(h, &a->free_head, sizeof a->free_head);
+        if (a->high) {
+            h = fnv(h, a->slots, (size_t)a->high * a->stride);
+            h = fnv(h, a->gens, (size_t)a->high * sizeof(uint32_t));
+        }
+        return h;
+    }
+    case AL_K_STRUCT:
+        for (uint32_t i = 0; i < t->count; i++) h = digest(h, types, t->fields[i].type, p + t->fields[i].offset);
+        return h;
+    case AL_K_ARRAY:
+        for (uint32_t i = 0; i < t->count; i++) h = digest(h, types, t->elem, p + (size_t)i * types[t->elem].size);
+        return h;
+    case AL_K_OPTION:
+        h = fnv(h, p, 1);
+        return *p ? digest(h, types, t->elem, p + t->payload_offset) : h;
+    default:
+        return fnv(h, p, t->size);
+    }
+}
+
+/* ---- Modes ------------------------------------------------------------------------------ */
+
+static void time_steps(bench_t *b, al_guard_t *g)
+{
+    for (unsigned long w = 0; w < b->warmup; w++) {
+        if (!g) b->ref->step(b->state, DT);
+        else if (!guarded(b, g, call_step, "warm-up step")) return;
+    }
+    for (unsigned long k = 0; k < b->samples; k++) {
+        uint64_t t0 = now_ns();
+        if (g) {
+            for (unsigned long n = 0; n < b->steps; n++)
+                if (!guarded(b, g, call_step, "timed step")) return;
+        } else {
+            for (unsigned long n = 0; n < b->steps; n++) b->ref->step(b->state, DT);
+        }
+        b->ns[k] = (double)(now_ns() - t0) / (double)b->steps;
+    }
+}
+
+static bool cell_start(bench_t *b, al_guard_t *g)
+{
+    const al_type_desc_t *st = &b->d->types[b->d->state_type];
+    b->state = al_domain_alloc(b->domain, st->size, st->align);
+    if (!b->state) {
+        b->error = "cannot allocate the state";
+        return false;
+    }
+    memset(b->state, 0, st->size);
+    if (!guarded(b, g, call_init, "init") || !guarded(b, g, call_invariants, "invariants")) return false;
+    if (b->invariant >= 0) {
+        b->error = "invariant violated after init";
+        return false;
+    }
+    return true;
+}
+
+static void cell_mode(bench_t *b, al_guard_t *g)
+{
+    if (!cell_start(b, g)) return;
+    if (!strcmp(b->mode, "guard")) {
+        for (unsigned long k = 0; k < b->samples; k++) {
+            uint64_t t0 = now_ns();
+            for (unsigned long n = 0; n < b->steps; n++)
+                if (!guarded(b, g, call_step, "guarded call")) return;
+            b->ns[k] = (double)(now_ns() - t0) / (double)b->steps;
+        }
+        return;
+    }
+    if (!strcmp(b->mode, "clone")) {
+        const al_type_desc_t *types = b->d->types;
+        uint32_t root = b->d->state_type;
+        uint64_t want = digest(UINT64_C(14695981039346656037), types, root, b->state);
+        for (unsigned long r = 0; r < b->runs; r++) {
+            al_domain_t *dom = al_domain_create(0);
+            void *dst = dom ? al_domain_alloc(dom, types[root].size, types[root].align) : NULL;
+            if (!dst) {
+                b->error = "cannot allocate the clone domain";
+                al_domain_destroy(dom);
+                return;
+            }
+            uint64_t t0 = now_ns();
+            bool ok = al_reflect_clone(types, root, b->state, dst, dom);
+            b->ns[r] = (double)(now_ns() - t0);
+            if (ok && r == 0 && digest(UINT64_C(14695981039346656037), types, root, dst) != want) {
+                b->error = "the clone differs from its source";
+                ok = false;
+            } else if (!ok) {
+                b->error = "al_reflect_clone failed";
+            }
+            b->clone_bytes = al_domain_bytes(dom);
+            al_domain_destroy(dom);
+            if (!ok) return;
+        }
+        return;
+    }
+    for (unsigned long v = 0; v < b->validate; v++)
+        if (!guarded(b, g, call_step, "validation step")) return;
+    if (!cell_result(b, b->result, sizeof b->result)) {
+        b->error = "the state has no u64 or f64 field named checksum";
+        return;
+    }
+    time_steps(b, g);
+    if (!b->error) cell_result(b, b->result_final, sizeof b->result_final);
+}
+
+static void ref_mode(bench_t *b)
+{
+    size_t size = (b->ref->state_size + 63) / 64 * 64;
+    b->state = aligned_alloc(64, size);
+    if (!b->state) {
+        b->error = "cannot allocate the reference state";
+        return;
+    }
+    memset(b->state, 0, size);
+    b->ref->init(b->state);
+    for (unsigned long v = 0; v < b->validate; v++) b->ref->step(b->state, DT);
+    ref_result(b, b->result, sizeof b->result);
+    time_steps(b, NULL);
+    ref_result(b, b->result_final, sizeof b->result_final);
+}
+
+static void *bench_thread(void *arg)
+{
+    bench_t *b = arg;
+    if (b->ref) {
+        ref_mode(b);
+        return NULL;
+    }
+    al_guard_t *g = al_guard_create(&b->ctx, 0);
+    if (!g) {
+        b->error = "cannot arm the guard";
+        return NULL;
+    }
+    cell_mode(b, g);
+    al_guard_destroy(g);
+    return NULL;
+}
+
+static int fail(const char *message, const char *detail)
+{
+    /* Messages and details never contain quotes or backslashes. */
+    printf("{\"error\":\"%s\",\"detail\":\"%s\"}\n", message, detail ? detail : "");
+    return 2;
+}
+
+static bool load_cell(bench_t *b, void *dl, const char **why)
+{
+    const al_cell_descriptor_t *(*describe)(void);
+    *(void **)&describe = dlsym(dl, AL_CELL_DESCRIBE_SYMBOL);
+    if (!describe) return *why = "no " AL_CELL_DESCRIBE_SYMBOL, false;
+    b->d = describe();
+    if (!b->d || b->d->abi_version != AL_RT_ABI_VERSION || b->d->descriptor_size != sizeof(al_cell_descriptor_t))
+        return *why = "descriptor mismatch", false;
+    b->imports = calloc(b->d->import_count ? b->d->import_count : 1, sizeof(al_fnptr_t));
+    al_platform_error_t perr = {0};
+    /* The benchmark grants exactly the capabilities the cell declares. */
+    if (!b->imports || !al_platform_resolve(b->d->imports, b->d->import_count, b->d->caps, b->d->cap_count,
+                                            b->imports, &perr))
+        return *why = perr.code ? perr.code : "import allocation", false;
+    if (!(b->domain = al_domain_create(0))) return *why = "domain allocation", false;
+    b->api = (al_host_api_t){
+        .abi_version = AL_RT_ABI_VERSION, .api_size = sizeof(al_host_api_t),
+        .trap = al_guard_trap, .safepoint = al_guard_safepoint,
+        .arena_init = api_arena_init, .arena_destroy = api_arena_destroy,
+        .arena_alloc = api_arena_alloc, .arena_free = api_arena_free,
+        .arena_clone_shape = api_arena_clone_shape,
+    };
+    b->ctx.api = &b->api;
+    atomic_init(&b->ctx.poll, 0);
+    b->ctx.imports = b->imports;
+    b->ctx.host = &b->hctx;
+    b->hctx.domain = b->domain;
+    return true;
+}
+
+static void print_ns(const double *v, size_t n)
+{
+    putchar('[');
+    for (size_t i = 0; i < n; i++) printf("%s%.3f", i ? "," : "", v[i]);
+    putchar(']');
+}
+
+int main(int argc, char **argv)
+{
+    static const char usage[] = "bench_host step|ref|guard|clone SO [--steps N] [--calls N] [--samples K] "
+                                "[--warmup W] [--validate V] [--runs R]";
+    bench_t b = {.steps = 10, .samples = 5, .warmup = 2, .validate = 3, .runs = 5, .invariant = -1};
+    if (argc < 3) return fail("usage", usage);
+    b.mode = argv[1];
+    b.so_path = argv[2];
+    for (int i = 3; i < argc; i++) {
+        const char *a = argv[i];
+        if (i + 1 >= argc) return fail("usage", a);
+        unsigned long v = strtoul(argv[++i], NULL, 10);
+        if (!strcmp(a, "--steps") || !strcmp(a, "--calls")) b.steps = v;
+        else if (!strcmp(a, "--samples")) b.samples = v;
+        else if (!strcmp(a, "--warmup")) b.warmup = v;
+        else if (!strcmp(a, "--validate")) b.validate = v;
+        else if (!strcmp(a, "--runs")) b.runs = v;
+        else return fail("usage", a);
+    }
+    bool is_ref = !strcmp(b.mode, "ref"), is_clone = !strcmp(b.mode, "clone");
+    if (!is_ref && !is_clone && strcmp(b.mode, "step") && strcmp(b.mode, "guard")) return fail("usage", usage);
+    if (!b.steps || !b.samples || !b.runs) return fail("usage", "counts must be positive");
+    size_t n_ns = is_clone ? b.runs : b.samples;
+    if (!(b.ns = calloc(n_ns, sizeof(double)))) return fail("alloc", "samples");
+
+    void *dl = dlopen(b.so_path, RTLD_NOW | RTLD_LOCAL);
+    if (!dl) return fail("dlopen", "cannot load the shared object");
+    const char *why = NULL;
+    if (is_ref) {
+        const bench_ref_t *(*describe)(void);
+        *(void **)&describe = dlsym(dl, BENCH_REF_SYMBOL);
+        if (!describe || !(b.ref = describe())) return fail("dlsym", BENCH_REF_SYMBOL);
+    } else if (!load_cell(&b, dl, &why)) {
+        return fail("load", why);
+    }
+
+    int rc = al_host_run_cell_thread(0, bench_thread, &b, NULL);
+    if (rc) return fail("thread", strerror(rc));
+    if (b.error) return fail(b.error, b.detail);
+
+    printf("{\"mode\":\"%s\"", b.mode);
+    if (is_clone) {
+        printf(",\"runs\":%lu,\"clone_bytes\":%zu,\"clone_ns\":", b.runs, b.clone_bytes);
+        print_ns(b.ns, n_ns);
+    } else if (!strcmp(b.mode, "guard")) {
+        printf(",\"calls\":%lu,\"samples\":%lu,\"ns_per_call\":", b.steps, b.samples);
+        print_ns(b.ns, n_ns);
+    } else {
+        printf(",\"steps\":%lu,\"samples\":%lu,\"validate_steps\":%lu,\"result\":%s,\"result_final\":%s,"
+               "\"ns_per_step\":", b.steps, b.samples, b.validate, b.result, b.result_final);
+        print_ns(b.ns, n_ns);
+    }
+    printf("}\n");
+    if (b.domain) al_domain_destroy(b.domain);
+    free(b.imports);
+    free(b.ns);
+    if (b.ref) free(b.state);
+    dlclose(dl);
+    return 0;
+}
