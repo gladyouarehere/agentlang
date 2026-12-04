@@ -9,16 +9,20 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
 | [tk-f32a0c](.tickets/tk-f32a0c.md) | open | high | task | Requalify the v0.1 release candidate at one post-fix commit |  |
-| [tk-0355a2](.tickets/tk-0355a2.md) | open | low | idea | &#91;v0.2&#93; Content-addressed object cache for incremental patch builds |  |
-| [tk-19b2b0](.tickets/tk-19b2b0.md) | open | low | idea | &#91;v0.2&#93; Language: modules, generics &#38; second-class closures |  |
-| [tk-549aab](.tickets/tk-549aab.md) | open | low | idea | &#91;v0.2&#93; Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |
-| [tk-60de4e](.tickets/tk-60de4e.md) | open | low | idea | &#91;v0.2&#93; MCP server exposing the control plane to agent harnesses |  |
-| [tk-8ac186](.tickets/tk-8ac186.md) | open | low | idea | &#91;v0.2&#93; Language: Vec&#60;T&#62;, String &#38; second-class slices |  |
-| [tk-92844c](.tickets/tk-92844c.md) | open | low | idea | &#91;v0.2&#93; agentlangd supervisor: trusted verification, operator grants &#38; restart policy |  |
-| [tk-955a52](.tickets/tk-955a52.md) | open | low | idea | &#91;v0.2&#93; Native capability providers &#38; host-owned resource handles (SDL3 / Wayland / sockets) |  |
-| [tk-c10e10](.tickets/tk-c10e10.md) | open | low | idea | &#91;v0.2&#93; Host self-upgrade via checkpoint + re-exec |  |
-| [tk-ef6eae](.tickets/tk-ef6eae.md) | open | low | idea | &#91;v0.2&#93; Language: payload-carrying enums &#38; full pattern matching |  |
-| [tk-f05561](.tickets/tk-f05561.md) | open | low | idea | &#91;v0.2&#93; Deterministic record/replay &#38; shadow probation |  |
+| [tk-311f07](.tickets/tk-311f07.md) | open | high | task | &#91;v0.2 S1&#93; Persist exact proposals, decisions and receipts without a second cell-store writer |  |
+| [tk-34b36b](.tickets/tk-34b36b.md) | open | high | task | &#91;v0.2 S1&#93; Verify and build seed or patch source inside a disposable worker |  |
+| [tk-3b0a05](.tickets/tk-3b0a05.md) | open | high | task | &#91;v0.2 S2&#93; Bootstrap and monitor the private host and its managed store |  |
+| [tk-ccd1a2](.tickets/tk-ccd1a2.md) | open | high | task | &#91;v0.2 S2&#93; Confine the entire managed verification and native-build job |  |
+| [tk-f12c03](.tickets/tk-f12c03.md) | open | high | task | &#91;v0.2 S0&#93; Implement the managed wire contract and proposal identity |  |
+| [tk-fe4fe6](.tickets/tk-fe4fe6.md) | open | high | task | &#91;v0.2 S0&#93; Run a managed host on an inherited stream without publishing a socket |  |
+| [tk-160b7e](.tickets/tk-160b7e.md) | open | high | task | &#91;v0.2 S5&#93; Reconcile interrupted submissions and restore acknowledged state without replay |  |
+| [tk-718612](.tickets/tk-718612.md) | open | high | task | &#91;v0.2 S4&#93; Enforce durable, proposal-scoped operator approval and denial |  |
+| [tk-76f647](.tickets/tk-76f647.md) | open | high | task | &#91;v0.2 S6&#93; Prove the managed release boundary and recovery in real processes |  |
+| [tk-e8b7d7](.tickets/tk-e8b7d7.md) | open | high | task | &#91;v0.2 S3&#93; Run the single-cell supervisor and commit ordinary source patches |  |
+| [tk-f2c1f7](.tickets/tk-f2c1f7.md) | open | high | task | &#91;v0.2 S7&#93; Qualify and document the integrated v0.2 release candidate |  |
+| [tk-0ddeef](.tickets/tk-0ddeef.md) | open | medium | task | &#91;v0.2 S1&#93; Add explicit agent and operator clients with truthful JSON outcomes |  |
+| [tk-b416bf](.tickets/tk-b416bf.md) | open | medium | task | &#91;v0.2 S0&#93; Model approval, same-hash repairs and lost replies against durable outcomes |  |
+| [tk-cce88b](.tickets/tk-cce88b.md) | open | medium | task | &#91;v0.2 S5&#93; Ship a runnable two-principal demo and agent/operator runbook |  |
 
 ## Closed tickets
 
@@ -167,6 +171,16 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-51f6c4](.tickets/tk-51f6c4.md) | cancelled | medium | bug | Refresh bench/latency/Cargo.lock after al-ir gained serde&#95;stacker |  |
 | [tk-b73f7a](.tickets/tk-b73f7a.md) | done | medium | bug | Honor the CLI end-of-options marker for global flags |  |
 | [tk-a3a566](.tickets/tk-a3a566.md) | done | medium | bug | Resolve an explicit socket path without scanning the runtime directory |  |
+| [tk-0355a2](.tickets/tk-0355a2.md) | cancelled | low | idea | Content-addressed object cache for incremental patch builds |  |
+| [tk-19b2b0](.tickets/tk-19b2b0.md) | cancelled | low | idea | Language: modules, generics &#38; second-class closures |  |
+| [tk-549aab](.tickets/tk-549aab.md) | cancelled | low | idea | Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |
+| [tk-60de4e](.tickets/tk-60de4e.md) | cancelled | low | idea | MCP server exposing the control plane to agent harnesses |  |
+| [tk-8ac186](.tickets/tk-8ac186.md) | cancelled | low | idea | Language: Vec&#60;T&#62;, String &#38; second-class slices |  |
+| [tk-92844c](.tickets/tk-92844c.md) | cancelled | low | idea | agentlangd supervisor: trusted verification, operator grants &#38; restart policy |  |
+| [tk-955a52](.tickets/tk-955a52.md) | cancelled | low | idea | Native capability providers &#38; host-owned resource handles (SDL3 / Wayland / sockets) |  |
+| [tk-c10e10](.tickets/tk-c10e10.md) | cancelled | low | idea | Host self-upgrade via checkpoint + re-exec |  |
+| [tk-ef6eae](.tickets/tk-ef6eae.md) | cancelled | low | idea | Language: payload-carrying enums &#38; full pattern matching |  |
+| [tk-f05561](.tickets/tk-f05561.md) | cancelled | low | idea | Deterministic record/replay &#38; shadow probation |  |
 | [tk-35cb33](.tickets/tk-35cb33.md) | done | low | bug | Remove the unneeded mut in compiler/crates/al-cli/tests/cli.rs |  |
 | [tk-dcffa5](.tickets/tk-dcffa5.md) | done | low | bug | test&#95;guard: test&#95;fast&#95;path CPU-time bound fails under ASan on a loaded machine |  |
 | [tk-69f0da](.tickets/tk-69f0da.md) | done | low | task | Spec: state the unit of the history entry timestamp (DESIGN.md §7.6, §8.2) |  |

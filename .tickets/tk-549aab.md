@@ -1,13 +1,14 @@
 ---
 id: tk-549aab
 type: idea
-status: open
+status: cancelled
 priority: low
-title: [v0.2] Multi-cell systems: interfaces, in-state mailboxes & atomic patch sets
+title: Multi-cell systems: interfaces, in-state mailboxes & atomic patch sets
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-03T16:37:04Z
+updated_at: 2026-12-04T19:52:22Z
 created_by: design-review
-tags: v0.2, multi-cell, design
+tags: multi-cell, design, idea-archive, unscheduled
+depends_on:
 ---
 
 ## Goal
@@ -40,3 +41,5 @@ A two-cell demo (simulation + renderer stub) where the message type between them
 - 2026-12-03T01:47:05Z [design-review] updated
 - 2026-12-03T05:07:02Z [design-review] updated
 - 2026-12-03T16:37:04Z [codex] updated
+- 2026-12-04T19:52:22Z [release-planning] updated
+- 2026-12-04T19:52:22Z [release-planning] cancel: Moved to the unversioned idea pool in DESIGN.md §10. Cancelled as an implementation assignment, not rejected as an idea. Preserve this sketch and its acceptance notes; schedule only after a design amendment and real task dependencies.
