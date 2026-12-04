@@ -49,6 +49,7 @@
 #define IR_F2 H64("f2f2f2f2")   /* base F1: migrates to points with y */
 #define IR_F3 H64("f3f3f3f3")   /* base F1: migration traps */
 #define IR_F4 H64("f4f4f4f4")   /* base F1: migration never ends */
+#define IR_F4F H64("f4f4f4ff")  /* base F1: migration spins without safepoints */
 #define IR_F5 H64("f5f5f5f5")   /* base F1: migration violates an invariant */
 #define IR_F6 H64("f6f6f6f6")   /* base F1: migration allocates a lot */
 #define IR_F7 H64("f7f7f7f7")   /* base F1: step allocates a local arena, then traps */
@@ -377,6 +378,7 @@ const al_cell_descriptor_t *al_cell_describe(void)
 #define FMIG_SLOW 3
 #define FMIG_NEG 4
 #define FMIG_BIG 5
+#define FMIG_FORCED 6
 
 #ifndef FLOCK_BASE
 #define FLOCK_BASE NULL
@@ -589,7 +591,11 @@ static void al_ce_5_flock_destroy(al_ctx_t *ctx, void *state)
 /* Arena<P1> -> Arena<P2> keeps slot indices, generations and the free list (§4.9). */
 static void al_mg_flock(al_ctx_t *ctx, const void *old_state, void *new_state)
 {
+#if FLOCK_MIGRATE == FMIG_FORCED
+    al_stack_check(ctx, FS_MIG);
+#else
     AL_ENTER(ctx, FS_MIG);
+#endif
     const al_t_State1 *v_old = old_state;
     al_t_State2 *v_new = new_state;
     ctx->api->arena_clone_shape(ctx, &v_old->f_items, &v_new->f_items, sizeof(al_t_P2),
@@ -598,6 +604,8 @@ static void al_mg_flock(al_ctx_t *ctx, const void *old_state, void *new_state)
     al_trap(ctx, AL_TRAP_UNWRAP_NONE, FS_MIG_UNWRAP);
 #elif FLOCK_MIGRATE == FMIG_SLOW
     for (;;) al_safepoint(ctx, FS_MIG_LOOP);
+#elif FLOCK_MIGRATE == FMIG_FORCED
+    for (;;) {} /* no safepoint: only the forced backstop can stop this */
 #endif
     int64_t v_total = 0;
     for (uint32_t v_i = 0; v_i < v_old->f_items.high; v_i = al_add_u32(ctx, v_i, 1, FS_MIG_LOOP)) {
