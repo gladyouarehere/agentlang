@@ -1006,6 +1006,45 @@ static void test_exec(void)
     close_session(&se);
 }
 
+static void expect_history_summary(al_host_t *h, size_t entries, size_t retained)
+{
+    reply_t history = call(h, "history", NULL);
+    EXPECT(history, ok(&history) && count(&history, "result.entries") == entries);
+    int64_t last_seq = num(&history, P("result.entries[%zu].seq", entries - 1));
+    drop(&history);
+
+    reply_t inspect = call(h, "inspect", "{\"brief\":true}");
+    EXPECT(inspect, ok(&inspect) && num(&inspect, "result.history.entries") == (int64_t)entries &&
+                    num(&inspect, "result.history.last_seq") == last_seq &&
+                    count(&inspect, "result.history.ring") == retained);
+    drop(&inspect);
+}
+
+static void test_history_summary(void)
+{
+    path_t store = new_dir("history-summary");
+    session_t se;
+    open_ok(&se, store.p, &(launch_t){.cell = "unit_cell", .unit = true});
+    expect_history_summary(se.h, 1, 0);
+    patch_ok(se.h, "unit_cell_next", UNIT_IR2, UNIT_IR1, 0);
+    expect_history_summary(se.h, 2, 1);
+    reply_t r = exec_unit(se.h, "unit_exec");
+    expect_ok(&r);
+    drop(&r);
+    expect_history_summary(se.h, 3, 1);
+    r = patch(se.h, "unit_cell_next", UNIT_IR2, UNIT_IR1, 0);
+    expect_error(&r, "E_PATCH_STALE_BASE");
+    drop(&r);
+    expect_history_summary(se.h, 4, 1);
+    checkpoint_ok(se.h, 0);
+    expect_history_summary(se.h, 4, 1);
+    crash_session(&se);
+
+    open_ok(&se, store.p, &(launch_t){.restore = true});
+    expect_history_summary(se.h, 4, 0);
+    close_session(&se);
+}
+
 /* ---- 7. The publication table (DESIGN.md §7.8) --------------------------------------- */
 
 static void uncertain_commit(const char *point, int mode, bool survives)
@@ -3343,6 +3382,7 @@ static void *cell_main(void *arg)
         {"replay", test_replay}, {"rollbacks", test_rollbacks}, {"snapshot_rollback", test_snapshot_rollback},
         {"replay_oom", test_replay_oom},
         {"exec", test_exec}, {"exec_publication", test_exec_publication},
+        {"history_summary", test_history_summary},
         {"publication_faults", test_publication_faults},
         {"root_commit_fault", test_root_commit_fault},
         {"corrupt_journal", test_corrupt_journal}, {"open_errors", test_open_errors},
