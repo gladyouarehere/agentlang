@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define CHECK(cond) do { if (!(cond)) { \
@@ -297,14 +298,24 @@ static void typed_eval(test_host_t *t, int64_t amount)
     unchanged(t, before);
 }
 
-static void fault(test_host_t *t, bool exec, const char *code, const char *trap, bool short_deadline)
+static uint64_t now_ns(void)
+{
+    struct timespec ts;
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &ts) == 0);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+/* Runs a failing unit and returns the wall-clock time of the request in nanoseconds. */
+static uint64_t fault(test_host_t *t, bool exec, const char *code, const char *trap, bool short_deadline)
 {
     state_copy_t before = save(t);
     const unit_state_t *root = live(t);
     unsigned logs = t->logs;
     const char *method = exec ? "exec" : "eval";
+    uint64_t begin = now_ns();
     reply_t r = unit(t, method, exec ? "unit_exec" : "unit_eval", UNIT_IR2,
                      short_deadline ? ",\"deadline_ms\":25" : "");
+    uint64_t elapsed = now_ns() - begin;
     error_is(&r, code);
     if (exec) {
         EXPECT(&r, flag(&r, "error.details.restored"));
@@ -327,6 +338,7 @@ static void fault(test_host_t *t, bool exec, const char *code, const char *trap,
     drop(&r);
     CHECK(t->logs == logs + (unsigned)exec);
     unchanged(t, before);
+    return elapsed;
 }
 
 /* The same refusal table for exec and eval (DESIGN.md §8.2): every gate refuses
@@ -440,6 +452,34 @@ static void test_units(void)
     stop(&t);
 }
 
+/* Unit deadlines by elapsed time (DESIGN.md §8.2: `deadline_ms` defaults to 200 for
+ * eval and exec; §7.4: the watchdog stops the endless loop at its next safepoint).
+ * The endless units (amount % 4 == 2) must stop after no less than the 200 ms default
+ * and well within 2 s, and a `deadline_ms: 25` override must stop them well before
+ * the default could. A failed eval or exec leaves the state as it was, so the same
+ * state drives all four runs. */
+static void test_unit_deadlines(void)
+{
+    static const uint64_t ms = 1000000u;
+    test_host_t t = {0};
+    start(&t, "unit_cell", 0);
+    patch(&t, "unit_cell_next", UNIT_IR2, UNIT_IR1);
+    step(&t, 5);
+    step(&t, 6);
+    for (int exec = 0; exec < 2; ++exec) {
+        const char *code = exec ? "E_EXEC_TIMEOUT" : "E_EVAL_TIMEOUT";
+        uint64_t dflt = fault(&t, exec, code, "TRAP_DEADLINE", false);
+        uint64_t brief = fault(&t, exec, code, "TRAP_DEADLINE", true);
+        fprintf(stderr, "unit deadlines: %s default %.1f ms, deadline_ms 25 %.1f ms\n",
+                exec ? "exec" : "eval", (double)dflt / (double)ms, (double)brief / (double)ms);
+        CHECK(dflt >= 200 * ms && dflt < 2000 * ms);
+        CHECK(brief < 150 * ms);
+    }
+    CHECK(t.logs == 2 && t.exec_entries == 0 && live(&t)->amount == 6);
+    step(&t, 7);
+    stop(&t);
+}
+
 static void test_quota(void)
 {
     test_host_t t = {0};
@@ -477,6 +517,7 @@ static void *run(void *arg)
 {
     (void)arg;
     test_units();
+    test_unit_deadlines();
     test_quota();
     test_invalid_state();
     return NULL;
