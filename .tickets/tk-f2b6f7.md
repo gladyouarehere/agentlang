@@ -5,7 +5,6 @@ status: done
 priority: high
 title: Use scalar return ABI for an enum-root cell initializer
 created_at: 2026-12-04T07:05:12Z
-updated_at: 2026-12-04T07:18:43Z
 updated_at: 2026-12-04T09:11:03Z
 created_by: codex
 tags: v0.1-audit, implementation, pre-v0.2
@@ -37,5 +36,7 @@ Closed tk-dd0085, tk-b077e4, tk-a7eccc.
 - 2026-12-04T07:05:12Z [codex] created
 - 2026-12-04T07:11:56Z [codex] updated
 - 2026-12-04T07:18:43Z [codex] note: Additional f4a3ccd audit evidence: Direct CLI probe: a two-variant enum-root cell initializing the nonzero variant passed check (exit 0) and failed build with E_CC_FAILED (exit 1). The only verifier diagnostic was W_UNUSED_PARAM.
+- 2026-12-04T08:26:53Z [codex-592913] claimed (ttl=45m, pid=592913)
+- 2026-12-04T08:31:28Z [codex-592913] release: Implementation and regression test are committed on the retained local branch agent/tk-f2b6f7-592913 at ac83a127a7. make test-compiler passed, including enum_root_init_and_step with gcc and clang and the aggregate descriptor tests. Author and committer verified. Push to origin blocked: remote closed SSH on port 22 over IPv6 and IPv4. Resume by pushing the existing branch and closing this ticket; no reimplementation needed.
 - 2026-12-04T09:06:50Z [codex] claimed (ttl=45m, pid=686428)
 - 2026-12-04T09:11:03Z [codex] done: Implemented in 588b056e4c (agent/enum-init-686428). Enum init returns by value; aggregate init still writes into the output slot. make test-compiler passed, including the Ready -> Active regression with GCC and Clang at -O0/-O2, the sanitized corpus, and aggregate descriptor probes.
