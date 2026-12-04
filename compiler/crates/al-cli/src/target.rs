@@ -116,34 +116,33 @@ fn listing(scan: &Scan) -> Value {
 
 /// Resolves a cell name, `<name>-<pid>`, a pid, or a socket path to one live process.
 pub fn resolve(ctx: &Ctx, target: &str) -> Result<Process, Failure> {
-    let not_found = |scan: &Scan, why: &str| Failure::new(EXIT_TARGET, "E_TARGET_NOT_FOUND",
+    let not_found = |dir: &Path, running: Value, why: &str| Failure::new(EXIT_TARGET, "E_TARGET_NOT_FOUND",
         format!("no running process matches {target:?}{why}"),
-        json!({"target": target, "runtime_dir": scan.dir, "running": listing(scan)}));
+        json!({"target": target, "runtime_dir": dir, "running": running}));
     if target.is_empty() {
         return Err(Failure::usage("the target must not be empty", "<target>: cell name, <name>-<pid>, pid or socket path"));
     }
-    let scan = scan(ctx)?;
     if target.contains('/') || target.ends_with(".sock") {
         let path = Path::new(target);
         let path = if path.is_absolute() { path.to_path_buf() } else {
             std::env::current_dir().map(|c| c.join(path)).unwrap_or_else(|_| path.to_path_buf())
         };
-        if let Some(p) = scan.live.iter().find(|p| p.socket == path) { return Ok(p.clone()); }
-        if !path.exists() { return Err(not_found(&scan, " (no such socket)")); }
+        if !path.exists() { return Err(not_found(&runtime_dir(ctx), json!([]), " (no such socket)")); }
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         let (cell, pid) = split_id(stem).unwrap_or((stem, 0));
         return Ok(Process { pid, cell_name: cell.to_string(), socket: path, sidecar: None, sidecar_json: Value::Null });
     }
+    let scan = scan(ctx)?;
     if target.bytes().all(|b| b.is_ascii_digit()) {
         return match scan.live.iter().find(|p| p.pid.to_string() == target) {
             Some(p) => Ok(p.clone()),
-            None => Err(not_found(&scan, "")),
+            None => Err(not_found(&scan.dir, listing(&scan), "")),
         };
     }
     if let Some(p) = scan.live.iter().find(|p| p.id() == target) { return Ok(p.clone()); }
     let matches: Vec<&Process> = scan.live.iter().filter(|p| p.cell_name == target).collect();
     match matches.as_slice() {
-        [] => Err(not_found(&scan, "")),
+        [] => Err(not_found(&scan.dir, listing(&scan), "")),
         [p] => Ok((*p).clone()),
         many => Err(Failure::new(EXIT_TARGET, "E_TARGET_AMBIGUOUS",
             format!("{} processes run cell {target:?}; name one as <name>-<pid>", many.len()),

@@ -811,6 +811,26 @@ fn tick_fault_exits_4_with_completed_steps() {
 }
 
 #[test]
+fn target_resolution_skips_discovery_for_socket_paths() {
+    let t = Tmp::new("socket-path");
+    let socket = scripted_host(&t, "direct", Box::new(|method, _| {
+        assert_eq!(method, "inspect");
+        ok(json!({"status": "paused"}))
+    }));
+    let not_dir = t.write("not-a-directory", "");
+    let dir = not_dir.to_str().unwrap();
+    let relative = socket.strip_prefix(&t.dir).unwrap();
+    for path in [&*socket, relative] {
+        let v = t.json(&["inspect", path.to_str().unwrap(), "--socket-dir", dir], 0);
+        assert_eq!(v["result"]["status"], json!("paused"));
+    }
+    let missing = t.json(&["inspect", "rt/missing.sock", "--socket-dir", dir], 3);
+    assert_eq!(error_code(&missing), "E_TARGET_NOT_FOUND");
+    let by_name = t.json(&["inspect", "direct", "--socket-dir", dir], 3);
+    assert_eq!(error_code(&by_name), "E_IO");
+}
+
+#[test]
 fn target_resolution() {
     let t = Tmp::new("targets");
     let reply: fn(&str, &Value) -> Option<Value> = |_, _| ok(json!({"interrupted": false}));

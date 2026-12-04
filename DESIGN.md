@@ -1109,7 +1109,7 @@ agentlang checkpoint <target>
 agentlang stop <target>
 ```
 
-A `<target>` is a cell name, `<name>-<pid>`, a pid, or a socket path. A name that matches several processes is `E_TARGET_AMBIGUOUS` with the candidates listed; no match is `E_TARGET_NOT_FOUND`.
+A `<target>` is a cell name, `<name>-<pid>`, a pid, or a socket path. An explicit socket path is resolved without scanning the runtime directory. A name that matches several processes is `E_TARGET_AMBIGUOUS` with the candidates listed; no match is `E_TARGET_NOT_FOUND`.
 
 `apply` normally requires the `ir_hash` from the same `source --json` response as the text being edited. Missing `--base` is `E_APPLY_BASE_REQUIRED`, with the live hash; a stale anchor is `E_PATCH_STALE_BASE`. `--assume-current` explicitly uses the generation fetched at the start of this command: it protects against changes during submission, **not** against overwriting edits made before the command. Patch submission options are the same as `patch`. `--dry-run` verifies without building or submitting; `--emit-patch` writes the verified canonical patch. Results report definitions changed, added and removed, the migration plan, and whether merge order differs from the edited source.
 
