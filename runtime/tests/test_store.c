@@ -589,13 +589,12 @@ static bool try_open(session_t *se, const char *store, const launch_t *l, reply_
     }
     if (l->restore_on_fault) cfg.on_fault = AL_ON_FAULT_RESTORE;
     al_store_options_t o = {.dir = store, .cell = l->name, .restore = l->restore, .keep = l->keep,
-                            .checkpoint_every = l->checkpoint_every};
+                            .checkpoint_every = l->checkpoint_every, .fault_fn = hook};
     al_host_error_t err;
     al_host_error_init(&err);
     al_json_t j = {0};
     se->s = al_store_open(&o, &cfg, &err);
     if (se->s) {
-        al_store_set_fault_hook(se->s, hook, NULL);
         se->h = al_host_create(&cfg, &j);
         if (se->h && al_store_attach(se->s, se->h, &err)) {
             if (l->unit) CHECK(al_ext_unit.post_create(se->h, &err));
@@ -1025,11 +1024,21 @@ static void uncertain_commit(const char *point, int mode, bool survives)
     drop(&r);
     close_session(&se); /* stopped: no shutdown checkpoint */
     CHECK(journal_count(store.p) == 4);
-    if (!survives) drop_last_line(store.p);
+    if (survives) {
+        arm("journal.reopen.sync", AL_STORE_FAIL, 0);
+        r = open_fail(store.p, &(launch_t){.restore = true}, "E_STORE_WRITE");
+        drop(&r);
+        CHECK(!armed_left() && journal_count(store.p) == 4);
+        expect_head(store.p, 2);
+    } else {
+        drop_last_line(store.p);
+    }
 
     /* On reopen the commit wins only if its complete line survived. */
     open_ok(&se, store.p, &(launch_t){.restore = true});
     CHECK(al_host_generation(se.h) == (survives ? 2u : 1u));
+    expect_head(store.p, survives ? 4 : 2);
+    CHECK(journal_count(store.p) == (survives ? 4u : 3u));
     uint64_t next = survives ? patch_ok(se.h, "cell_counter_v3", IR_C3, IR_C2, 0)
                              : patch_ok(se.h, "cell_counter_v2", IR_C2, IR_C1, 0);
     CHECK(next == 3); /* numbering resumes above everything that survived */
