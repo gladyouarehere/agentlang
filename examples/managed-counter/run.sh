@@ -21,6 +21,12 @@ repo=$(cd "$example/../.." && pwd -P)
 bin_dir=${AGENTLANG_BIN_DIR:-$repo/compiler/target/debug}
 host=${AGENTLANG_HOST:-$repo/runtime/build/agentlang-host}
 quota=${MANAGED_COUNTER_QUOTA:-64m}
+launcher=$example/launcher.py
+case ${1-} in
+    --test-managed) launcher=$repo/tests/e2e/managed/qualify.py ;;
+    '') ;;
+    *) echo "usage: $0 [--test-managed]" >&2; exit 2 ;;
+esac
 
 fail() {
     printf 'managed-counter: preflight failed: %s\n' "$1" >&2
@@ -97,7 +103,7 @@ trap 'exit 130' INT TERM
 
 # shellcheck disable=SC2086
 unshare --user --mount --keep-caps $maps -- \
-    /usr/bin/python3 -I "$example/launcher.py" \
+    /usr/bin/python3 -I "$launcher" \
         --example "$example" --work "$work" --bin-dir "$bin_dir" --host "$host" \
         --operator "$uid:$gid" --agent "$agent_uid:$agent_gid" \
         --operator-home "$home" --quota "$quota"
