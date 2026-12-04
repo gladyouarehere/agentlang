@@ -885,13 +885,17 @@ static bool load_journal(al_store_t *s, al_host_error_t *err)
     return true;
 }
 
-/* Removes the unterminated tail found by load_journal. Runs only after every
- * launch identity check, so that a refused start leaves the store as it was. */
+/* A complete line can survive an uncertain append without being durable. Sync
+ * the validated prefix under the lock before HEAD or the service can expose it. */
 static bool repair_journal(al_store_t *s, al_host_error_t *err)
 {
+    if (!s->journal_size && !s->torn_bytes) return true;
+    if (s->torn_bytes && ftruncate(s->journal_fd, (off_t)s->journal_size) != 0)
+        return failf(err, "E_STORE_WRITE", "cannot truncate the unterminated journal tail: %s", strerror(errno));
+    int m;
+    if (!inject(s, "journal.reopen.sync", &m) || !after(m, fsync(s->journal_fd) == 0))
+        return failf(err, "E_STORE_WRITE", "cannot sync the recovered journal: %s", strerror(errno));
     if (!s->torn_bytes) return true;
-    if (ftruncate(s->journal_fd, (off_t)s->journal_size) != 0 || fsync(s->journal_fd) != 0)
-        return failf(err, "E_STORE_WRITE", "cannot repair the unterminated journal tail: %s", strerror(errno));
     add_warning(s, "torn_tail", NULL, 0, "removed %llu bytes of an unterminated last journal line",
                 (unsigned long long)s->torn_bytes);
     s->torn_bytes = 0;
@@ -1068,7 +1072,7 @@ static al_host_store_outcome_t store_commit(void *user, al_host_t *host, const a
                                             al_host_error_t *err);
 static bool store_reserve(void *user, al_host_t *host, uint64_t gen, al_host_error_t *err);
 static void store_after_step(void *user, al_host_t *host, al_host_error_t *error);
-static void store_before_destroy(void *user, al_host_t *host);
+static bool store_before_destroy(void *user, al_host_t *host, al_host_error_t *err);
 static bool store_fault_restore(void *user, al_host_t *host);
 static bool store_load_state(void *user, al_host_t *host, al_host_recovery_t *rec, al_host_error_t *err);
 static uint64_t store_first_gen(void *user, al_host_t *host);
@@ -1598,16 +1602,13 @@ static bool live_quarantined(al_host_t *host)
     return err.code && strcmp(err.code, "E_STATE_INVALID") == 0;
 }
 
-static void store_before_destroy(void *user, al_host_t *host)
+static bool store_before_destroy(void *user, al_host_t *host, al_host_error_t *err)
 {
     al_store_t *s = user;
-    if (s->broken || s->head == SIZE_MAX) return;
     /* An anchor of exactly this state exists already. */
-    if (s->anchor_commit == s->recs[s->head].seq && s->anchor_tick == al_host_tick_count(host) && !s->mutated)
-        return;
-    al_host_error_t err;
-    al_host_error_init(&err);
-    if (!checkpoint_now(s, host, "shutdown", NULL, NULL, &err)) warn_stderr("final checkpoint", &err);
+    if (!s->broken && s->head != SIZE_MAX && s->anchor_commit == s->recs[s->head].seq &&
+        s->anchor_tick == al_host_tick_count(host) && !s->mutated) return true;
+    return checkpoint_now(s, host, "shutdown", NULL, NULL, err);
 }
 
 /* ==== Recovery ============================================================== */

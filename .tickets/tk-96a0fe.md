@@ -1,11 +1,11 @@
 ---
 id: tk-96a0fe
 type: bug
-status: open
+status: done
 priority: high
 title: Sync the surviving journal prefix before advertising a recovered head
 created_at: 2026-12-04T07:00:38Z
-updated_at: 2026-12-04T07:11:55Z
+updated_at: 2026-12-04T17:14:18Z
 created_by: codex
 tags: v0.1-audit, implementation, pre-v0.2
 depends_on:
@@ -36,3 +36,5 @@ Closed tk-246e7e, tk-5e72ba, tk-9e9689; tests/verification/coverage.md (store.un
 ## Log
 - 2026-12-04T07:00:38Z [codex] created
 - 2026-12-04T07:11:55Z [codex] updated
+- 2026-12-04T17:12:36Z [codex-journal] claimed (ttl=30m, pid=471165)
+- 2026-12-04T17:14:18Z [codex-journal] done: Implemented in 50778b5: sync the validated journal prefix before repairing HEAD or serving. test_store passed under GCC, Clang and ASan/UBSan, including reopen sync failure, retry and torn-tail recovery.

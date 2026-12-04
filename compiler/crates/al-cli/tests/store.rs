@@ -240,6 +240,20 @@ fn checkpoint_reports_the_host_result() {
     assert!(v.to_string().contains("write a durable checkpoint of the live state now"), "{v}");
 }
 
+#[test]
+fn stop_reports_uncertain_final_checkpoint() {
+    let t = Tmp::new("stop");
+    scripted_host(&t, "stored", Box::new(|method, _| {
+        assert_eq!(method, "shutdown");
+        Some(json!({"ok": false, "error": {"code": "E_STORE_WRITE", "message": "journal sync failed",
+            "details": {"indeterminate": true}}}))
+    }));
+    let v = t.json(&["stop", "stored"], 4);
+    assert_eq!(error_code(&v), "E_STORE_WRITE");
+    assert_eq!(v["error"]["details"], json!({"indeterminate": true}));
+    assert!(v.get("result").is_none());
+}
+
 // ---- Host command line ------------------------------------------------------------------------
 
 #[test]
@@ -379,7 +393,14 @@ fn live_checkpoint_and_restore() {
     let c = t.json_env(&["checkpoint", "counter"], &env, 0)["result"].clone();
     assert!(Path::new(c["path"].as_str().unwrap()).starts_with(store.join("checkpoints")), "{c}");
     assert!(c["bytes"].as_u64().unwrap() > 0, "{c}");
+    t.json_env(&["tick", "counter", "1"], &env, 0);
+    let checkpoints = store.join("checkpoints");
+    let saved = store.join("saved-checkpoints");
+    std::fs::rename(&checkpoints, &saved).unwrap();
+    assert_eq!(error_code(&t.json_env(&["stop", "counter"], &env, 4)), "E_STORE_WRITE");
+    std::fs::rename(saved, checkpoints).unwrap();
     let before = t.json_env(&["inspect", "counter", "--brief"], &env, 0)["result"].clone();
+    assert_eq!(before["tick"], json!(4));
     assert_eq!(t.json_env(&["stop", "counter"], &env, 0)["result"]["stopped"], json!(true));
 
     let v = t.json_env(&["run", "counter", "--store", store_s, "--restore", "--paused", "--detach"], &env, 0);
