@@ -1,11 +1,11 @@
 ---
 id: tk-4ad2a8
 type: bug
-status: open
+status: done
 priority: high
 title: Resolve historical type annotations on migration locals before C lowering
 created_at: 2026-12-04T07:05:12Z
-updated_at: 2026-12-04T07:11:56Z
+updated_at: 2026-12-04T14:14:20Z
 created_by: codex
 tags: v0.1-audit, implementation, pre-v0.2
 depends_on:
@@ -35,3 +35,6 @@ Closed tk-032412, tk-c935fa.
 ## Log
 - 2026-12-04T07:05:12Z [codex] created
 - 2026-12-04T07:11:56Z [codex] updated
+- 2026-12-04T14:06:36Z [claude] claimed (ttl=2h, pid=1297031)
+- 2026-12-04T14:12:12Z [claude] heartbeat (ttl=1h)
+- 2026-12-04T14:14:20Z [claude] done: Implemented in de5ded2: migration let annotations Name#<abbrev> are respelled via the checker's resolved old identities (CheckedBody.old_types) to the migration type key (shared new type on equal full hash, else Name#<full>); unresolved keys are E_INTERNAL instead of a panic. Test migration_locals_annotated_with_an_abbreviated_old_hash_build_and_run covers scalar/array/option old enum locals, changed and shared layouts, ASan/UBSan, and E_PATCH_HASH_MISMATCH for a wrong prefix. make test-compiler passes.
