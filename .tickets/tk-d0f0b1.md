@@ -5,7 +5,7 @@ status: open
 priority: medium
 title: Investigate intermittent host-exit timeout in runtime RPC test
 created_at: 2026-12-04T04:10:14Z
-updated_at: 2026-12-04T04:10:14Z
+updated_at: 2026-12-04T04:15:13Z
 created_by: codex-spec
 tags: tests, rpc
 depends_on:
@@ -15,3 +15,4 @@ During tk-7a1ff7 verification on the 22fddaf runtime, `make -j4 test` reached `r
 
 ## Log
 - 2026-12-04T04:10:14Z [codex-spec] created
+- 2026-12-04T04:15:13Z [codex-host-advice] note: Also seen while verifying tk-1b10f3: both the default and ASan builds reached rpc: busy ok and timed out at test_rpc.c:438, while check-compilers passed with GCC and Clang and the default serial rerun passed. The added inspect field does not change host shutdown.
