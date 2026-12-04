@@ -329,30 +329,40 @@ static void fault(test_host_t *t, bool exec, const char *code, const char *trap,
     unchanged(t, before);
 }
 
+/* The same refusal table for exec and eval (DESIGN.md §8.2): every gate refuses
+ * before the unit runs, adds no history entry and leaves the state untouched.
+ * eval swaps in an eval unit where a row needs one (the gate fixtures are exec
+ * units, and the kind is checked before imports) and an exec unit for wrong kind. */
 static void gates(test_host_t *t)
 {
-    static const struct { const char *unit, *base, *extra, *code; } cases[] = {
-        {"unit_eval", UNIT_IR1, "", "E_UNIT_STALE_BASE"},
-        {"unit_stale", UNIT_IR2, "", "E_UNIT_STALE_BASE"},
-        {"unit_wrong_state", UNIT_IR2, "", "E_STATE_HASH_MISMATCH"},
-        {"unit_wrong_cell", UNIT_IR2, "", "E_CELL_MISMATCH"},
-        {"unit_badabi", UNIT_IR2, "", "E_ABI_MISMATCH"},
-        {"unit_badsize", UNIT_IR2, "", "E_ABI_MISMATCH"},
-        {"unit_unknown_import", UNIT_IR2, "", "E_IMPORT_UNAVAILABLE"},
-        {"unit_clock", UNIT_IR2, "", "E_CAP_NOT_GRANTED"},
-        {"unit_eval", UNIT_IR2, "", "E_LOAD_FAILED"}, /* wrong kind */
-        {"unit_cell", UNIT_IR2, "", "E_LOAD_FAILED"}, /* no unit symbol */
-        {"unit_missing", UNIT_IR2, "", "E_LOAD_FAILED"},
-        {"unit_repair", UNIT_IR2, ",\"deadline_ms\":4294967296", "E_BAD_REQUEST"},
+    static const struct { const char *unit, *eval_unit, *base, *extra, *code; } cases[] = {
+        {"unit_eval", NULL, UNIT_IR1, "", "E_UNIT_STALE_BASE"},
+        {"unit_stale", NULL, UNIT_IR2, "", "E_UNIT_STALE_BASE"},
+        {"unit_wrong_state", NULL, UNIT_IR2, "", "E_STATE_HASH_MISMATCH"},
+        {"unit_wrong_cell", NULL, UNIT_IR2, "", "E_CELL_MISMATCH"},
+        {"unit_badabi", NULL, UNIT_IR2, "", "E_ABI_MISMATCH"},
+        {"unit_badsize", NULL, UNIT_IR2, "", "E_ABI_MISMATCH"},
+        {"unit_unknown_import", "unit_eval_unknown_import", UNIT_IR2, "", "E_IMPORT_UNAVAILABLE"},
+        {"unit_clock", "unit_eval_clock", UNIT_IR2, "", "E_CAP_NOT_GRANTED"},
+        {"unit_eval", "unit_exec", UNIT_IR2, "", "E_LOAD_FAILED"}, /* wrong kind */
+        {"unit_cell", NULL, UNIT_IR2, "", "E_LOAD_FAILED"}, /* no unit symbol */
+        {"unit_missing", NULL, UNIT_IR2, "", "E_LOAD_FAILED"},
+        {"unit_repair", NULL, UNIT_IR2, ",\"deadline_ms\":4294967296", "E_BAD_REQUEST"},
     };
+    static const char *const methods[] = {"exec", "eval"};
     state_copy_t before = save(t);
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-        reply_t r = unit(t, "exec", cases[i].unit, cases[i].base, cases[i].extra);
-        error_is(&r, cases[i].code);
-        EXPECT(&r, !at(&r, "error.details.restored") && !at(&r, "error.details.fault"));
-        drop(&r);
-        unchanged(t, before);
+    unsigned logs = t->logs, entries = t->exec_entries;
+    for (size_t m = 0; m < sizeof(methods) / sizeof(methods[0]); ++m) {
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+            const char *name = m && cases[i].eval_unit ? cases[i].eval_unit : cases[i].unit;
+            reply_t r = unit(t, methods[m], name, cases[i].base, cases[i].extra);
+            error_is(&r, cases[i].code);
+            EXPECT(&r, !at(&r, "error.details.restored") && !at(&r, "error.details.fault"));
+            drop(&r);
+            unchanged(t, before);
+        }
     }
+    CHECK(t->logs == logs && t->exec_entries == entries);
 }
 
 static void test_units(void)
