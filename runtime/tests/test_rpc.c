@@ -1538,7 +1538,7 @@ static void test_qualification(void)
     char *dir = new_dir("unqualified");
     spawn_opts_t o = {.cell = "cell_counter_v1", .dir = dir};
     if (!host_qualified) {
-        /* Instrumented or unqualified builds have no record. */
+        /* Unqualified builds have no record. */
         start_fails(&o, 1, "E_TARGET_UNSUPPORTED", "native_stack_unqualified");
         CHECK(dir_entries(dir) == 0);
         rmdir(dir);
@@ -1578,6 +1578,21 @@ static void test_qualification(void)
         start_fails(&o, 1, "E_TARGET_UNSUPPORTED", cases[i].reason);
         CHECK(dir_entries(dir) == 0);
     }
+    /* Every loaded object is pinned, the sanitizer runtimes of an
+     * instrumented profile included: another build of any of them is refused. */
+    size_t objects = 0;
+    for (const char *p = record; (p = strstr(p, "\nobject ")) != NULL; p++) {
+        char prefix[300], line[400];
+        const char *name = p + 8, *space = strchr(name, ' ');
+        CHECK(space && (size_t)(space - name) < 200);
+        snprintf(prefix, sizeof(prefix), "object %.*s ", (int)(space - name), name);
+        snprintf(line, sizeof(line), "%s%040d", prefix, 0);
+        write_record(copy_record, record, prefix, line);
+        start_fails(&o, 1, "E_TARGET_UNSUPPORTED", "profile_mismatch");
+        CHECK(dir_entries(dir) == 0);
+        objects++;
+    }
+    CHECK(objects >= 3);
     /* Another host build next to the same record. */
     write_all(copy_record, record, strlen(record), 0600);
     change_build_id(exe, exe_len, record);

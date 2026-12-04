@@ -1,6 +1,7 @@
 //! The compiler pipeline shared by the offline commands and by `run`, `verify` and `patch`:
 //! read, parse, lower, verify, finalize and build.
 
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -105,12 +106,16 @@ static SCRATCH: AtomicU64 = AtomicU64::new(0);
 
 impl Scratch {
     pub fn new(what: &str) -> Result<Self, Failure> {
-        let base = std::env::temp_dir();
+        let base = std::path::absolute(std::env::temp_dir()).map_err(|e| Failure::io(".", "resolve", &e))?;
         for _ in 0..100 {
             let n = SCRATCH.fetch_add(1, Ordering::Relaxed);
             let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
             let dir = base.join(format!("agentlang-{what}-{}-{nanos}-{n}", std::process::id()));
-            if std::fs::create_dir(&dir).is_ok() { return Ok(Scratch(dir)); }
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => return Ok(Scratch(dir)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(Failure::io(dir, "create", &e)),
+            }
         }
         Err(Failure::new(EXIT_TARGET, "E_IO", "cannot create a private build directory", json!({"dir": base})))
     }
@@ -122,15 +127,22 @@ impl Drop for Scratch {
 
 /// The running program as fetched from a host.
 pub struct Live {
+    pub cell_name: String,
     pub ir: ProgramIr,
     pub ir_hash: String,
     pub granted: Vec<String>,
     pub generation: Value,
 }
 
+impl Live {
+    pub fn verify(&self, patch: &Patch, extra_grants: &[String]) -> PatchOutcome {
+        verify_patch(&self.ir, &self.granted, extra_grants, patch, Platform::base(), &Options::default())
+    }
+}
+
 /// A verified patch.
 pub struct Verified {
-    pub source: Source,
+    pub source: String,
     pub outcome: PatchOutcome,
 }
 
@@ -143,8 +155,11 @@ pub fn verify(ctx: &mut Ctx, live: &Live, path: &str, extra_grants: &[String]) -
         FileKind::Patch(p) => p,
         FileKind::Program(_) => return Err(file_kind_error(ctx, &ast, "patch")),
     };
-    let outcome = verify_patch(&live.ir, &live.granted, extra_grants, &patch, Platform::base(), &Options::default());
-    let errors = ctx.extend(outcome.diagnostics.iter().cloned());
+    checked_patch(ctx, source.text, live.verify(&patch, extra_grants))
+}
+
+pub fn checked_patch(ctx: &mut Ctx, source: String, mut outcome: PatchOutcome) -> Result<Verified, Failure> {
+    let errors = ctx.extend(std::mem::take(&mut outcome.diagnostics));
     if errors || outcome.merged.is_none() {
         if !errors { return Err(Failure::internal("the patch verifier returned neither a program nor an error")); }
         return Err(Failure::diagnostics(&ctx.diagnostics));
@@ -167,6 +182,6 @@ pub fn verified_facts(v: &Verified, live: &Live) -> Value {
 }
 
 pub fn build_patch(live: &Live, v: &Verified, out_dir: &Path) -> Result<BundleReport, Failure> {
-    let build = PatchBuild::new(&live.ir, &v.outcome, &v.source.text).map_err(codegen_failure)?;
+    let build = PatchBuild::new(&live.ir, &v.outcome, &v.source).map_err(codegen_failure)?;
     build_patch_bundle(&build, Platform::base(), out_dir, &BuildOptions::default()).map_err(codegen_failure)
 }

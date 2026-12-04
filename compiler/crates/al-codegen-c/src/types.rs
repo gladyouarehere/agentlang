@@ -2,7 +2,7 @@
 //! destruction helpers of owned types (DESIGN.md §6 "Compile-Time Layout Proof", "Reflection
 //! Tables"; §7.1).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry};
 use std::fmt::Write;
 
 use al_ir::{TypeLayout, TypeTable};
@@ -157,17 +157,39 @@ impl<'a> CTypes<'a> {
 
     /// The reflection table `al_g_types` and its field and variant arrays (§7.1).
     pub fn reflection(&self) -> String {
+        Self::reflection_rows(self.table.iter().map(|(name, ty)| (name.as_str(), ty)), |name| self.index(name))
+    }
+
+    /// Reflect only the result and the types its descriptor refers to. The result is always row 0.
+    pub(crate) fn result_reflection(&self, name: &str) -> (String, usize) {
+        let mut pending = vec![self.key(name)];
+        let mut rows = Vec::new();
+        let mut index = HashMap::new();
+        while let Some(name) = pending.pop() {
+            if let Entry::Vacant(slot) = index.entry(name) {
+                slot.insert(rows.len() as u32);
+                let ty = self.layout(name);
+                rows.push((name, ty));
+                pending.extend(ty.elem.as_deref());
+                pending.extend(ty.fields.iter().map(|f| f.ty.as_str()));
+            }
+        }
+        let count = rows.len();
+        (Self::reflection_rows(rows.into_iter(), |name| index[name]), count)
+    }
+
+    fn reflection_rows(types: impl Iterator<Item = (&'a str, &'a TypeLayout)>, index: impl Fn(&str) -> u32) -> String {
         let mut out = String::new();
         let mut rows = Vec::new();
-        for (i, (name, t)) in self.table.iter().enumerate() {
+        for (i, (name, t)) in types.enumerate() {
             let (kind, elem, count, payload) = match t.kind.as_str() {
                 "primitive" => (primitive_kind(name), 0, 0, 0),
                 "enum" => ("AL_K_ENUM", 0, t.variants.len() as u32, 0),
                 "struct" => ("AL_K_STRUCT", 0, t.fields.len() as u32, 0),
-                "array" => ("AL_K_ARRAY", self.index(self.elem(name)), t.count.unwrap_or(0), 0),
-                "option" => ("AL_K_OPTION", self.index(self.elem(name)), 0, t.payload_offset.unwrap_or(0)),
-                "handle" => ("AL_K_HANDLE", self.index(self.elem(name)), 0, 0),
-                "arena" => ("AL_K_ARENA", self.index(self.elem(name)), 0, 0),
+                "array" => ("AL_K_ARRAY", index(t.elem.as_deref().unwrap()), t.count.unwrap_or(0), 0),
+                "option" => ("AL_K_OPTION", index(t.elem.as_deref().unwrap()), 0, t.payload_offset.unwrap_or(0)),
+                "handle" => ("AL_K_HANDLE", index(t.elem.as_deref().unwrap()), 0, 0),
+                "arena" => ("AL_K_ARENA", index(t.elem.as_deref().unwrap()), 0, 0),
                 other => panic!("unknown layout kind {other}"),
             };
             let mut fields = "NULL".to_string();
@@ -176,7 +198,7 @@ impl<'a> CTypes<'a> {
                 fields = format!("al_g_fields{i}");
                 writeln!(out, "static const al_field_desc_t {fields}[] = {{").unwrap();
                 for f in &t.fields {
-                    writeln!(out, "    {{{}, {}u, {}u}},", names::c_string(&f.name), self.index(&f.ty), f.offset).unwrap();
+                    writeln!(out, "    {{{}, {}u, {}u}},", names::c_string(&f.name), index(&f.ty), f.offset).unwrap();
                 }
                 writeln!(out, "}};").unwrap();
             }

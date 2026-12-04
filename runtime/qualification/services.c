@@ -9,14 +9,15 @@
  *
  * This file is compiled with -ffreestanding -fno-builtin and without stack
  * protection, so none of these functions can turn into a call to itself. It is
- * linked only into the uninstrumented production host: sanitizer runtimes
- * intercept the same symbols. */
+ * never instrumented: the sanitizer host links it too, so that bundles and the
+ * host bind to this code and not to the sanitizer runtime's interceptors. */
 #include <stddef.h>
 #include <stdint.h>
 #include <signal.h>
 #include <unistd.h>
 
 #include "agentlang_guard.h"
+#include "agentlang_native.h"
 
 /* The prototypes of <string.h>, declared here so that a fortified header
  * cannot replace them with inline wrappers. */
@@ -70,6 +71,6 @@ _Noreturn void __stack_chk_fail(void)
     al_guard_stack_smash();
     for (;;) {
         kill(getpid(), SIGABRT);
-        _exit(128 + SIGABRT);
+        AL_EXIT(128 + SIGABRT);
     }
 }

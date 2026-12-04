@@ -234,9 +234,6 @@ pub(crate) fn intern(types: &mut TypeTable, ty: &Ty) -> bool {
 
 /// Parse a canonical type spelling of the checked program.
 pub(crate) fn parse_type(spelling: &str) -> Option<Type> {
-    let (parsed, _) = al_syntax::parse_program(format!("struct T {{ value: {spelling} }}"), "type");
-    let FileKind::Program(mut items) = parsed?.kind else { return None };
-    let ItemKind::Struct(mut s) = items.pop()?.kind else { return None };
-    Some(s.fields.pop()?.kind.1)
+    al_syntax::parse_type(spelling, "type").0
 }
 

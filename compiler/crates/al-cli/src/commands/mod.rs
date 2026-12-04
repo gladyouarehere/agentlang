@@ -7,7 +7,9 @@ use crate::client::Client;
 use crate::output::{Ctx, Outcome, Success};
 use crate::target::{Process, resolve};
 
+mod apply;
 mod build;
+mod call;
 mod check;
 mod checkpoint;
 mod explain;
@@ -27,6 +29,7 @@ mod source;
 mod state;
 mod stop;
 mod tick;
+mod unit;
 mod verify;
 
 /// A subcommand: its name, its options, and its implementation.
@@ -37,7 +40,6 @@ pub struct Command {
     pub run: fn(&mut Ctx, &Args) -> Outcome,
 }
 
-/// The command table. Later commands (`eval`, `exec`, `call`, `checkpoint`, `apply`) add one line each.
 pub const COMMANDS: &[&Command] = &[
     &check::COMMAND,
     &fmt::COMMAND,
@@ -49,8 +51,12 @@ pub const COMMANDS: &[&Command] = &[
     &inspect::COMMAND,
     &source::COMMAND,
     &state::COMMAND,
+    &unit::EVAL,
+    &unit::EXEC,
+    &call::COMMAND,
     &verify::COMMAND,
     &patch::COMMAND,
+    &apply::COMMAND,
     &rollback::COMMAND,
     &resume::COMMAND,
     &pause::COMMAND,

@@ -6,6 +6,7 @@
 #include "agentlang_profile.h"
 #include "agentlang_rpc.h"
 #include "agentlang_store.h"
+#include "agentlang_unit.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -18,6 +19,7 @@
  * each parse_flag; pre_create runs before al_host_create, post_create after. */
 static const al_host_ext_t *const extensions[] = {
     &al_ext_store,
+    &al_ext_unit,
     NULL,
 };
 

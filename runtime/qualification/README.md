@@ -19,12 +19,19 @@ SysV AMD64 Linux, glibc 2.44 (Arch), `-std=c17 -O2 -pthread -Wl,-z,now -Wl,--bui
 
 | Profile | Host build ID (reproducible) | Largest service | `dispatch` (≤ F) |
 |---|---|---:|---:|
-| GCC 16.2.1 release | `6c1a510a85918c2c7b1bbe7b4ff7c459594a1a6f` | `dispatch_trap` 656 B | 560 B |
-| Clang 23.1.3 release | `57a871d8fd098c1a689c96dcf64fa45c52d74d54` | `dispatch_trap` 592 B | 496 B |
+| GCC 16.2.1 release | `8a31a61132adb6174e6cdc6ccef74498f68def5b` | `dispatch_trap` 656 B | 560 B |
+| Clang 23.1.3 release | `7a5c39e4ab365d11e72f5a51b84ff4590e1e93ef` | `dispatch_trap` 592 B | 496 B |
 
 Loaded objects pinned by both records: libc `d320029ad1a23be2f4bce117fd321cbd23a2014b`, libm `0bfcc0196d8a6c5c136f692de4532583239a5dae`, loader `c609e8ec75de304410d3c69f79d96c7bd4d4fdf8`. These IDs pin the evidence; they are not an allow-list. A rebuild with other code or flags, or an upgraded shared object, has another build ID, so it is refused until `make` requalifies it.
 
-**ASan+UBSan profiles are unsupported** (GCC and Clang). The sanitizer runtimes intercept the compiler services, and those builds do not define them in the host. Instrumented profiles need their own proof; sanitizer runs never qualify a release binary or the reverse.
+ASan+UBSan (`make asan`: the flags above plus `-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1`), qualified separately (see [Sanitizer profiles](#sanitizer-profiles)):
+
+| Profile | Host build ID | Largest service | `dispatch` (≤ F) |
+|---|---|---:|---:|
+| GCC 16.2.1 ASan+UBSan | per checkout | `dispatch_trap` 560 B | 576 B |
+| Clang 23.1.3 ASan+UBSan | per checkout | `dispatch_trap` 528 B | 544 B |
+
+The debug information of a sanitizer build carries the absolute source directory, so its build ID differs per checkout; `make asan` qualifies the build it made. The GCC record also pins `libasan.so.8` `b8a42410…`, `libubsan.so.1` `92c7a5e3…`, `libstdc++.so.6` `5b8d3de4…` and `libgcc_s.so.1` `af196b6b…`; Clang links its sanitizer runtime into the executable and loads `libresolv.so.2` and `libgcc_s.so.1`. A sanitizer record never admits a release binary, nor the reverse: each names its own host build.
 
 ## How a profile is qualified
 
@@ -35,7 +42,7 @@ python3 qualification/check.py --host build/agentlang-host --record build/agentl
     > build/agentlang-host.evidence.json
 ```
 
-If the checker rejects the host, the build still succeeds. The record is then absent, so the host refuses cells, and `make test` checks that refusal instead of the positive tests. `make test` prints which case applies. To regenerate the evidence for all four profiles from clean builds, run `LC_ALL=C python3 qualification/check.py` with no arguments; it exits 1 because the instrumented profiles are unsupported. Run it on a trusted build machine, because it executes `ldd` and `--print-platform`.
+`make asan` does the same for `build/asan/agentlang-host`. If the checker rejects the host, the build still succeeds. The record is then absent, so the host refuses cells, and `make test` checks that refusal instead of the positive tests. `make test` prints which case applies. To regenerate the evidence for all four profiles from clean builds, run `LC_ALL=C python3 qualification/check.py` with no arguments; it exits 1 if any of them is unsupported. Run it on a trusted build machine, because it executes `ldd` and `--print-platform`.
 
 ### Services
 
@@ -54,7 +61,7 @@ The roots are:
 
 - It models `push`/`pop`, `call`/`ret`, `leave`, `sub|add $imm,%rsp`, `lea d(%rsp|%rbp),%rsp` and `mov %rbp,%rsp`. A call costs its return address plus the callee's bound.
 - A direct jump continues at the same depth, including tail calls and `.cold` parts. A jump into another object is a tail call and must happen at depth 0.
-- PLT calls are resolved the way the dynamic linker resolves them: the requested symbol version, the executable first, then the libraries in load order.
+- PLT calls are resolved the way the dynamic linker resolves them: the executable first, then the libraries in load order; in each object the requested symbol version or a definition without a version. The latter is how an interposer binds, for example a sanitizer runtime's `mmap`.
 - Every function is charged the full 128 B red zone below its deepest `%rsp`. An access more than 128 B below `%rsp` is rejected.
 
 No bound (`null`, never zero) results from any of the following:
@@ -88,8 +95,20 @@ The interpretation cannot derive three facts in glibc's `siglongjmp`. Each is re
 2. **`0x96a89`, dead call.** `__pthread_cleanup_upto` calls the cancellation cleanup handlers of the frames the jump discards. Those frames are cell code (no libc access) and services of this closure. The checker verifies that the closure reaches none of the cleanup-registration entry points (`CLEANUP`).
 3. **`0x3e44c`, nonlocal exit.** `__longjmp` loads the `%rsp` of the landing frame, which is shallower than every running service. Nothing below the current `%rsp` is used afterwards.
 
+### Sanitizer profiles
+
+A sanitizer build is qualified by the same checker against the same limits, with no reviewed fact of its own. Two things would make its closure unboundable: the instrumentation (checks that call into the sanitizer runtime's reporting) and the runtime's interceptors of `mmap`, `munmap`, `siglongjmp` and `_exit`, which call the real function through a pointer. So, in a sanitizer build only:
+
+- The host links its own copy of the runtime, compiled with `AL_SANITIZED_SERVICES` (`include/agentlang_native.h`). The closure's functions carry `AL_SERVICE` (`no_sanitize("address", "undefined")`); the allocator (`arena.c`, `domain.c`, with the inline helpers of `agentlang_rt.h` it instantiates) and `services.c` are compiled with `-fno-sanitize=all`. The rest of the host stays instrumented, and the unit tests keep linking the fully instrumented archive.
+- The guard arms and takes its landing with `__builtin_setjmp`/`__builtin_longjmp` (the mask is not saved, as with `sigsetjmp(landing, 0)`). The checker accepts the resulting load of `%rsp` only inside `al_guard_trap` and `al_guard_stack_smash` of the executable (`LANDING_JUMPS`, kept out of line): the landing frame of `al_guard_run` is shallower than every running service, the argument of reviewed fact 3.
+- Domain blocks are mapped with `syscall(SYS_mmap, …)`/`syscall(SYS_munmap, …)`, which the sanitizer runtimes do not intercept, and `__stack_chk_fail` exits with `_Exit`, the same libc code as `_exit`.
+- `services.c` is linked and exported as in the release host, so bundles and the host bind `memcpy`, `memmove`, `memset`, `memcmp` and `__stack_chk_fail` to it rather than to the interceptors.
+- The dispatcher must not call a sanitizer runtime (`SANITIZER`): such a call (`__asan_handle_no_return` before the trap of its stack check) would run on the cell stack outside every bound. `al_guard_run` is therefore uninstrumented too.
+
+A release build expands every one of these macros to the plain libc spelling, so its machine code and build ID are unchanged. What the sanitizers do not see in this profile is the closure itself: allocator, providers, guard entry and exit, and the compiler services. Those are covered by the instrumented unit tests.
+
 ### What the record does not cover
 
 - **Identity, not integrity.** A build ID identifies a build; it does not detect tampering. The executable, its record and the system libraries are trusted like any installed binary.
 - **Signals on the cell thread.** Every signal with a handler is either blocked (`SIGINT`/`SIGTERM`) or delivered on the alternate stack (`SA_ONSTACK`, the guard's tier-2 backstop), so no signal frame lands on the cell stack. A new handler must keep that property.
-- **Instrumentation and other platforms.** These need their own proof. The fixture executable `build/tests/fixture-host` skips admission. It is a native test harness only, used by `make test` where no profile is admitted; never point the CLI or E2E acceptance at it.
+- **Other platforms and other instrumentation.** These need their own proof. The fixture executable `build/tests/fixture-host` skips admission. It is a native test harness only, used by `make test` where no profile is admitted; never point the CLI or E2E acceptance at it.

@@ -299,7 +299,7 @@ void al_host_snapshot_restore(al_host_t *host, al_host_snapshot_t *snapshot);
 void al_host_snapshot_discard(al_host_t *host, al_host_snapshot_t *snapshot);
 /* Install a state built by the caller in its own domain (ownership passes on success). */
 bool al_host_replace_state(al_host_t *host, void *state, al_domain_t *domain, al_host_error_t *err);
-/* Copies the entry (strings included), assigns seq and timestamp, notifies observers. */
+/* Copies the entry, assigns seq and timestamp, notifies observers; returns 0 on allocation failure. */
 uint64_t al_host_history_append(al_host_t *host, const al_host_history_entry_t *entry);
 const al_host_history_entry_t *al_host_history(const al_host_t *host, size_t *count);
 void al_host_mark_dirty(al_host_t *host);

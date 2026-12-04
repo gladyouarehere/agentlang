@@ -154,7 +154,7 @@ impl<'a> Body<'a> {
         for extra in extras {
             self.names.insert(extra.name.clone());
             self.declare(&extra.name, extra.ty.clone(), Kind::Extra, extra.mutable, &crate::types::dummy_span());
-            if extra.mutable || extra.ty.mentions_old() { self.frame.push((8, 8)); }
+            self.frame.push((8, 8));
         }
     }
 
@@ -177,6 +177,10 @@ impl<'a> Body<'a> {
         self.ret = ret;
         self.block(body, false);
         self.pop_scope();
+        self.frame_size()
+    }
+
+    pub(crate) fn frame_size(&self) -> u64 {
         let (mut bytes, mut align) = (0u64, 1u64);
         for &(size, a) in &self.frame {
             bytes = bytes.next_multiple_of(a) + size;
@@ -186,10 +190,10 @@ impl<'a> Body<'a> {
     }
 
     /// Check a standalone expression (an invariant or an `eval` unit).
-    pub(crate) fn expression(&mut self, extras: &[Extra], e: &'a Expr, expected: Option<&Ty>) -> Ty {
+    pub(crate) fn expression(&mut self, extras: &[Extra], e: &'a Expr, expected: Option<&Ty>, in_place: bool) -> Ty {
         self.scopes.push(Vec::new());
         self.extras(extras);
-        let ty = self.value(e, expected, OPERAND);
+        let ty = self.value(e, expected, Ctx { in_place, consume: false });
         if let Some(expected) = expected { self.check(e, &ty, expected); }
         self.pop_scope();
         ty
@@ -705,6 +709,14 @@ impl<'a> Body<'a> {
         let ty = parse_type(spelling).map_or(Ty::Error, |t| self.written(&t));
         self.unit = unit;
         ty
+    }
+
+    pub(crate) fn copy_result(&mut self, annotation: &Type) -> Ty {
+        let ty = self.written(annotation);
+        if ty.is_error() || self.is_copy(&ty) { return ty; }
+        self.report("E_NOT_COPY", &annotation.span, format!("A unit result must be Copy, found {}", ty.spelling()),
+            json!({"type": ty.spelling(), "argument": "--returns"}));
+        Ty::Error
     }
 
     /// Resolve a source type, including qualified base types in migration bodies.
@@ -1342,7 +1354,7 @@ impl<'a> Body<'a> {
         let (mark_inout, mark_move) = (self.inouts.len(), self.moves.len());
         let mut borrowed: Vec<(usize, Path, Mode)> = Vec::new();
         let mut tys = vec![Ty::Error; args.len()];
-        let order: Vec<usize> = if name.starts_with("wrapping_") && flexible(&args[0].value) && !flexible(&args[1].value) {
+        let order: Vec<usize> = if builtin && name.starts_with("wrapping_") && flexible(&args[0].value) && !flexible(&args[1].value) {
             vec![1, 0]
         } else {
             (0..args.len()).collect()

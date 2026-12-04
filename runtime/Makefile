@@ -26,15 +26,24 @@ objects := $(rt_objects) $(host:$(BUILD)/agentlang-host=$(BUILD)/src/main.o) \
            $(patsubst %.c,$(BUILD)/%.o,$(tool_sources) $(test_sources))
 objects += $(BUILD)/qualification/profile.o $(BUILD)/qualification/services.o $(BUILD)/tests/fixture-main.o
 
-# Only the uninstrumented production host defines and exports the compiler
-# services that bundles bind to (qualification/services.c); sanitizer runtimes
-# intercept the same symbols. Its admission record comes from check.py.
+# The production host defines and exports the compiler services that bundles
+# bind to (qualification/services.c), uninstrumented in every build. Its
+# admission record comes from check.py.
 loop_patterns := $(shell $(CC) -Werror -fno-tree-loop-distribute-patterns -x c -c -o /dev/null /dev/null \
                    2>/dev/null && echo -fno-tree-loop-distribute-patterns)
-$(BUILD)/qualification/services.o: object_cflags := -ffreestanding -fno-builtin -fno-stack-protector $(loop_patterns)
-host_services := $(if $(SANITIZE),,$(BUILD)/qualification/services.o)
-host_exports := $(if $(SANITIZE),,-Wl,--dynamic-list=qualification/exports.list)
-profile := $(if $(and $(host),$(if $(SANITIZE),,y)),$(BUILD)/agentlang-host.profile)
+$(BUILD)/qualification/services.o: object_cflags := -ffreestanding -fno-builtin -fno-stack-protector $(loop_patterns) \
+                                                    $(if $(SANITIZE),-fno-sanitize=all -DAL_SANITIZED_SERVICES)
+host_services := $(BUILD)/qualification/services.o
+host_exports := -Wl,--dynamic-list=qualification/exports.list
+profile := $(if $(host),$(BUILD)/agentlang-host.profile)
+
+# A sanitizer host links its own copy of the runtime, compiled with
+# AL_SANITIZED_SERVICES: the native-service closure stays uninstrumented and does
+# not enter the sanitizer runtime (include/agentlang_native.h), so check.py can
+# bound it. Everything else in it is instrumented, and the tests keep linking
+# the fully instrumented archive. A release host links the archive itself.
+host_rt := $(if $(SANITIZE),$(patsubst %.c,$(BUILD)/host/%.o,$(rt_sources)),$(archive))
+objects += $(if $(SANITIZE),$(patsubst %.c,$(BUILD)/host/%.o,$(rt_sources)))
 
 .PHONY: all test asan check-compilers clean
 all: $(archive) $(host) $(tools) $(profile)
@@ -69,13 +78,20 @@ $(archive): $(rt_objects) $(wildcard src) Makefile
 	$(AR) rcs $@ $(rt_objects)
 
 # Cell-reachable providers: sqrt must compile to an instruction, not a libm call.
-$(BUILD)/src/platform.o: object_cflags := -fno-math-errno
+$(BUILD)/src/platform.o $(BUILD)/host/src/platform.o: object_cflags := -fno-math-errno
+# The sanitizer host's allocator is cell-reachable as a whole, including the
+# inline helpers of agentlang_rt.h it instantiates.
+$(BUILD)/host/src/arena.o $(BUILD)/host/src/domain.o: object_cflags := -fno-sanitize=all
+$(BUILD)/host/%.o: %.c Makefile
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) -Iinclude $(CFLAGS) $(strict_cflags) -pthread $(SANITIZE) -DAL_SANITIZED_SERVICES $(object_cflags) \
+		-MMD -MP -c $< -o $@
 $(BUILD)/%.o: %.c Makefile
 	@mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) -Iinclude $(CFLAGS) $(strict_cflags) -pthread $(SANITIZE) $(object_cflags) -MMD -MP -c $< -o $@
 
 ifneq ($(host),)
-$(host): $(BUILD)/src/main.o $(archive) $(BUILD)/qualification/profile.o $(host_services) qualification/exports.list
+$(host): $(BUILD)/src/main.o $(host_rt) $(BUILD)/qualification/profile.o $(host_services) qualification/exports.list
 	$(CC) $(LDFLAGS) $(SANITIZE) -Wl,-z,now -Wl,--build-id=sha1 $(host_exports) -o $@ $(filter %.o %.a,$^) $(LDLIBS) $(runtime_libs)
 
 # The record pins the qualified bounds to this executable and the objects it

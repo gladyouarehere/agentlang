@@ -18,6 +18,7 @@
  * A commit that binds a result checkpoint carries "checkpoint":{"bytes":N};
  * its file is checkpoints/<commit seq>.alstate. */
 #include "agentlang_store.h"
+#include "agentlang_native.h"
 #include "agentlang_platform.h"
 #include "agentlang_reflect.h"
 #include "agentlang_rt.h"
@@ -1722,7 +1723,7 @@ typedef struct init_call {
 
 /* Guard entry for init on a restart without --restore; qualified with the
  * host's own entries (runtime/qualification/check.py DISPATCH). */
-static void store_call_init(al_ctx_t *ctx, void *arg)
+AL_SERVICE static void store_call_init(al_ctx_t *ctx, void *arg)
 {
     init_call_t *c = arg;
     c->d->init(ctx, c->state);
