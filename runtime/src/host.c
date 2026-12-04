@@ -1145,6 +1145,7 @@ static bool run_trial(al_host_t *host, trial_t *t, al_host_error_t *err, uint64_
     inst_t *run = t->in_place ? &host->live : &t->cand;
     if (!al_host_check_invariants(host, t->code->d, t->code->imports, run->state, run->domain,
                                   t->deadline, &err->fault)) {
+        err->fault.tick = run->tick; /* the candidate's tick, not the parent's */
         al_host_error_set(err, "E_INVARIANT_VIOLATION", "invariant violated by the candidate: %s",
                           err->fault.invariant);
         if (t->in_place && host->live.invalid) {
@@ -1176,6 +1177,8 @@ static bool run_trial(al_host_t *host, trial_t *t, al_host_error_t *err, uint64_
         if (r.kind != AL_GUARD_OK) {
             al_host_fault_describe(host, t->code->d->trap_sites, t->code->d->trap_site_count, &r,
                                    "probation", &err->fault);
+            /* A distinct candidate (migration or snapshot) has its own tick (§7.5). */
+            err->fault.tick = run->tick;
             if (r.kind == AL_GUARD_SIGNAL) after_trap(host, t->code->d, run->state, NULL, &r, &err->fault);
             bool timeout = al_host_fault_is_timeout(&err->fault);
             al_host_error_set(err, timeout ? "E_PROBATION_TIMEOUT" : "E_PROBATION_TRAP",
@@ -1186,6 +1189,7 @@ static bool run_trial(al_host_t *host, trial_t *t, al_host_error_t *err, uint64_
         if (!al_host_check_invariants(host, t->code->d, t->code->imports, run->state, run->domain,
                                       t->deadline, &err->fault)) {
             err->fault.phase = "probation";
+            err->fault.tick = run->tick;
             al_host_error_set(err, "E_INVARIANT_VIOLATION", "invariant violated during probation: %s",
                               err->fault.invariant);
             ran++;

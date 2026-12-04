@@ -2345,6 +2345,63 @@ static void test_probation_checks(void)
     stop(&l);
 }
 
+/* A distinct candidate (migration, snapshot rollback) faults at its own tick (tk-e6a783). */
+#define IR_FLATE H64("fa7efa7e")    /* base F1, migrating: step traps once the count exceeds 3 */
+#define IR_FLATEFIX H64("fa7efb0b") /* base FLATE, code-only: growing step */
+
+static int64_t last_fault_tick(al_host_t *h)
+{
+    reply_t r = call(h, "history", NULL);
+    expect_ok(&r);
+    char path[96];
+    snprintf(path, sizeof(path), "result.entries[%zu].fault.tick", count(&r, "result.entries") - 1);
+    int64_t tick = num(&r, path);
+    drop(&r);
+    return tick;
+}
+
+static void test_candidate_fault_tick(void)
+{
+    /* Migration from tick 2: probation step 1 reaches tick 3, step 2 traps there. */
+    live_host_t l = start_default("cell_flock_v1");
+    al_host_t *h = l.h;
+    ticks(h, 2);
+    char *before = state_text(h);
+    reply_t r = patch(h, "cell_flock_v2late", IR_FLATE, IR_F1, "\"probation_ticks\":2");
+    expect_error(&r, "E_PROBATION_TRAP");
+    EXPECT(r, flag(&r, "error.details.rolled_back") && is_str(&r, "error.details.fault.trap", "TRAP_ASSERT"));
+    EXPECT(r, is_str(&r, "error.details.fault.phase", "probation"));
+    EXPECT(r, num(&r, "error.details.fault.tick") == 3 && num(&r, "error.details.fault.gen") == 2);
+    drop(&r);
+    EXPECT_LAST(h, "patch:rolled_back:2:E_PROBATION_TRAP");
+    CHECK(last_fault_tick(h) == 3);
+    expect_untouched(h, before, 1, 0);
+    CHECK(al_host_tick_count(h) == 2);
+    free(before);
+    stop(&l);
+
+    /* Snapshot rollback: the restored snapshot is at tick 2 while the parent is at tick 5. */
+    l = start_default("cell_flock_v1");
+    h = l.h;
+    ticks(h, 1);
+    patch_ok(h, "cell_flock_v2late", IR_FLATE, IR_F1, NULL); /* gen 2 at tick 2 */
+    patch_ok(h, "cell_flock_v2late_fix", IR_FLATEFIX, IR_FLATE, "\"probation_ticks\":0"); /* gen 3 */
+    ticks(h, 3);
+    CHECK(al_host_tick_count(h) == 5);
+    before = state_text(h);
+    r = call(h, "rollback", "{\"mode\":\"snapshot\",\"generation\":2,\"probation_ticks\":2}");
+    expect_error(&r, "E_PROBATION_TRAP");
+    EXPECT(r, flag(&r, "error.details.rolled_back") && is_str(&r, "error.details.fault.trap", "TRAP_ASSERT"));
+    EXPECT(r, num(&r, "error.details.fault.tick") == 3 && num(&r, "error.details.fault.gen") == 4);
+    drop(&r);
+    EXPECT_LAST(h, "rollback:rolled_back:4:E_PROBATION_TRAP");
+    CHECK(last_fault_tick(h) == 3);
+    expect_untouched(h, before, 3, 0);
+    CHECK(al_host_tick_count(h) == 5);
+    free(before);
+    stop(&l);
+}
+
 static bool veto2_next;
 static bool obs_commit2(void *user, al_host_t *host, const al_host_commit_t *c, al_host_error_t *veto)
 {
@@ -3113,7 +3170,8 @@ static void *cell_main(void *arg)
         {"trap_reclaim", test_trap_reclaim}, {"private_image", test_private_image},
         {"load_import_gates", test_load_import_gates}, {"migrate_snapshot", test_migrate_snapshot},
         {"snapshot_option", test_snapshot_option}, {"candidate_invariants", test_candidate_invariants},
-        {"probation_checks", test_probation_checks}, {"terminal_participant", test_terminal_participant},
+        {"probation_checks", test_probation_checks},
+        {"candidate_fault_tick", test_candidate_fault_tick}, {"terminal_participant", test_terminal_participant},
         {"retention", test_retention}, {"rollback_trials", test_rollback_trials},
         {"reclaim_domains", test_reclaim_domains},
         {"store_veto_untouched", test_store_veto_untouched},
