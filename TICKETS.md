@@ -11,14 +11,8 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-c10d3a](.tickets/tk-c10d3a.md) | in_progress | high | task | Settle log visibility and loss at a guarded activation boundary | claude until 2026-12-04T19:24:22Z |
 | [tk-15c4d9](.tickets/tk-15c4d9.md) | in_progress | high | bug | Reserve in-memory history resources before publishing a generation | claude until 2026-12-04T19:21:28Z |
 | [tk-f32a0c](.tickets/tk-f32a0c.md) | open | high | task | Requalify the v0.1 release candidate at one post-fix commit |  |
-| [tk-6a6f0b](.tickets/tk-6a6f0b.md) | in_progress | high | bug | Update the measured-dt launcher test for the nominal first scheduled step | claude until 2026-12-04T18:23:33Z |
-| [tk-4ab4ed](.tickets/tk-4ab4ed.md) | in_progress | high | bug | Update live&#95;run&#95;measured&#95;dt&#95;reaches&#95;the&#95;cell for nominal first scheduled dt (tk-d6f45c) | claude until 2026-12-04T18:23:33Z |
 | [tk-d2563c](.tickets/tk-d2563c.md) | open | medium | task | Decide whether apply --migrate admits a same-source state repair |  |
 | [tk-a6dc79](.tickets/tk-a6dc79.md) | open | medium | task | Specify how apply handles valid full-source edits its patch grammar cannot express |  |
-| [tk-205a09](.tickets/tk-205a09.md) | open | medium | bug | Record the active invariant instead of inferring it from a substring |  |
-| [tk-2155e6](.tickets/tk-2155e6.md) | open | medium | bug | Use durable history for the store-backed inspect summary |  |
-| [tk-254058](.tickets/tk-254058.md) | open | medium | bug | Apply the configured per-domain quota to replacement state |  |
-| [tk-6edbfe](.tickets/tk-6edbfe.md) | open | medium | bug | Preserve E&#95;OOM when the host cannot allocate a replay migration candidate |  |
 | [tk-73aac6](.tickets/tk-73aac6.md) | open | medium | task | Decide whether --snapshots N counts commits or available snapshots |  |
 | [tk-783682](.tickets/tk-783682.md) | open | medium | bug | Reclaim abandoned local arenas even under cleanup allocation pressure |  |
 | [tk-a2494c](.tickets/tk-a2494c.md) | open | medium | bug | Retain full accepted exec source in durable history and skipped&#95;exec |  |
@@ -27,10 +21,10 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-13cdfa](.tickets/tk-13cdfa.md) | open | medium | task | Settle derived composite conversions for Handle retargeting |  |
 | [tk-ee9e6e](.tickets/tk-ee9e6e.md) | open | medium | bug | Accept combined legal block and expression depth throughout canonical IR |  |
 | [tk-2c6613](.tickets/tk-2c6613.md) | open | medium | task | Inject independent host-side snapshot restore allocation failure |  |
-| [tk-4b79c2](.tickets/tk-4b79c2.md) | open | medium | bug | Do not discard a valid embedded manifest at the request size boundary |  |
+| [tk-4b79c2](.tickets/tk-4b79c2.md) | in_progress | medium | bug | Do not discard a valid embedded manifest at the request size boundary | claude until 2026-12-04T18:30:15Z |
 | [tk-4e8f96](.tickets/tk-4e8f96.md) | open | medium | bug | Reconcile shortest round-trip float JSON with the fixed minimum precision algorithm |  |
 | [tk-9328fb](.tickets/tk-9328fb.md) | open | medium | task | Reconcile manual tick failure postconditions and the exit-4 error table |  |
-| [tk-fb8ddf](.tickets/tk-fb8ddf.md) | open | medium | bug | Preserve declaration order for typed struct JSON through CLI output |  |
+| [tk-fb8ddf](.tickets/tk-fb8ddf.md) | in_progress | medium | bug | Preserve declaration order for typed struct JSON through CLI output | claude until 2026-12-04T18:29:49Z |
 | [tk-0355a2](.tickets/tk-0355a2.md) | open | low | idea | &#91;v0.2&#93; Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | open | low | idea | &#91;v0.2&#93; Language: modules, generics &#38; second-class closures |  |
 | [tk-549aab](.tickets/tk-549aab.md) | open | low | idea | &#91;v0.2&#93; Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |
@@ -121,6 +115,8 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-f2b6f7](.tickets/tk-f2b6f7.md) | done | high | bug | Use scalar return ABI for an enum-root cell initializer |  |
 | [tk-6e79b2](.tickets/tk-6e79b2.md) | done | high | task | Integrate and verify the completed ticket-run branches together on main |  |
 | [tk-610494](.tickets/tk-610494.md) | done | high | bug | Compare enum and structured state correctly in the live conformance runner |  |
+| [tk-6a6f0b](.tickets/tk-6a6f0b.md) | done | high | bug | Update the measured-dt launcher test for the nominal first scheduled step |  |
+| [tk-4ab4ed](.tickets/tk-4ab4ed.md) | done | high | bug | Update live&#95;run&#95;measured&#95;dt&#95;reaches&#95;the&#95;cell for nominal first scheduled dt (tk-d6f45c) |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
@@ -152,6 +148,10 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-0ced9d](.tickets/tk-0ced9d.md) | done | medium | bug | Make the full benchmark validator reject missing measurements |  |
 | [tk-18a66f](.tickets/tk-18a66f.md) | done | medium | bug | Stop manual tick batches at --max-ticks |  |
 | [tk-d6f45c](.tickets/tk-d6f45c.md) | done | medium | bug | Use the nominal dt for the first scheduled step after manual or probation steps |  |
+| [tk-205a09](.tickets/tk-205a09.md) | done | medium | bug | Record the active invariant instead of inferring it from a substring |  |
+| [tk-2155e6](.tickets/tk-2155e6.md) | done | medium | bug | Use durable history for the store-backed inspect summary |  |
+| [tk-254058](.tickets/tk-254058.md) | done | medium | bug | Apply the configured per-domain quota to replacement state |  |
+| [tk-6edbfe](.tickets/tk-6edbfe.md) | done | medium | bug | Preserve E&#95;OOM when the host cannot allocate a replay migration candidate |  |
 | [tk-e6a783](.tickets/tk-e6a783.md) | done | medium | bug | Report the probationary instance tick on candidate failure |  |
 | [tk-1c9c1b](.tickets/tk-1c9c1b.md) | done | medium | bug | Report overflow of an inferred array layout during ordinary checking |  |
 | [tk-4af212](.tickets/tk-4af212.md) | done | medium | task | Do not round integer expectations in the native conformance oracle |  |

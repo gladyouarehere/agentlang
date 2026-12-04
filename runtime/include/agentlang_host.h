@@ -180,6 +180,7 @@ typedef struct al_host_store {
     void (*after_step)(void *user, al_host_t *host, al_host_error_t *err);
     /* Publish a validated recovery candidate at the live tick before installing it. */
     bool (*publish_fault_restore)(void *user, al_host_t *host, const void *state, al_host_error_t *err);
+    void (*history_summary)(void *user, uint64_t *entries, uint64_t *last_seq);
 } al_host_store_t;
 
 /* ---- Configuration and life cycle ---------------------------------------- */
