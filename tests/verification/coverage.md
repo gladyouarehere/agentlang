@@ -350,6 +350,13 @@ Launcher forwarding and host behavior are separate observations. `al-cli/tests/s
 | Rollback → live and durable identity | In `test_host.c:test_rollback_trials`, failed code and snapshot trials consume generations 4 and 5 but leave generation 3, its state and tick 3; successful snapshot retry creates generation 6 with `count=2`, tick 2. A separate invariant veto keeps tick 2 and the `log` grant. `test_store.c:test_snapshot_rollback` checks the new generation 3, snapshot schema/state, tick 2, one discarded tick and result checkpoint at journal sequence 6, including reopening. `test_store.c:test_rollbacks` preserves `count=6` through code rollback and restart without re-running a target's migration. |
 | Wire outcome → agent-visible result | The compiled CLI in `al-cli/tests/cli.rs::patch_and_apply_preserve_definite_and_indeterminate_outcomes` emits one JSON error at exit 4: `rolled_back: false` for a definite gate/veto, `true` for failed probation, and only `indeterminate: true` for uncertain publication. A lost reply instead exits 3 with `outcome: "unknown"`. The store cases above inject I/O faults in-process; the CLI cases exercise the wire response through a scripted peer, not an injected failure in the production process. |
 
+### Integrated handoff regressions
+
+- `al-codegen-c/tests/codegen.rs::owned_loop_exits_and_trap_keep_only_the_transferred_arena` reads a Copy field from a moved owner, checks its value, and counts the surviving allocation blocks after return and after a trap.
+- `al-check/tests/static_checks.rs::every_diagnostic_has_its_position_and_its_fix_removes_it` checks constant zero and out-of-range diagnostics through boolean/float casts and modular arithmetic; `al-check/tests/static_checks.rs::dynamic_or_trapping_integer_conversions_are_not_constant_values` distinguishes a trapping cast from a constant zero.
+- `al-cli/tests/cli.rs::missing_nm_does_not_publish_a_bundle` removes the symbol inspector from the build environment but leaves the C toolchain available. `al-cli/tests/cli.rs::malformed_acknowledgements_leave_the_mutation_outcome_unknown` distinguishes malformed success and refusal replies from actual acknowledgements.
+- `test_store.c:test_journal_stage_oom` fails allocation for the journal's commit record, checks the parent and durable HEAD, retries and reopens; a separate allocation failure during recovery is `E_OOM`, not corruption. `test_store.c:test_corrupt_journal` rejects missing or reused reservations and a fault attributed to an inactive generation.
+
 ### Specification readings
 
 Resolutions of the [original audit questions](#decisions-that-affect-the-oracle). A33, A34 and A36 made these rules normative; the last column identifies the amendment ticket where one was needed.

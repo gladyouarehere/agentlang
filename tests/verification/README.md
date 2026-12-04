@@ -46,6 +46,43 @@ fixtures count through the tests that consume them (`al-syntax/tests/conformance
 
 ## Run record
 
+### Integrated v0.1 handoff to v0.2
+
+**Functional baseline: `b0ce866416457ebf64189d9eb254c33cc9fbfde3`, on the qualified x86-64 Linux/glibc host.** The previous candidate and the completed unsigned-add, snapshot-rollback and parallel compiler-test changes were not all on `main`. This run tested them together with the [new regression cases](coverage.md#integrated-handoff-regressions). No v0.2 features or design exceptions were added.
+
+| Check on that tree | Observed result |
+|---|---|
+| `make -C runtime test`, `asan`, `check-compilers` | All four production host builds qualified: default `cc`, ASan/UBSan, GCC and Clang. Each ran 14 C binaries and 22 qualification checks. The non-root runs skipped the foreign-UID case; a separate network-isolated root container ran that case on the same production host without a skip. |
+| `RUST_TEST_THREADS=3 cargo test --workspace --locked --no-fail-fast -- --show-output` in `compiler/` | 304 passed, 0 failed, 0 ignored; 30 test binaries and four doc-test groups. The annotated corpus listed zero `UNSPECIFIED` cases. |
+| `tests/e2e/run.sh`, then with `AGENTLANG_HOST` set to the sanitizer host | Both: 7 passed, 0 failed, 0 skipped. Includes live edits, migration, rollback, the debugger loop and store-backed restart. |
+| `python3 tests/model/patch_queue.py`; `python3 -B -m unittest discover -s bench -p test_report.py` | Bounded two-writer/one-reader model: 4,202 states, 458 terminal histories, 35 result combinations. All 11 benchmark report tests passed. |
+
+#### Benchmark without competing audit work
+
+[Raw full run](../../bench/v0.1-release-audit.json), release CLI, 90 s, after all builds and tests. Steady-state and guard samples were pinned to CPU 5 of the Core Ultra 7 255H, on AC with `intel_pstate`, `powersave` and `performance` EPP. No other audit agents, tests or separate builds ran during measurement; this was not an OS-isolated CPU. One-minute system load was 3.71 just after the build and 1.87 at the end.
+
+| Workload, checked time / C `-O2` (21 samples) | GCC 16.2.1 | Clang 23.1.3 |
+|---|---:|---:|
+| `arith` | 1.06× | 1.47× |
+| `particles` | 0.86× | 1.38× |
+| `calls` | **3.83×** | **1.80×** |
+| `arrays` | 1.09× | 1.12× |
+| `matrix` | 1.42× | 1.03× |
+
+All ten workload/compiler results matched C. Only recursive `calls` missed 1.5×. The unchecked Clang `particles` control still took 1.23× C time, so removing checks does not generally make generated code as fast as hand-written C.
+
+Unlike the previous battery run, the guard reference conditions were met. Nine batches of one million empty guarded calls per compiler gave median thread CPU costs of **59.92 ns (GCC) and 55.82 ns (Clang)**. Both missed 50 ns; maximum-clock projections do not change that result.
+
+| State | Code-only host submit → commit, median | Total including compilation, median |
+|---|---:|---:|
+| 1 KiB | 0.458 ms | 87.62 ms |
+| 1 MiB | 0.979 ms | 90.17 ms |
+| 100 MiB | 50.929 ms | 141.72 ms |
+
+Both scored host submissions met 5 ms. The worst additional pause among all scored cases was 1.187 ms against a 16 ms period. At 100 MiB the full-snapshot, zero-probation code patch added 70.69 ms in the worst sample; this size is outside both budgets. Timings are goals, not functional gates.
+
+This qualifies neither untrusted native clients nor other architectures, arbitrary concurrency or real power-loss recovery. Store failure injection and restart are executable tests, not a physical power-cut experiment.
+
 ### Release candidate (`tk-f32a0c`)
 
 **Decision: ready as the v0.1 functional baseline on the qualified host profile, at `5fbf9f393f4c8860aecc597be226c442853dc276` only.** Clean linked worktree, no prebuilt runtime or compiler. All 50 prerequisites are included; the replacement-state quota fix (`tk-254058`, original `e68cc15262`) was still on a topic branch and was integrated before the run. The two preliminary checkouts without all prerequisites were excluded.

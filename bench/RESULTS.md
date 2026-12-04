@@ -1,5 +1,7 @@
 # Benchmark results
 
+Latest integrated v0.1 measurements with no competing audit jobs: [release results](../tests/verification/README.md#benchmark-without-competing-audit-work) and [raw JSON](v0.1-release-audit.json). The older reference below used a different tree and load.
+
 Reference run of `AGENTLANG=compiler/target/release/agentlang bench/run.sh --json` (full mode,
 90 s), raw document in [reference-run.json](reference-run.json).
 
@@ -122,7 +124,7 @@ the old shape for that loop.
 
 The goal is ≤ 50 ns median thread CPU time per empty guarded call on AC under the
 [reference protocol](steady/NOTES.md#guard-cost), separately per compiler. It is not a
-wall-latency guarantee. The following same-machine run is **unscored**: AC was offline.
+wall-latency guarantee. The [integrated AC run](../tests/verification/README.md#benchmark-without-competing-audit-work) missed the target with both compilers. The historical same-machine run below is **unscored**: AC was offline.
 
 Guard-only run of `4f386f6` with tk-a395a0: ABI 1, x86-64 Linux 7.2.15-4-omarchy,
 Core Ultra 7 255H P-core CPU 5, `intel_pstate` / `powersave` / `performance` EPP,

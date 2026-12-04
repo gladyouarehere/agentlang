@@ -1,0 +1,970 @@
+{
+ "checkpoint": [
+  {
+   "bytes": 1382,
+   "fresh_start_ms": {
+    "median": 3.144,
+    "p95": 4.017
+   },
+   "restore_ms": {
+    "median": 4.247,
+    "p95": 6.213
+   },
+   "runs": 30,
+   "state": "1KiB",
+   "state_bytes_nominal": 1024,
+   "write_ms": {
+    "median": 2.098,
+    "p95": 3.006
+   }
+  },
+  {
+   "bytes": 1179878,
+   "fresh_start_ms": {
+    "median": 3.731,
+    "p95": 4.77
+   },
+   "restore_ms": {
+    "median": 10.42,
+    "p95": 12.382
+   },
+   "runs": 30,
+   "state": "1MiB",
+   "state_bytes_nominal": 1048576,
+   "write_ms": {
+    "median": 9.693,
+    "p95": 10.89
+   }
+  },
+  {
+   "bytes": 117965030,
+   "fresh_start_ms": {
+    "median": 116.695,
+    "p95": 123.549
+   },
+   "restore_ms": {
+    "median": 662.952,
+    "p95": 690.609
+   },
+   "runs": 10,
+   "state": "100MiB",
+   "state_bytes_nominal": 104857600,
+   "write_ms": {
+    "median": 594.718,
+    "p95": 622.154
+   }
+  }
+ ],
+ "elapsed_s": 90,
+ "eval": {
+  "cli_roundtrip_ms": {
+   "median": 71.308,
+   "p95": 74.38
+  },
+  "host_roundtrip_ms": {
+   "median": 0.21,
+   "p95": 0.386
+  },
+  "runs": 30
+ },
+ "guard": [
+  {
+   "abi_version": 1,
+   "budget_basis": "thread_cpu",
+   "budget_ns": 50,
+   "calls_per_sample": 1000000,
+   "compiler": "gcc 16.2.1",
+   "conditions": {
+    "ac_online": "1",
+    "arch": "x86_64",
+    "cpu": 5,
+    "driver": "intel_pstate",
+    "epp": "performance",
+    "governor": "powersave",
+    "model": "Intel(R) Core(TM) Ultra 7 255H",
+    "operator_confirmed": true,
+    "os": "Linux"
+   },
+   "effective_mhz_estimate": [
+    3288.1167973608963,
+    3289.746882462432,
+    3293.0676156878853,
+    3390.0962118872308,
+    3390.579180690268,
+    3390.3301940326805,
+    3390.3112911123826,
+    3390.0615483653755,
+    3455.4264664596653
+   ],
+   "endpoint_khz": [
+    3299966,
+    3300000,
+    3400000,
+    3400000,
+    3400034,
+    3399965,
+    3399965,
+    3399965,
+    3500000
+   ],
+   "ns_per_call": {
+    "max": 61.813109,
+    "median": 59.924404,
+    "min": 58.754855,
+    "p95": 61.813109
+   },
+   "reference": true,
+   "samples": 9,
+   "user_cycles": [
+    {
+     "cycles": 203248722,
+     "enabled_ns": 62003110,
+     "running_ns": 62003110
+    },
+    {
+     "cycles": 203157493,
+     "enabled_ns": 61883345,
+     "running_ns": 61883345
+    },
+    {
+     "cycles": 203241692,
+     "enabled_ns": 61883598,
+     "running_ns": 61883598
+    },
+    {
+     "cycles": 203149495,
+     "enabled_ns": 60075976,
+     "running_ns": 60075976
+    },
+    {
+     "cycles": 203170957,
+     "enabled_ns": 60036502,
+     "running_ns": 60036502
+    },
+    {
+     "cycles": 203133939,
+     "enabled_ns": 60032478,
+     "running_ns": 60032478
+    },
+    {
+     "cycles": 203095791,
+     "enabled_ns": 60009646,
+     "running_ns": 60009646
+    },
+    {
+     "cycles": 203314358,
+     "enabled_ns": 60118870,
+     "running_ns": 60118870
+    },
+    {
+     "cycles": 203023081,
+     "enabled_ns": 58862537,
+     "running_ns": 58862537
+    }
+   ],
+   "wall_ns_per_call": {
+    "max": 62.064447,
+    "median": 60.096025,
+    "min": 58.938485,
+    "p95": 62.064447
+   },
+   "within_budget": false
+  },
+  {
+   "abi_version": 1,
+   "budget_basis": "thread_cpu",
+   "budget_ns": 50,
+   "calls_per_sample": 1000000,
+   "compiler": "clang 23.1.3",
+   "conditions": {
+    "ac_online": "1",
+    "arch": "x86_64",
+    "cpu": 5,
+    "driver": "intel_pstate",
+    "epp": "performance",
+    "governor": "powersave",
+    "model": "Intel(R) Core(TM) Ultra 7 255H",
+    "operator_confirmed": true,
+    "os": "Linux"
+   },
+   "effective_mhz_estimate": [
+    3490.1979169169617,
+    3490.159908442929,
+    3490.2249777631964,
+    3508.85507706635,
+    3589.726707227582,
+    3590.331425246265,
+    3590.4594560664846,
+    3590.0490019229615,
+    3590.3897890713606
+   ],
+   "endpoint_khz": [
+    3499964,
+    3500000,
+    3500035,
+    3599963,
+    3599963,
+    3600000,
+    3600000,
+    3600000,
+    3600000
+   ],
+   "ns_per_call": {
+    "max": 57.43218,
+    "median": 55.81681,
+    "min": 55.7351,
+    "p95": 57.43218
+   },
+   "reference": true,
+   "samples": 9,
+   "user_cycles": [
+    {
+     "cycles": 200449675,
+     "enabled_ns": 57519529,
+     "running_ns": 57519529
+    },
+    {
+     "cycles": 200410814,
+     "enabled_ns": 57513703,
+     "running_ns": 57513703
+    },
+    {
+     "cycles": 200367558,
+     "enabled_ns": 57499190,
+     "running_ns": 57499190
+    },
+    {
+     "cycles": 200303557,
+     "enabled_ns": 57166499,
+     "running_ns": 57166499
+    },
+    {
+     "cycles": 200073777,
+     "enabled_ns": 55828098,
+     "running_ns": 55828098
+    },
+    {
+     "cycles": 200400847,
+     "enabled_ns": 55885004,
+     "running_ns": 55885004
+    },
+    {
+     "cycles": 200343742,
+     "enabled_ns": 55882772,
+     "running_ns": 55882772
+    },
+    {
+     "cycles": 200204780,
+     "enabled_ns": 55848162,
+     "running_ns": 55848162
+    },
+    {
+     "cycles": 200337485,
+     "enabled_ns": 55879846,
+     "running_ns": 55879846
+    }
+   ],
+   "wall_ns_per_call": {
+    "max": 57.533853,
+    "median": 55.898899,
+    "min": 55.84801,
+    "p95": 57.533853
+   },
+   "within_budget": false
+  }
+ ],
+ "machine": {
+  "arch": "x86_64",
+  "clang": "clang version 23.1.3",
+  "commit": "b0ce86641645",
+  "cores": 16,
+  "cpu": "Intel(R) Core(TM) Ultra 7 255H",
+  "gcc": "gcc (GCC) 16.2.1 20260810",
+  "os": "Linux 7.2.15-4-omarchy",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)"
+ },
+ "mode": "full",
+ "patch_latency": [
+  {
+   "budget_submit_to_commit_ms": 5.0,
+   "cli_patch_ms_median": 89.672,
+   "elements": 32,
+   "kind": "code_only",
+   "memory": {
+    "copied_bytes": 1216,
+    "element_bytes": 1024,
+    "live_charged_bytes": 1216,
+    "snapshot_charged_bytes": 1216
+   },
+   "phases_ms": {
+    "compile": {
+     "median": 84.727,
+     "p95": 89.508
+    },
+    "generate": {
+     "median": 1.436,
+     "p95": 1.674
+    },
+    "submit_to_commit": {
+     "median": 0.458,
+     "p95": 0.767
+    },
+    "total": {
+     "median": 87.618,
+     "p95": 92.422
+    },
+    "verify": {
+     "median": 0.707,
+     "p95": 0.879
+    }
+   },
+   "runs": 30,
+   "state": "1KiB",
+   "state_bytes_nominal": 1024,
+   "within_budget": true
+  },
+  {
+   "budget_submit_to_commit_ms": null,
+   "cli_patch_ms_median": 101.342,
+   "elements": 32,
+   "kind": "migrating",
+   "memory": null,
+   "phases_ms": {
+    "compile": {
+     "median": 92.735,
+     "p95": 97.455
+    },
+    "generate": {
+     "median": 1.392,
+     "p95": 1.538
+    },
+    "submit_to_commit": {
+     "median": 0.886,
+     "p95": 1.228
+    },
+    "total": {
+     "median": 95.989,
+     "p95": 100.058
+    },
+    "verify": {
+     "median": 0.718,
+     "p95": 0.792
+    }
+   },
+   "runs": 30,
+   "state": "1KiB",
+   "state_bytes_nominal": 1024,
+   "within_budget": null
+  },
+  {
+   "budget_submit_to_commit_ms": 5.0,
+   "cli_patch_ms_median": 97.287,
+   "elements": 32768,
+   "kind": "code_only",
+   "memory": {
+    "copied_bytes": 1179712,
+    "element_bytes": 1048576,
+    "live_charged_bytes": 1179712,
+    "snapshot_charged_bytes": 1179712
+   },
+   "phases_ms": {
+    "compile": {
+     "median": 87.161,
+     "p95": 90.1
+    },
+    "generate": {
+     "median": 1.469,
+     "p95": 1.529
+    },
+    "submit_to_commit": {
+     "median": 0.979,
+     "p95": 1.844
+    },
+    "total": {
+     "median": 90.165,
+     "p95": 93.666
+    },
+    "verify": {
+     "median": 0.699,
+     "p95": 0.779
+    }
+   },
+   "runs": 30,
+   "state": "1MiB",
+   "state_bytes_nominal": 1048576,
+   "within_budget": true
+  },
+  {
+   "budget_submit_to_commit_ms": null,
+   "cli_patch_ms_median": 106.675,
+   "elements": 32768,
+   "kind": "migrating",
+   "memory": null,
+   "phases_ms": {
+    "compile": {
+     "median": 99.322,
+     "p95": 102.478
+    },
+    "generate": {
+     "median": 1.56,
+     "p95": 3.695
+    },
+    "submit_to_commit": {
+     "median": 1.062,
+     "p95": 2.15
+    },
+    "total": {
+     "median": 103.079,
+     "p95": 107.055
+    },
+    "verify": {
+     "median": 0.793,
+     "p95": 1.596
+    }
+   },
+   "runs": 30,
+   "state": "1MiB",
+   "state_bytes_nominal": 1048576,
+   "within_budget": null
+  },
+  {
+   "budget_submit_to_commit_ms": null,
+   "cli_patch_ms_median": 136.891,
+   "elements": 3276800,
+   "kind": "code_only",
+   "memory": {
+    "copied_bytes": 117964864,
+    "element_bytes": 104857600,
+    "live_charged_bytes": 150995008,
+    "snapshot_charged_bytes": 150995008
+   },
+   "phases_ms": {
+    "compile": {
+     "median": 90.259,
+     "p95": 93.081
+    },
+    "generate": {
+     "median": 1.512,
+     "p95": 1.569
+    },
+    "submit_to_commit": {
+     "median": 50.929,
+     "p95": 53.364
+    },
+    "total": {
+     "median": 141.72,
+     "p95": 146.659
+    },
+    "verify": {
+     "median": 0.736,
+     "p95": 0.824
+    }
+   },
+   "runs": 30,
+   "state": "100MiB",
+   "state_bytes_nominal": 104857600,
+   "within_budget": null
+  },
+  {
+   "budget_submit_to_commit_ms": null,
+   "cli_patch_ms_median": 155.589,
+   "elements": 3276800,
+   "kind": "migrating",
+   "memory": null,
+   "phases_ms": {
+    "compile": {
+     "median": 98.694,
+     "p95": 102.039
+    },
+    "generate": {
+     "median": 1.607,
+     "p95": 1.688
+    },
+    "submit_to_commit": {
+     "median": 47.788,
+     "p95": 52.668
+    },
+    "total": {
+     "median": 149.165,
+     "p95": 154.637
+    },
+    "verify": {
+     "median": 0.832,
+     "p95": 0.989
+    }
+   },
+   "runs": 30,
+   "state": "100MiB",
+   "state_bytes_nominal": 104857600,
+   "within_budget": null
+  }
+ ],
+ "pause": [
+  {
+   "budget_ms": 16,
+   "case": "code_only_full_p0",
+   "max_gap_ms": 16.168,
+   "median_max_gap_ms": 16.112,
+   "pause_ms": 0.168,
+   "repeats": 5,
+   "state": "1KiB",
+   "tick_ms": 16,
+   "within_budget": true
+  },
+  {
+   "budget_ms": 16,
+   "case": "code_only_none_p0",
+   "max_gap_ms": 16.145,
+   "median_max_gap_ms": 16.137,
+   "pause_ms": 0.145,
+   "repeats": 5,
+   "state": "1KiB",
+   "tick_ms": 16,
+   "within_budget": true
+  },
+  {
+   "budget_ms": 16,
+   "case": "code_only_full_p1",
+   "max_gap_ms": 16.26,
+   "median_max_gap_ms": 16.125,
+   "pause_ms": 0.26,
+   "repeats": 5,
+   "state": "1KiB",
+   "tick_ms": 16,
+   "within_budget": true
+  },
+  {
+   "budget_ms": 16,
+   "case": "migrating_p0",
+   "max_gap_ms": 16.259,
+   "median_max_gap_ms": 16.25,
+   "pause_ms": 0.259,
+   "repeats": 5,
+   "state": "1KiB",
+   "tick_ms": 16,
+   "within_budget": true
+  },
+  {
+   "budget_ms": 16,
+   "case": "migrating_p1",
+   "max_gap_ms": 16.253,
+   "median_max_gap_ms": 16.131,
+   "pause_ms": 0.253,
+   "repeats": 5,
+   "state": "1KiB",
+   "tick_ms": 16,
+   "within_budget": true
+  },
+  {
+   "budget_ms": 16,
+   "case": "code_only_full_p0",
+   "max_gap_ms": 16.26,
+   "median_max_gap_ms": 16.115,
+   "pause_ms": 0.26,
+   "repeats": 5,
+   "state": "1MiB",
+   "tick_ms": 16,
+   "within_budget": true
+  },
+  {
+   "budget_ms": 16,
+   "case": "code_only_none_p0",
+   "max_gap_ms": 16.234,
+   "median_max_gap_ms": 16.18,
+   "pause_ms": 0.234,
+   "repeats": 5,
+   "state": "1MiB",
+   "tick_ms": 16,
+   "within_budget": true
+  },
+  {
+   "budget_ms": 16,
+   "case": "code_only_full_p1",
+   "max_gap_ms": 16.146,
+   "median_max_gap_ms": 16.064,
+   "pause_ms": 0.146,
+   "repeats": 5,
+   "state": "1MiB",
+   "tick_ms": 16,
+   "within_budget": true
+  },
+  {
+   "budget_ms": 16,
+   "case": "migrating_p0",
+   "max_gap_ms": 17.187,
+   "median_max_gap_ms": 16.227,
+   "pause_ms": 1.187,
+   "repeats": 5,
+   "state": "1MiB",
+   "tick_ms": 16,
+   "within_budget": true
+  },
+  {
+   "budget_ms": 16,
+   "case": "migrating_p1",
+   "max_gap_ms": 16.841,
+   "median_max_gap_ms": 16.014,
+   "pause_ms": 0.841,
+   "repeats": 5,
+   "state": "1MiB",
+   "tick_ms": 16,
+   "within_budget": true
+  },
+  {
+   "budget_ms": null,
+   "case": "code_only_full_p0",
+   "max_gap_ms": 86.686,
+   "median_max_gap_ms": 80.249,
+   "pause_ms": 70.686,
+   "repeats": 5,
+   "state": "100MiB",
+   "tick_ms": 16,
+   "within_budget": null
+  },
+  {
+   "budget_ms": null,
+   "case": "code_only_none_p0",
+   "max_gap_ms": 16.156,
+   "median_max_gap_ms": 16.119,
+   "pause_ms": 0.156,
+   "repeats": 5,
+   "state": "100MiB",
+   "tick_ms": 16,
+   "within_budget": null
+  },
+  {
+   "budget_ms": null,
+   "case": "code_only_full_p1",
+   "max_gap_ms": 71.096,
+   "median_max_gap_ms": 68.211,
+   "pause_ms": 55.096,
+   "repeats": 5,
+   "state": "100MiB",
+   "tick_ms": 16,
+   "within_budget": null
+  },
+  {
+   "budget_ms": null,
+   "case": "migrating_p0",
+   "max_gap_ms": 62.593,
+   "median_max_gap_ms": 59.041,
+   "pause_ms": 46.593,
+   "repeats": 5,
+   "state": "100MiB",
+   "tick_ms": 16,
+   "within_budget": null
+  },
+  {
+   "budget_ms": null,
+   "case": "migrating_p1",
+   "max_gap_ms": 50.643,
+   "median_max_gap_ms": 48.042,
+   "pause_ms": 34.643,
+   "repeats": 5,
+   "state": "100MiB",
+   "tick_ms": 16,
+   "within_budget": null
+  }
+ ],
+ "snapshot_clone": [
+  {
+   "clone_bytes": 1216,
+   "clone_ns_median": 2308.0,
+   "clone_ns_p95": 3572.0,
+   "elements": 32,
+   "runs": 2000,
+   "state": "1KiB",
+   "state_bytes_nominal": 1024
+  },
+  {
+   "clone_bytes": 1179712,
+   "clone_ns_median": 489906.0,
+   "clone_ns_p95": 540777.0,
+   "elements": 32768,
+   "runs": 200,
+   "state": "1MiB",
+   "state_bytes_nominal": 1048576
+  },
+  {
+   "clone_bytes": 150995008,
+   "clone_ns_median": 44615081.0,
+   "clone_ns_p95": 51666548.0,
+   "elements": 3276800,
+   "runs": 10,
+   "state": "100MiB",
+   "state_bytes_nominal": 104857600
+  }
+ ],
+ "steady_state": [
+  {
+   "budget_ratio": 1.5,
+   "compiler": "gcc 16.2.1",
+   "ns_per_step": {
+    "c_reference": 609702.825,
+    "checked": 643616.65,
+    "no_backedge_safepoint": 601834.3,
+    "no_bounds": 626051.525,
+    "no_entry_check": 617024.7,
+    "no_overflow": 645248.625,
+    "unchecked": 644301.9
+   },
+   "overhead_share": {
+    "backedge_safepoint": 1.232,
+    "bounds": 0.5179,
+    "entry_check": 0.7841,
+    "overflow": -0.0481,
+    "unattributed": -1.4859
+   },
+   "ratio_vs_c": 1.0556,
+   "result": 6708802629025,
+   "result_matches_reference": true,
+   "samples": 21,
+   "steps_per_sample": 40,
+   "within_budget": true,
+   "workload": "arith"
+  },
+  {
+   "budget_ratio": 1.5,
+   "compiler": "clang 23.1.3",
+   "ns_per_step": {
+    "c_reference": 351108.925,
+    "checked": 516057.25,
+    "no_backedge_safepoint": 516106.175,
+    "no_bounds": 516304.375,
+    "no_entry_check": 516164.825,
+    "no_overflow": 349587.175,
+    "unchecked": 348597.675
+   },
+   "overhead_share": {
+    "backedge_safepoint": -0.0003,
+    "bounds": -0.0015,
+    "entry_check": -0.0007,
+    "overflow": 1.0092,
+    "unattributed": -0.0067
+   },
+   "ratio_vs_c": 1.4698,
+   "result": 6708802629025,
+   "result_matches_reference": true,
+   "samples": 21,
+   "steps_per_sample": 40,
+   "within_budget": true,
+   "workload": "arith"
+  },
+  {
+   "budget_ratio": 1.5,
+   "compiler": "gcc 16.2.1",
+   "ns_per_step": {
+    "c_reference": 341502.325,
+    "checked": 294679.45,
+    "no_backedge_safepoint": 337980.65,
+    "no_bounds": 302461.6,
+    "no_entry_check": 323586.25,
+    "no_overflow": 290224.475,
+    "unchecked": 326506.45
+   },
+   "overhead_share": {
+    "backedge_safepoint": 0.9248,
+    "bounds": 0.1662,
+    "entry_check": 0.6174,
+    "overflow": -0.0951,
+    "unattributed": -0.6133
+   },
+   "ratio_vs_c": 0.8629,
+   "result": 378888.96088156773,
+   "result_matches_reference": true,
+   "samples": 21,
+   "steps_per_sample": 40,
+   "within_budget": true,
+   "workload": "particles"
+  },
+  {
+   "budget_ratio": 1.5,
+   "compiler": "clang 23.1.3",
+   "ns_per_step": {
+    "c_reference": 212953.875,
+    "checked": 294821.175,
+    "no_backedge_safepoint": 298472.85,
+    "no_bounds": 263246.0,
+    "no_entry_check": 294263.85,
+    "no_overflow": 292882.1,
+    "unchecked": 260913.45
+   },
+   "overhead_share": {
+    "backedge_safepoint": -0.0446,
+    "bounds": 0.3857,
+    "entry_check": 0.0068,
+    "overflow": 0.0237,
+    "unattributed": 0.6284
+   },
+   "ratio_vs_c": 1.3844,
+   "result": 378888.96088156773,
+   "result_matches_reference": true,
+   "samples": 21,
+   "steps_per_sample": 40,
+   "within_budget": true,
+   "workload": "particles"
+  },
+  {
+   "budget_ratio": 1.5,
+   "compiler": "gcc 16.2.1",
+   "ns_per_step": {
+    "c_reference": 99702.65,
+    "checked": 382287.75,
+    "no_backedge_safepoint": 384707.875,
+    "no_bounds": 383270.55,
+    "no_entry_check": 370346.55,
+    "no_overflow": 290560.45,
+    "unchecked": 100097.225
+   },
+   "overhead_share": {
+    "backedge_safepoint": -0.0086,
+    "bounds": -0.0035,
+    "entry_check": 0.0423,
+    "overflow": 0.3246,
+    "unattributed": 0.6452
+   },
+   "ratio_vs_c": 3.8343,
+   "result": 77025,
+   "result_matches_reference": true,
+   "samples": 21,
+   "steps_per_sample": 40,
+   "within_budget": false,
+   "workload": "calls"
+  },
+  {
+   "budget_ratio": 1.5,
+   "compiler": "clang 23.1.3",
+   "ns_per_step": {
+    "c_reference": 194797.5,
+    "checked": 351311.075,
+    "no_backedge_safepoint": 376616.85,
+    "no_bounds": 376641.7,
+    "no_entry_check": 353741.025,
+    "no_overflow": 273281.225,
+    "unchecked": 195381.925
+   },
+   "overhead_share": {
+    "backedge_safepoint": -0.1617,
+    "bounds": -0.1618,
+    "entry_check": -0.0155,
+    "overflow": 0.4986,
+    "unattributed": 0.8404
+   },
+   "ratio_vs_c": 1.8035,
+   "result": 77025,
+   "result_matches_reference": true,
+   "samples": 21,
+   "steps_per_sample": 40,
+   "within_budget": false,
+   "workload": "calls"
+  },
+  {
+   "budget_ratio": 1.5,
+   "compiler": "gcc 16.2.1",
+   "ns_per_step": {
+    "c_reference": 353004.65,
+    "checked": 385894.55,
+    "no_backedge_safepoint": 365596.425,
+    "no_bounds": 366372.9,
+    "no_entry_check": 360528.075,
+    "no_overflow": 374208.7,
+    "unchecked": 354725.575
+   },
+   "overhead_share": {
+    "backedge_safepoint": 0.6172,
+    "bounds": 0.5935,
+    "entry_check": 0.7713,
+    "overflow": 0.3553,
+    "unattributed": -1.3373
+   },
+   "ratio_vs_c": 1.0932,
+   "result": 8946429921157,
+   "result_matches_reference": true,
+   "samples": 21,
+   "steps_per_sample": 40,
+   "within_budget": true,
+   "workload": "arrays"
+  },
+  {
+   "budget_ratio": 1.5,
+   "compiler": "clang 23.1.3",
+   "ns_per_step": {
+    "c_reference": 504223.7,
+    "checked": 564362.75,
+    "no_backedge_safepoint": 564739.85,
+    "no_bounds": 564774.775,
+    "no_entry_check": 564453.775,
+    "no_overflow": 516483.275,
+    "unchecked": 516788.1
+   },
+   "overhead_share": {
+    "backedge_safepoint": -0.0063,
+    "bounds": -0.0069,
+    "entry_check": -0.0015,
+    "overflow": 0.7961,
+    "unattributed": 0.2186
+   },
+   "ratio_vs_c": 1.1193,
+   "result": 8946429921157,
+   "result_matches_reference": true,
+   "samples": 21,
+   "steps_per_sample": 40,
+   "within_budget": true,
+   "workload": "arrays"
+  },
+  {
+   "budget_ratio": 1.5,
+   "compiler": "gcc 16.2.1",
+   "ns_per_step": {
+    "c_reference": 165866.725,
+    "checked": 235462.4,
+    "no_backedge_safepoint": 161036.0,
+    "no_bounds": 242499.675,
+    "no_entry_check": 248897.775,
+    "no_overflow": 241094.975,
+    "unchecked": 165762.75
+   },
+   "overhead_share": {
+    "backedge_safepoint": 1.0694,
+    "bounds": -0.1011,
+    "entry_check": -0.193,
+    "overflow": -0.0809,
+    "unattributed": 0.3056
+   },
+   "ratio_vs_c": 1.4196,
+   "result": 163721.875,
+   "result_matches_reference": true,
+   "samples": 21,
+   "steps_per_sample": 40,
+   "within_budget": true,
+   "workload": "matrix"
+  },
+  {
+   "budget_ratio": 1.5,
+   "compiler": "clang 23.1.3",
+   "ns_per_step": {
+    "c_reference": 249477.35,
+    "checked": 256140.375,
+    "no_backedge_safepoint": 247758.775,
+    "no_bounds": 254409.8,
+    "no_entry_check": 248590.975,
+    "no_overflow": 256497.9,
+    "unchecked": 248126.35
+   },
+   "overhead_share": {
+    "backedge_safepoint": 1.2579,
+    "bounds": 0.2597,
+    "entry_check": 1.133,
+    "overflow": -0.0537,
+    "unattributed": -1.5969
+   },
+   "ratio_vs_c": 1.0267,
+   "result": 163721.875,
+   "result_matches_reference": true,
+   "samples": 21,
+   "steps_per_sample": 40,
+   "within_budget": true,
+   "workload": "matrix"
+  }
+ ]
+}
