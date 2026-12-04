@@ -586,6 +586,90 @@ static const char *parse_commit(const al_json_doc_t *doc, const al_json_value_t 
     return NULL;
 }
 
+/* A recorded fault object (al_host_fault_write): its kind names it. */
+static bool is_fault_object(const al_json_doc_t *doc, const al_json_value_t *f)
+{
+    return al_json_kind(f) == AL_JSON_OBJECT && get_str(doc, f, "kind") != NULL;
+}
+
+static bool is_one_of(const char *s, const char *a, const char *b)
+{
+    return s && (strcmp(s, a) == 0 || strcmp(s, b) == 0);
+}
+
+/* A fault that parked the cell: the generation it ran on, the tick and the fault. */
+static const char *parse_fault(const al_json_doc_t *doc, const al_json_value_t *o, record_t *r)
+{
+    if (!get_u64(doc, o, "gen", &r->gen) || !r->gen) return "invalid generation";
+    r->has_gen = true;
+    if (!get_u64(doc, o, "tick", &r->tick)) return "invalid tick";
+    if (!is_fault_object(doc, al_json_get(doc, o, "fault"))) return "invalid fault";
+    return NULL;
+}
+
+/* An attempt or exec record carries the history fields of DESIGN.md §7.6 as
+ * journal_entry writes them; history re-emits the line, so every field it
+ * presents must be present and well formed. A rejected attempt never reached a
+ * generation (gen null); a rolled-back attempt names its reserved generation;
+ * an exec names the generation it ran on and its source. */
+static const char *parse_history_event(const al_json_doc_t *doc, const al_json_value_t *o, record_t *r)
+{
+    bool exec = r->type == R_EXEC;
+    const char *kind = get_str(doc, o, "kind"), *status = get_str(doc, o, "status");
+    if (exec ? !kind || strcmp(kind, "exec") != 0 : !is_one_of(kind, "patch", "rollback")) return "invalid kind";
+    if (exec ? !status || strcmp(status, "applied") != 0 : !is_one_of(status, "rejected", "rolled_back"))
+        return "invalid status";
+    bool rejected = !exec && strcmp(status, "rejected") == 0;
+    if (!get_opt_u64(doc, o, "gen", &r->has_gen, &r->gen) || (r->has_gen && !r->gen) || r->has_gen == rejected)
+        return "invalid generation";
+    /* A rejected candidate may never have loaded: its ir_hash is the client's claim. */
+    const char *ir = get_str(doc, o, "ir_hash");
+    if (!ir || (!rejected && !is_hex64(ir))) return "invalid ir_hash";
+    /* ... and a candidate that never loaded has no state type. */
+    bool no_state = rejected && al_json_kind(al_json_get(doc, o, "state_type_hash")) == AL_JSON_NULL;
+    if (!no_state && !is_hex64(get_str(doc, o, "state_type_hash"))) return "invalid state_type_hash";
+    bool has_parent;
+    uint64_t parent;
+    if (!get_opt_u64(doc, o, "parent_gen", &has_parent, &parent) || (has_parent && !parent) ||
+        (!exec && !has_parent))
+        return "invalid parent_gen";
+    if (!get_str(doc, o, "note")) return "invalid note";
+    if (!get_u64(doc, o, "tick", &r->tick)) return "invalid tick";
+    uint64_t u;
+    bool b;
+    if (!exec) {
+        if (!get_u64(doc, o, "probation_ticks", &u) || u > UINT32_MAX ||
+            !al_json_get_bool(al_json_get(doc, o, "migrated"), &b))
+            return "invalid probation_ticks or migrated";
+        const char *mode = get_str(doc, o, "mode");
+        bool rollback = strcmp(kind, "rollback") == 0;
+        if (rollback ? !is_one_of(mode, "code", "snapshot") : al_json_get(doc, o, "mode") != NULL)
+            return "invalid mode";
+        if (rollback ? !get_u64(doc, o, "target_gen", &u) || !u : al_json_get(doc, o, "target_gen") != NULL)
+            return "invalid target_gen";
+        if (rollback && strcmp(mode, "snapshot") == 0 ? !get_u64(doc, o, "discarded_ticks", &u)
+                                                      : al_json_get(doc, o, "discarded_ticks") != NULL)
+            return "invalid discarded_ticks";
+    }
+    const al_json_value_t *v = al_json_get(doc, o, "source");
+    if (exec ? !get_str(doc, o, "source") : v != NULL) return "invalid source";
+    v = al_json_get(doc, o, "source_truncated");
+    if (v && (!exec || !al_json_get_bool(v, &b))) return "invalid source_truncated";
+    v = al_json_get(doc, o, "grant");
+    if (v) {
+        if (al_json_kind(v) != AL_JSON_ARRAY) return "invalid grant";
+        for (const al_json_value_t *c = al_json_first(v); c; c = al_json_next(v, c)) {
+            size_t len = 0;
+            const char *cap = al_json_get_string(doc, c, &len);
+            if (!cap || strlen(cap) != len) return "invalid grant";
+        }
+    }
+    if (al_json_get(doc, o, "error") && !get_str(doc, o, "error")) return "invalid error";
+    v = al_json_get(doc, o, "fault");
+    if (v && !is_fault_object(doc, v)) return "invalid fault";
+    return NULL;
+}
+
 static const char *const reasons[] = {"request", "periodic", "shutdown", "restart", "fault-restore"};
 
 static const char *parse_body(const al_json_doc_t *doc, const al_json_value_t *o, const char *type,
@@ -615,8 +699,8 @@ static const char *parse_body(const al_json_doc_t *doc, const al_json_value_t *o
     }
     if (!strcmp(type, "attempt") || !strcmp(type, "exec") || !strcmp(type, "fault")) {
         r->type = !strcmp(type, "attempt") ? R_ATTEMPT : !strcmp(type, "exec") ? R_EXEC : R_FAULT;
-        if (!get_opt_u64(doc, o, "gen", &r->has_gen, &r->gen)) return "invalid generation";
-        if (al_json_get(doc, o, "tick") && !get_u64(doc, o, "tick", &r->tick)) return "invalid tick";
+        const char *why = r->type == R_FAULT ? parse_fault(doc, o, r) : parse_history_event(doc, o, r);
+        if (why) return why;
         if (!(r->line = strndup(line, len))) return "out of memory";
         return NULL;
     }
@@ -706,6 +790,11 @@ static const char *validate_record(const al_store_t *s, const record_t *r)
     } else if (r->type == R_CHECKPOINT) {
         if (!head || r->commit != head->seq || r->gen != head->gen)
             return "checkpoint is not bound to the active commit";
+    } else if (r->type != R_RESERVE) {
+        /* History events are journaled only after the root commit, and every
+         * generation they name was reserved before use. */
+        if (!head) return "a history event before the root commit";
+        if (r->has_gen && r->gen > s->max_gen) return "the event names an unreserved generation";
     }
     return NULL;
 }

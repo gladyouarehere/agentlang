@@ -43,7 +43,7 @@ pub(crate) fn plan(
 
     let mut planner = Planner {
         old, new, options, ancestors: repair_ancestors(&old.types, &users), users: &users,
-        old_extra: None, new_extra: None, visits: BTreeMap::new(), steps: Vec::new(),
+        old_extra: None, new_extra: None, visits: BTreeMap::new(), retargeting: 0, steps: Vec::new(),
         checked: Vec::new(), diagnostics,
     };
     if let Err(Failure::Shape { details, nested }) = planner.derive(from, to) {
@@ -98,6 +98,9 @@ impl Failure {
 
 type Conversion = Result<usize, Failure>;
 
+/// The placeholder index of a conversion that is still being derived (see `Planner::retarget`).
+const PENDING: usize = usize::MAX;
+
 // A visiting pair has no result yet; a request for it would produce a recursive migration.
 struct Planner<'a> {
     old: &'a ProgramIr,
@@ -108,6 +111,8 @@ struct Planner<'a> {
     old_extra: Option<TypeTable>,
     new_extra: Option<TypeTable>,
     visits: BTreeMap<String, BTreeMap<String, Option<Conversion>>>,
+    /// Nesting depth of handle retargets whose element conversion is being derived (see `retarget`).
+    retargeting: usize,
     steps: Vec<MigrationStep>,
     checked: Vec<CheckedMigrate>,
     diagnostics: Vec<Diagnostic>,
@@ -117,6 +122,9 @@ impl<'a> Planner<'a> {
     fn derive(&mut self, from: &str, to: &str) -> Conversion {
         if let Some(result) = self.visits.get(from).and_then(|targets| targets.get(to)) {
             return result.clone().unwrap_or_else(|| {
+                // Below a retarget, a visiting pair is a handle inside its own element: the
+                // structural parents that receive this placeholder only test for success.
+                if self.retargeting > 0 { return Ok(PENDING); }
                 let mut details = pair_details(from, to);
                 details["reason"] = json!("cycle");
                 Err(Failure::Shape { details, nested: true })
@@ -135,8 +143,12 @@ impl<'a> Planner<'a> {
         let b = layout(&self.new.types, &self.new_extra, to).unwrap();
         let mut checked = None;
         let kind = if let Some(user) = self.users.get(from).and_then(|targets| targets.get(to)) {
+            // A body records the plan index of every conversion it requests, so a visiting pair
+            // is a recursive migration there even below a retarget.
+            let retargeting = std::mem::take(&mut self.retargeting);
             let (body, diagnostics) = body::check(self.old, self.new, user.clone(), self.options,
                 |from, to| self.request(from, to));
+            self.retargeting = retargeting;
             self.diagnostics.extend(diagnostics);
             checked = Some(body.ok_or(Failure::Reported)?);
             User
@@ -157,8 +169,17 @@ impl<'a> Planner<'a> {
                     self.derive(elem(&a), elem(&b)).map_err(Failure::nested)?;
                     Arena
                 }
-                // Retargeting needs a declared conversion, but does not execute it.
-                ("handle", "handle") if elem(&a) == elem(&b) || self.users.get(elem(&a)).is_some_and(|targets| targets.contains_key(elem(&b))) => Handle,
+                ("handle", "handle") => {
+                    self.retarget(elem(&a), elem(&b)).map_err(|cause| match cause {
+                        Failure::Reported => Failure::Reported,
+                        Failure::Shape { details: cause, .. } => {
+                            let mut details = pair_details(from, to);
+                            if !cause.is_null() { details["causes"] = json!([cause]); }
+                            Failure::Shape { details, nested: false }
+                        }
+                    })?;
+                    Handle
+                }
                 ("enum", "enum") if from == to => {
                     let missing: Vec<_> = a.variants.iter().filter(|v| !b.variants.contains(v)).collect();
                     if !missing.is_empty() {
@@ -234,6 +255,26 @@ impl<'a> Planner<'a> {
             return Err(Failure::Shape { details, nested: true });
         }
         if reported { Err(Failure::Reported) } else { Ok(()) }
+    }
+
+    /// Whether `Handle<from>` may be retargeted to `Handle<to>` (§4.9 rule 3): the element names
+    /// match, or this patch defines `M(from, to)` by rules 1–5. The handle conversion copies the bits
+    /// and never runs the element conversion, so a pair that is still being derived when the element
+    /// conversion reaches it again (a handle inside its own element) counts as defined: if that
+    /// pair fails, so does every conversion that holds this handle, and the patch is rejected.
+    /// A shape error carries the element's failure details, if there are any.
+    fn retarget(&mut self, from: &str, to: &str) -> Result<(), Failure> {
+        if from == to || self.users.get(from).is_some_and(|targets| targets.contains_key(to)) {
+            return Ok(());
+        }
+        if !ensure_layout(&self.old.types, &mut self.old_extra, from)
+            || !ensure_layout(&self.new.types, &mut self.new_extra, to) {
+            return Err(Failure::Shape { details: Value::Null, nested: false });
+        }
+        self.retargeting += 1;
+        let result = self.derive(from, to);
+        self.retargeting -= 1;
+        result.map(drop)
     }
 
     fn request(&mut self, from: &Ty, to: &Ty) -> Result<usize, Value> {

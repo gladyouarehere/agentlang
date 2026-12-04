@@ -76,12 +76,20 @@ REVIEWED = {
 
 PREFIXES = {'lock', 'rep', 'repz', 'repnz', 'repe', 'repne', 'notrack', 'bnd', 'data16', 'cs',
             'ds', 'ss', 'es', 'fs', 'gs', 'addr32', 'xacquire', 'xrelease'}
-RSP = {'%rsp', '%esp', '%sp', '%spl'}
-RBP = {'%rbp', '%ebp', '%bp', '%bpl'}
-# The abstract value of %rbp: a depth below the entry %rsp (an int) while it
-# is a known frame pointer, None while it holds no stack address of this
-# function (the caller's value, or a value loaded from memory), and STACK when
-# it was derived from the stack pointer by an unmodelled computation.
+# Register aliases share provenance. Only a full-width value has an exact depth.
+REG_FAMILIES = (
+    ('rax', 'eax', 'ax', 'al', 'ah'), ('rbx', 'ebx', 'bx', 'bl', 'bh'),
+    ('rcx', 'ecx', 'cx', 'cl', 'ch'), ('rdx', 'edx', 'dx', 'dl', 'dh'),
+    ('rsi', 'esi', 'si', 'sil'), ('rdi', 'edi', 'di', 'dil'),
+    ('rsp', 'esp', 'sp', 'spl'), ('rbp', 'ebp', 'bp', 'bpl'),
+    *((f'r{i}', f'r{i}d', f'r{i}w', f'r{i}b') for i in range(8, 16)),
+)
+GPRS = {f'%{reg}': f'%{family[0]}' for family in REG_FAMILIES for reg in family}
+DWORD = {f'%{family[1]}' for family in REG_FAMILIES}
+SAVED = {'%rbx', '%rbp', '%r12', '%r13', '%r14', '%r15'}
+RSP = {alias for alias, reg in GPRS.items() if reg == '%rsp'}
+LEA = {'lea', 'leaq', 'leal', 'leaw'}
+# Exact depths are relative to the entry %rsp. STACK means derived but unknown.
 STACK = 'stack'
 # A memory operand in AT&T syntax: [seg:]disp(base[,index[,scale]]).
 MEMORY = re.compile(r'(?:%\w+:)?(-?0x[0-9a-f]+|-?\d+)?\((%\w+)?(?:,(%\w+)(?:,\d+)?)?\)')
@@ -244,45 +252,44 @@ class Checker:
             return self.resolve(image, m[2]), m[2].split('@')[0]
         return (image, int(m[1], 16)), re.split(r'[@+]', m[2])[0]
 
-    def bound(self, image, addr):
-        """Bytes below its entry %rsp that a call to image:addr can use, and
-        whether it can return."""
-        key = (image.name, addr)
+    def bound(self, image, addr, registers=()):
+        """Stack bound and caller-saved register states at each returning exit."""
+        target = (image.name, addr)
+        key = (*target, registers)
         if key in self.memo:
             result = self.memo[key]
             if isinstance(result, Unbounded):
                 raise result
             return result
-        if key in self.active:
+        if target in self.active:
             raise Unbounded(f'call cycle through {image.where(addr)}')
-        self.active.add(key)
+        self.active.add(target)
         try:
-            out = self.interpret(image, addr)
+            out = self.interpret(image, addr, registers=registers)
             result = (out['bound'], out['returns'])
         except Unbounded as err:
             err = Unbounded(f'{err} <- {image.where(addr)}')
             self.memo[key] = err
             raise err from None
         finally:
-            self.active.discard(key)
+            self.active.discard(target)
         self.memo[key] = result
         return result
 
-    def interpret(self, image, entry, follow_calls=True, cell_edges=False):
-        """Abstract interpretation of (%rsp depth below the entry %rsp, %rbp
-        depth or None). With follow_calls=False callees are not bounded (only
-        depths are wanted); with cell_edges indirect transfers are recorded as
-        entries into cell code instead of being rejected."""
+    def interpret(self, image, entry, follow_calls=True, cell_edges=False, registers=()):
+        """Track stack depth and register provenance. With follow_calls=False
+        only dispatcher depths are wanted; with cell_edges indirect transfers
+        are recorded as entries into cell code instead of being rejected."""
         seen = {}
-        work = [(entry, 0, None)]
-        out = {'bound': 0, 'returns': False, 'cell': [], 'calls': []}
+        work = [(entry, 0, registers)]
+        out = {'bound': 0, 'returns': set(), 'cell': [], 'calls': []}
         top = 0
         while work:
-            addr, d, rbp = work.pop()
+            addr, d, values = work.pop()
             states = seen.setdefault(addr, set())
-            if (d, rbp) in states:
+            if (d, values) in states:
                 continue
-            states.add((d, rbp))
+            states.add((d, values))
             if len(states) > STATES_PER_ADDRESS:
                 raise Unbounded(f'stack depth does not converge at {image.where(addr)}')
             if d < 0:
@@ -299,17 +306,30 @@ class Checker:
             op, args = decode(text)
             nxt = image.next.get(addr)
 
-            def succ(depth, base=rbp, at=nxt):
+            regs = dict(values)
+            rbp = regs.get('%rbp')
+
+            def succ(depth, registers=values, at=nxt):
                 if at is None:
                     raise Unbounded(f'falls off the end of a section at {here}')
-                work.append((at, depth, base))
+                work.append((at, depth, registers))
 
-            if op != 'nop' and not op.startswith('nop'):
-                for arg in args:
-                    below = stack_access(arg, d, rbp)
-                    if below is not None and below > RED_ZONE:
-                        raise Unbounded(f'access {below} bytes below the stack pointer at {here}: {text}')
+            if op.startswith('nop'):
+                succ(d)
+                continue
             dest = args[-1] if args else ''
+            if op in LEA:
+                # Check exact computed addresses as before, but defer an
+                # unknown address to its eventual use as a memory operand.
+                value = address_value(args[0], d, regs)
+                accesses = (value,) if isinstance(value, int) else ()
+            else:
+                accesses = (address_value(arg, d, regs) for arg in args)
+            for value in accesses:
+                if value == STACK:
+                    raise Unbounded(f'stack address that cannot be proven at {here}: {text}')
+                if value is not None and value - d > RED_ZONE:
+                    raise Unbounded(f'access {value - d} bytes below the stack pointer at {here}: {text}')
             if op in TERMINAL:
                 continue
             if IMPLICIT.match(op):
@@ -317,18 +337,19 @@ class Checker:
             if op.startswith('ret'):
                 if d != 0:
                     raise Unbounded(f'return with {d} bytes left on the stack at {here}')
-                out['returns'] = True
+                out['returns'].add(tuple((reg, value) for reg, value in values if reg not in SAVED))
                 continue
             if op.startswith('call'):
                 if review and review[0] == 'dead-call':
                     self.reviewed.add((image.name, image.build_id, addr, review[0]))
                     succ(d)
                     continue
+                saved = tuple((reg, value) for reg, value in values if reg in SAVED)
                 if args and args[0].startswith('*'):
                     if not cell_edges:
                         raise Unbounded(f'indirect call at {here}: {text}')
                     out['cell'].append({'at': here, 'depth': d, 'rbp': rbp, 'kind': 'call'})
-                    succ(d)
+                    succ(d, saved)
                     continue
                 tgt, name = self.target(image, args[0] if args else '')
                 if tgt is None:
@@ -336,12 +357,12 @@ class Checker:
                 out['calls'].append({'at': here, 'depth': d, 'rbp': rbp, 'image': tgt[0], 'addr': tgt[1],
                                      'name': name})
                 if follow_calls:
-                    child, returns = self.bound(*tgt)
+                    child, returns = self.bound(*tgt, rebase(values, -d - 8))
                     out['bound'] = max(out['bound'], d + 8 + child)
-                else:
-                    returns = name not in NORETURN
-                if returns:
-                    succ(d)
+                    for returned in returns:
+                        succ(d, tuple(sorted(saved + rebase(returned, d + 8))))
+                elif name not in NORETURN:
+                    succ(d, saved)
                 continue
             if op.startswith('j') or op.startswith('loop'):
                 if args and args[0].startswith('*'):
@@ -362,9 +383,9 @@ class Checker:
                     # A tail call into another object returns to our caller.
                     if d != 0:
                         raise Unbounded(f'tail call with {d} bytes on the stack at {here}')
-                    child, returns = self.bound(*tgt)
+                    child, returns = self.bound(*tgt, values)
                     out['bound'] = max(out['bound'], child)
-                    out['returns'] |= returns
+                    out['returns'].update(returns)
                 if not op.startswith('jmp'):
                     succ(d)
                 continue
@@ -374,20 +395,17 @@ class Checker:
             if op.startswith('pop'):
                 if dest in RSP:
                     raise Unbounded(f'pop into the stack pointer at {here}')
-                succ(d - 8, None if dest in RBP else rbp)
+                set_register(regs, dest, None)
+                succ(d - 8, tuple(sorted(regs.items())))
                 continue
             if op.startswith('leave'):
                 if not isinstance(rbp, int):
                     raise Unbounded(f'leave without a known frame pointer at {here}')
-                succ(rbp - 8, None)
+                regs.pop('%rbp')
+                succ(rbp - 8, tuple(sorted(regs.items())))
                 continue
-            if op.startswith(('xchg', 'xadd', 'cmpxchg')) and any(a in RSP | RBP for a in args):
-                if any(a in RSP for a in args):
-                    raise Unbounded(f'exchange with the stack pointer at {here}: {text}')
-                # %rbp takes the other operand's value: no stack address of
-                # this function, unless %rbp exchanges with itself.
-                succ(d, rbp if all(a in RBP for a in args if a.startswith('%')) else None)
-                continue
+            if op.startswith(('xchg', 'xadd', 'cmpxchg')) and any(a in RSP for a in args):
+                raise Unbounded(f'exchange with the stack pointer at {here}: {text}')
             if READ_ONLY.match(op):
                 succ(d)
                 continue
@@ -400,30 +418,35 @@ class Checker:
                 continue
             if dest in RSP:
                 imm = re.fullmatch(r'\$(0x[0-9a-f]+)', args[0]) if len(args) == 2 else None
-                lea = re.fullmatch(r'(-?0x[0-9a-f]+)?\((%rsp|%rbp)\)', args[0]) if len(args) == 2 else None
                 if op in ('sub', 'subq') and imm and dest == '%rsp':
                     succ(d + signed(imm[1]))
                 elif op in ('add', 'addq') and imm and dest == '%rsp':
                     succ(d - signed(imm[1]))
-                elif op in ('lea', 'leaq') and lea and dest == '%rsp':
-                    disp = int(lea[1], 16) if lea[1] else 0
-                    if lea[2] == '%rsp':
-                        succ(d - disp)
-                    elif not isinstance(rbp, int):
-                        raise Unbounded(f'stack pointer from an unknown frame pointer at {here}')
-                    else:
-                        succ(rbp - disp)
-                elif op in ('mov', 'movq') and args[0] == '%rbp' and dest == '%rsp':
-                    if not isinstance(rbp, int):
-                        raise Unbounded(f'stack pointer from an unknown frame pointer at {here}')
-                    succ(rbp)
+                elif op in ('lea', 'leaq', 'mov', 'movq') and dest == '%rsp':
+                    value = register_result(op, args, d, regs)
+                    if not isinstance(value, int):
+                        raise Unbounded(f'stack pointer from an unknown register at {here}')
+                    succ(value)
                 else:
                     raise Unbounded(f'unmodelled stack pointer update at {here}: {text}')
                 continue
-            if dest in RBP:
-                succ(d, frame_pointer(op, args, d, rbp))
-                continue
-            succ(d)
+            if op.startswith(('xchg', 'xadd')) and len(args) == 2:
+                other = register_value(dest, d, regs)
+                value = register_value(args[0], d, regs)
+                set_register(regs, args[0], other)
+                if op.startswith('xadd') and (value is not None or other is not None):
+                    value = STACK
+                set_register(regs, dest, value)
+            elif op.startswith('cmpxchg') and dest in GPRS:
+                if register_value(dest, d, regs) is not None:
+                    regs['%rax'] = STACK  # Failed comparison copies the old destination.
+                if any(register_value(arg, d, regs) is not None for arg in args):
+                    regs[GPRS[dest]] = STACK
+            elif dest in GPRS:
+                if op.startswith('cmov'):
+                    succ(d)  # The condition can leave the destination unchanged.
+                set_register(regs, dest, register_result(op, args, d, regs))
+            succ(d, tuple(sorted(regs.items())))
         out['bound'] = max(out['bound'], top + RED_ZONE)
         return out
 
@@ -434,66 +457,57 @@ def displacement(text):
     return int(text, 16) if 'x' in text else int(text)
 
 
-def stack_access(arg, d, rbp):
-    """How many bytes below the current %rsp (at depth d) the memory operand
-    arg starts, or None if it is not an address in this function's stack.
-    A %rsp- or %rbp-relative address counts against the same physical bound:
-    the depth of a frame-relative byte is the depth of %rbp minus the
-    displacement. An address relative to the stack whose lowest byte cannot be
-    proven (an index register, a partial-width base, a frame pointer of
-    unknown depth) has no bound."""
+def register_value(arg, d, regs):
+    reg = GPRS.get(arg)
+    value = d if reg == '%rsp' else regs.get(reg)
+    return STACK if value is not None and arg != reg else value
+
+
+def address_value(arg, d, regs):
+    """Depth of an effective address, or STACK if derived but not known."""
     m = MEMORY.search(arg)
     if not m:
         return None
-    base, index = m[2], m[3]
-    disp = displacement(m[1])
-    frame = rbp is not None
-    if index in RSP or (frame and index in RBP):
-        raise Unbounded(f'stack address with a stack index register: {arg}')
-    if base in RSP:
-        if base != '%rsp' or index:
-            raise Unbounded(f'stack address that cannot be proven: {arg}')
-        return -disp
-    if base in RBP and frame:
-        if base != '%rbp' or index or rbp == STACK:
-            raise Unbounded(f'frame address that cannot be proven: {arg}')
-        return rbp - disp - d
-    return None
+    _, base, index = m.groups()
+    value = register_value(base, d, regs)
+    if register_value(index, d, regs) is not None or (value is not None and index):
+        return STACK
+    return value - displacement(m[1]) if isinstance(value, int) else value
 
 
-def frame_pointer(op, args, d, rbp):
-    """The abstract %rbp after op writes it (see STACK)."""
+def rebase(values, offset):
+    return tuple((reg, value + offset if isinstance(value, int) else value) for reg, value in values)
+
+
+def set_register(regs, arg, value):
+    reg = GPRS.get(arg)
+    if not reg:
+        return
+    if value is not None:
+        regs[reg] = value if arg == reg else STACK
+    elif arg == reg or arg in DWORD:
+        regs.pop(reg, None)
+    elif reg in regs:
+        regs[reg] = STACK
+
+
+def register_result(op, args, d, regs):
     src = args[0] if len(args) == 2 else None
     dest = args[-1]
-    if op.startswith('lea') and src is not None:
-        m = MEMORY.fullmatch(src)
-        if m and not m[3] and dest == '%rbp':
-            disp = displacement(m[1])
-            if m[2] == '%rsp':
-                return d - disp
-            if m[2] == '%rbp':
-                return rbp - disp if isinstance(rbp, int) else rbp
-        if m and (m[2] in RSP or m[3] in RSP or (rbp is not None and (m[2] in RBP or m[3] in RBP))):
-            return STACK
-        return None
+    if op in LEA:
+        return address_value(src, d, regs)
     if ZEROING.match(op) and src == dest:
         return None
-    if OVERWRITE.match(op) and src is not None and dest == '%rbp':
-        if src == '%rsp' and op in ('mov', 'movq'):
-            return d
-        if src == '%rbp':
-            return rbp
-        return STACK if src in RSP else None
-    if op in ('add', 'addq', 'sub', 'subq') and dest == '%rbp' and isinstance(rbp, int):
+    if OVERWRITE.match(op) or op.startswith('cmov'):
+        return register_value(src, d, regs)
+    old = register_value(dest, d, regs)
+    if op in ('add', 'addq', 'sub', 'subq') and isinstance(old, int):
         imm = re.fullmatch(r'\$(0x[0-9a-f]+)', src or '')
         if imm:
-            return rbp - signed(imm[1]) if op.startswith('add') else rbp + signed(imm[1])
-    # Any other write: the result still derives from a stack address if
-    # %rbp held one before (a partial write or an arithmetic update) or if
-    # a source register is the stack pointer.
-    if rbp is not None or any(a in RSP for a in args):
-        return STACK
-    return None
+            return old - signed(imm[1]) if op.startswith('add') else old + signed(imm[1])
+        if op.startswith('sub') and isinstance(register_value(src, d, regs), int):
+            return None  # The entry address cancels, leaving a scalar difference.
+    return STACK if any(register_value(a, d, regs) is not None for a in args) else None
 
 
 def api_table():

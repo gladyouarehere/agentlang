@@ -49,7 +49,7 @@ printf '%s\n' "$parked"
 "$al" state counter --path count --json
 ```
 
-A steady-state trap parks the cell without undoing writes it already made. Read `last_fault.trap`, `function`, `line`, `column`, and `expr` against the canonical source; an invariant fault names the invariant instead. If a running step will not return, `interrupt` requests a park at a safepoint. For bad state, repair it transactionally with `exec`, then `resume` (which checks invariants). For bad code, a successful fixing patch resumes a parked cell. If state is structurally invalid after a native fault, restore a retained snapshot or restart from a valid checkpoint instead of trying to edit that state.
+A steady-state trap parks the cell without undoing writes it already made. A failed `tick` is not transactional either: `error.details.ticks_run` counts the steps that completed before the failing one, and `error.details.fault.tick` is the live tick afterwards (a trapped or timed-out step does not advance it; a step that fails a `--check-invariants` check does, with `E_INVARIANT_VIOLATION`). Inspect the state before running more steps; never resubmit the batch as a retry. Read `last_fault.trap`, `function`, `line`, `column`, and `expr` against the canonical source; an invariant fault names the invariant instead. If a running step will not return, `interrupt` requests a park at a safepoint. For bad state, repair it transactionally with `exec`, then `resume` (which checks invariants). For bad code, a successful fixing patch resumes a parked cell. If state is structurally invalid after a native fault, restore a retained snapshot or restart from a valid checkpoint instead of trying to edit that state.
 
 <!-- guide: repair -->
 ```sh
@@ -66,4 +66,4 @@ Default rollback restores older code on the current state; a different layout yi
 | `1` | Static verification or compilation failed; no mutation was submitted. |
 | `2` | Command usage error. |
 | `3` | Target, I/O, or transport failure; after a lost reply check `inspect` and `history` before retrying. |
-| `4` | The host refused the request or reported a fault; inspect the details for rollback, restored state, or parking. |
+| `4` | The host refused the request or reported a fault; inspect the details for rollback, restored state, or parking. Only a failed `tick` keeps earlier effects: see `details.ticks_run`. |

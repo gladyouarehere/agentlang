@@ -760,6 +760,28 @@ fn host_refusals_exit_4_with_details() {
     assert_eq!(error_code(&t.json(&["inspect", "gate"], 4)), "E_CELL_BUSY");
 }
 
+/// A failed `tick` is not transactional (DESIGN.md §7.5): the CLI exits 4 and
+/// passes `ticks_run` and the fault through unchanged, without claiming a revert.
+#[test]
+fn tick_fault_exits_4_with_completed_steps() {
+    let t = Tmp::new("tickfault");
+    scripted_host(&t, "stepper", Box::new(|method, params| match method {
+        "tick" => {
+            assert_eq!(params, &json!({"count": 3}));
+            err("E_INVARIANT_VIOLATION", json!({"ticks_run": 1, "fault": {
+                "kind": "invariant", "phase": "step", "tick": 9, "gen": 2,
+                "invariant_index": 0, "invariant": "state.count >= 0"}}))
+        }
+        _ => None,
+    }));
+    let v = t.json(&["tick", "stepper", "3"], 4);
+    assert_eq!(error_code(&v), "E_INVARIANT_VIOLATION", "{v}");
+    let details = &v["error"]["details"];
+    assert_eq!((&details["ticks_run"], &details["fault"]["tick"]), (&json!(1), &json!(9)), "{v}");
+    assert_eq!(details["fault"]["phase"], json!("step"), "{v}");
+    assert!(!details.as_object().unwrap().contains_key("rolled_back"), "{v}");
+}
+
 #[test]
 fn target_resolution() {
     let t = Tmp::new("targets");

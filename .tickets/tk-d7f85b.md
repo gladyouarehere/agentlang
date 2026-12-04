@@ -1,11 +1,11 @@
 ---
 id: tk-d7f85b
 type: bug
-status: open
+status: done
 priority: low
 title: coverage.md cites a renamed al-check diff test
 created_at: 2026-12-04T17:57:15Z
-updated_at: 2026-12-04T17:57:15Z
+updated_at: 2026-12-04T18:00:44Z
 created_by: claude
 tags: verification, coverage
 depends_on:
@@ -15,3 +15,5 @@ python3 tests/verification/check_evidence.py reports 2 unresolved references: te
 
 ## Log
 - 2026-12-04T17:57:15Z [claude] created
+- 2026-12-04T17:59:12Z [codex] claimed (ttl=45m, pid=3050268)
+- 2026-12-04T18:00:44Z [codex] done: Implemented in b0630c9 on agent/tk-d7f85b; check_evidence.py checked 544 references with 0 unresolved.

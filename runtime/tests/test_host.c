@@ -1843,6 +1843,73 @@ static void test_tick_control(void)
     expect_error(&r, "E_NOT_PAUSED");
     drop(&r);
     CHECK(al_host_tick_count(h) == 3 && al_host_status(h) == AL_HOST_PARKED && timing_steps(h) == 4);
+    /* A step fault is not a generation event: history and generation are unchanged. */
+    r = call(h, "history", NULL);
+    EXPECT(r, ok(&r) && count(&r, "result.entries") == 1 && is_str(&r, "result.entries[0].status", "active"));
+    drop(&r);
+    CHECK(al_host_generation(h) == 1);
+    stop(&l);
+}
+
+/* host.tick-control (§7.5, §8.2): a manual tick whose scheduled invariant check
+ * fails. --check-invariants 2 leaves the first step unchecked and checks the
+ * second, after it has returned: E_INVARIANT_VIOLATION, ticks_run 1, but the
+ * live tick includes the violating step and keeps all its writes; fault.tick is
+ * the live tick. A manual tick always parks: neither --on-fault restore (with a
+ * retained snapshot) nor --on-fault exit applies. */
+static void test_tick_invariant_fault(void)
+{
+    al_host_config_t cfg;
+    config(&cfg);
+    cfg.on_fault = AL_ON_FAULT_RESTORE;
+    cfg.check_invariants = 2;
+    live_host_t l = start(&cfg, "cell_flock_v1");
+    al_host_t *h = l.h;
+    ticks(h, 2); /* checked at tick 2: count 2 passes */
+    patch_ok(h, "cell_flock_neg", IR_F9, IR_F1, "\"probation_ticks\":0"); /* keeps a snapshot of gen 1 */
+    call_ok(h, "pause", NULL);
+    reply_t r = call(h, "tick", "{\"count\":3}");
+    expect_error(&r, "E_INVARIANT_VIOLATION");
+    EXPECT(r, num(&r, "error.details.ticks_run") == 1 && is_str(&r, "error.details.fault.kind", "invariant"));
+    EXPECT(r, is_str(&r, "error.details.fault.phase", "step") &&
+              is_str(&r, "error.details.fault.invariant", "state.count >= 0"));
+    EXPECT(r, num(&r, "error.details.fault.invariant_index") == 0 && num(&r, "error.details.fault.tick") == 4 &&
+              num(&r, "error.details.fault.gen") == 2);
+    EXPECT(r, !at(&r, "error.details.rolled_back") && !at(&r, "error.details.restored"));
+    drop(&r);
+    /* Two steps returned (tick 2 -> 4); no third step ran; the cell is parked on the faulted state. */
+    CHECK(al_host_status(h) == AL_HOST_PARKED && al_host_tick_count(h) == 4 && timing_steps(h) == 4);
+    CHECK(state_i64(h, "count") == -1 && al_host_generation(h) == 2);
+    r = inspect(h);
+    EXPECT(r, is_str(&r, "result.status", "parked") && num(&r, "result.tick") == 4 &&
+              is_str(&r, "result.ir_hash", IR_F9));
+    EXPECT(r, is_str(&r, "result.last_fault.kind", "invariant") && num(&r, "result.last_fault.tick") == 4);
+    EXPECT(r, count(&r, "result.memory.snapshots") == 1 && num(&r, "result.memory.snapshots[0].gen") == 1);
+    drop(&r);
+    r = call(h, "history", NULL); /* no restore, no rollback entry */
+    EXPECT(r, ok(&r) && count(&r, "result.entries") == 2 && is_str(&r, "result.entries[1].kind", "patch") &&
+              is_str(&r, "result.entries[1].status", "active"));
+    drop(&r);
+    r = call(h, "tick", NULL);
+    expect_error(&r, "E_NOT_PAUSED");
+    drop(&r);
+    CHECK(al_host_tick_count(h) == 4 && timing_steps(h) == 4);
+    stop(&l);
+
+    config(&cfg);
+    cfg.on_fault = AL_ON_FAULT_EXIT;
+    l = start(&cfg, "cell_flock_v1");
+    h = l.h;
+    patch_ok(h, "cell_flock_leak", IR_F7, IR_F1, "\"probation_ticks\":0");
+    call_ok(h, "pause", NULL);
+    r = call(h, "tick", "{\"count\":2}");
+    expect_error(&r, "E_STEP_TRAP");
+    EXPECT(r, num(&r, "error.details.ticks_run") == 0 && num(&r, "error.details.fault.tick") == 0);
+    drop(&r);
+    int status = -1;
+    CHECK(al_host_status(h) == AL_HOST_PARKED && !al_host_should_exit(h, &status));
+    /* The trapped step's write before its trap is kept; the tick did not advance. */
+    CHECK(al_host_tick_count(h) == 0 && state_i64(h, "count") == 1);
     stop(&l);
 }
 
@@ -3375,6 +3442,7 @@ static void *cell_main(void *arg)
         {"dt", test_dt}, {"lifecycle", test_lifecycle}, {"extension", test_extension},
         {"quotas", test_quotas}, {"building_blocks", test_building_blocks},
         {"start_after_init_failure", test_start_after_init_failure}, {"tick_control", test_tick_control},
+        {"tick_invariant_fault", test_tick_invariant_fault},
         {"tick_config", test_tick_config}, {"dt_interval", test_dt_interval},
         {"on_fault_no_snapshot", test_on_fault_no_snapshot}, {"host_quota", test_host_quota},
         {"trap_reclaim", test_trap_reclaim}, {"private_image", test_private_image},
