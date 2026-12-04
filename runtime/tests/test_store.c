@@ -3464,6 +3464,258 @@ static void test_history_reserve(void)
     close_session(&se);
 }
 
+/* ---- Complete event records (DESIGN.md §§7.6, 7.8): attempt, exec, fault ---------------- */
+
+/* The end of the JSON value at line[i]: a string, a nested container or a scalar. */
+static size_t value_end(const char *line, size_t i)
+{
+    int depth = 0;
+    bool str = false, esc = false;
+    for (; line[i]; i++) {
+        char c = line[i];
+        if (str) {
+            if (esc) esc = false;
+            else if (c == '\\') esc = true;
+            else if (c == '"') str = false;
+            if (!str && !depth) return i + 1;
+            continue;
+        }
+        if (c == '"') str = true;
+        else if (c == '{' || c == '[') depth++;
+        else if (c == '}' || c == ']') {
+            if (!depth) return i;
+            if (!--depth) return i + 1;
+        } else if (c == ',' && !depth) return i;
+    }
+    return i;
+}
+
+/* A copy of a one-line JSON object with the top-level member key replaced by the raw
+ * JSON text value (NULL: removed). */
+static char *edit_member(const char *line, const char *key, const char *value)
+{
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\":", key);
+    size_t n = strlen(line), plen = strlen(pat);
+    CHECK(n > 1 && line[0] == '{');
+    for (size_t i = 1; i < n;) {
+        size_t vstart = i, kend = value_end(line, i); /* the key string */
+        CHECK(line[kend] == ':');
+        size_t vend = value_end(line, kend + 1);
+        bool hit = kend + 1 - vstart == plen && memcmp(line + vstart, pat, plen) == 0;
+        if (hit) {
+            size_t from = value ? kend + 1 : vstart, to = vend;
+            if (!value && line[to] == ',') to++;
+            else if (!value && from > 1) from--; /* the last member: drop the comma before it */
+            const char *v = value ? value : "";
+            size_t vl = strlen(v);
+            char *out = malloc(n - (to - from) + vl + 1);
+            CHECK(out);
+            memcpy(out, line, from);
+            memcpy(out + from, v, vl);
+            memcpy(out + from + vl, line + to, n - to + 1);
+            return out;
+        }
+        CHECK(line[vend] == ',' || line[vend] == '}');
+        i = vend + 1;
+    }
+    FAIL("no member %s in %s", key, line);
+}
+
+/* The 0-based index of the first journal line containing both needles (b may be NULL). */
+static size_t line_with(const char *journal, const char *a, const char *b)
+{
+    size_t idx = 0;
+    for (const char *p = journal; *p; idx++) {
+        const char *e = strchr(p, '\n');
+        CHECK(e);
+        size_t len = (size_t)(e - p);
+        char *l = strndup(p, len);
+        bool found = strstr(l, a) && (!b || strstr(l, b));
+        free(l);
+        if (found) return idx;
+        p = e + 1;
+    }
+    FAIL("no journal line with %s %s", a, b ? b : "");
+}
+
+/* The journal is lines [0, k) of orig followed by text (a complete line or a torn tail). */
+static void journal_through(const char *store, const char *orig, size_t k, const char *text, size_t *prefix_out)
+{
+    size_t prefix = 0;
+    for (size_t i = 0; i < k; i++) prefix = (size_t)(strchr(orig + prefix, '\n') - orig) + 1;
+    spit(journal_of(store), orig, prefix);
+    append_text(journal_of(store), text);
+    if (prefix_out) *prefix_out = prefix;
+}
+
+static char *line_at(const char *orig, size_t k)
+{
+    const char *p = orig;
+    for (size_t i = 0; i < k; i++) p = strchr(p, '\n') + 1;
+    return strndup(p, (size_t)(strchr(p, '\n') - p));
+}
+
+typedef struct {
+    const char *key, *value; /* value NULL: remove the member */
+} member_edit_t;
+
+/* The record at line k edited as given: valid, it reopens; otherwise E_STORE_CORRUPT
+ * names line k + 1 and its offset. The torn copy of an invalid line is only a tail. */
+static void expect_event(const char *store, const char *orig, size_t k, const launch_t *l,
+                         const member_edit_t *edits, size_t n, bool valid)
+{
+    char *line = line_at(orig, k);
+    for (size_t i = 0; i < n; i++) {
+        char *next = edit_member(line, edits[i].key, edits[i].value);
+        free(line);
+        line = next;
+    }
+    size_t ll = strlen(line);
+    char *full = malloc(ll + 2);
+    CHECK(full);
+    memcpy(full, line, ll);
+    memcpy(full + ll, "\n", 2);
+    size_t prefix;
+    journal_through(store, orig, k, full, &prefix);
+    session_t se;
+    if (valid) {
+        open_ok(&se, store, l);
+        reply_t r = report(&se);
+        if (has_warning(&r, "torn_tail")) FAIL("valid event %s: %s", line, r.text);
+        drop(&r);
+        crash_session(&se);
+    } else {
+        reply_t r = open_fail(store, l, "E_STORE_CORRUPT");
+        if (num(&r, "error.details.line") != (int64_t)k + 1 || num(&r, "error.details.offset") != (int64_t)prefix)
+            FAIL("invalid event %s: %s", line, r.text);
+        drop(&r);
+        CHECK(size_of(journal_of(store)) == (long long)(prefix + strlen(full))); /* left as it was */
+        /* Without its newline the same bytes are an unterminated tail, not corruption. */
+        journal_through(store, orig, k, line, NULL);
+        open_ok(&se, store, l);
+        r = report(&se);
+        if (!has_warning(&r, "torn_tail")) FAIL("torn event %s: %s", line, r.text);
+        drop(&r);
+        CHECK(size_of(journal_of(store)) == (long long)prefix);
+        crash_session(&se);
+    }
+    free(full);
+    free(line);
+}
+
+#define EDIT(...) ((const member_edit_t[]){__VA_ARGS__}), (sizeof((const member_edit_t[]){__VA_ARGS__}) / sizeof(member_edit_t))
+#define BAD(k, v) expect_event(st, orig, idx, &l, EDIT({k, v}), false)
+
+static void test_event_records(void)
+{
+    static const char *const log_grant[] = {"log"};
+    path_t store = new_dir("events");
+    session_t se;
+    open_ok(&se, store.p, &(launch_t){.cell = "cell_counter_log", .grants = log_grant, .grant_count = 1,
+                                      .grants_set = true});
+    reply_t r = call(se.h, "patch", "{\"so_path\":\"%s\",\"ir_hash\":\"%s\",\"base_ir_hash\":\"%s\","
+                     "\"probation_ticks\":1,\"note\":\"trial\"}", fx("cell_counter_logtrap"), IR_CL2, IR_CL);
+    expect_error(&r, "E_PROBATION_TRAP");
+    drop(&r);
+    r = patch(se.h, "cell_counter_v2", IR_C2, IR_C1, 0);
+    expect_error(&r, "E_PATCH_STALE_BASE");
+    drop(&r);
+    CHECK(patch_ok(se.h, "cell_counter_logtrap", IR_CL2, IR_CL, 0) == 3);
+    ticks(se.h, 1);
+    CHECK(al_host_status(se.h) == AL_HOST_PARKED);
+    crash_session(&se);
+    size_t len;
+    char *orig = slurp(journal_of(store.p), &len);
+    launch_t l = {.restore = true};
+
+    /* A rolled-back attempt names its reserved generation and carries every history field. */
+    size_t idx = line_with(orig, "\"type\":\"attempt\"", "\"rolled_back\"");
+    expect_event(store.p, orig, idx, &l, EDIT({"note", "\"trial\""}), true);
+    static const member_edit_t rolled_back[] = {
+        {"gen", NULL}, {"gen", "null"}, {"gen", "0"}, {"gen", "\"2\""}, {"gen", "99"},
+        {"ir_hash", NULL}, {"ir_hash", "null"}, {"ir_hash", "\"client\""},
+        {"state_type_hash", NULL}, {"state_type_hash", "null"},
+        {"kind", NULL}, {"kind", "\"exec\""}, {"kind", "\"start\""},
+        {"parent_gen", NULL}, {"parent_gen", "null"}, {"parent_gen", "0"},
+        {"status", NULL}, {"status", "\"applied\""}, {"status", "\"active\""},
+        {"note", NULL}, {"note", "null"},
+        {"probation_ticks", NULL}, {"probation_ticks", "4294967296"}, {"migrated", NULL}, {"migrated", "0"},
+        {"tick", NULL}, {"tick", "-1"},
+        {"fault", "null"}, {"fault", "{}"}, {"error", "1"},
+        {"note", "\"\",\"source\":\"x\""}, {"note", "\"\",\"mode\":\"code\""},
+        {"note", "\"\",\"grant\":\"log\""}, {"note", "\"\",\"grant\":[1]"},
+    };
+    for (size_t i = 0; i < sizeof(rolled_back) / sizeof(rolled_back[0]); i++)
+        expect_event(store.p, orig, idx, &l, &rolled_back[i], 1, false);
+    /* As a rollback it names its mode and target; a snapshot rollback its discarded ticks. */
+    expect_event(store.p, orig, idx, &l, EDIT({"kind", "\"rollback\""}), false);
+    expect_event(store.p, orig, idx, &l,
+                 EDIT({"kind", "\"rollback\""}, {"note", "\"\",\"mode\":\"code\",\"target_gen\":1"}), true);
+    expect_event(store.p, orig, idx, &l, EDIT({"kind", "\"rollback\""}, {"note", "\"\",\"mode\":\"code\""}), false);
+    expect_event(store.p, orig, idx, &l,
+                 EDIT({"kind", "\"rollback\""}, {"note", "\"\",\"mode\":\"back\",\"target_gen\":1"}), false);
+    expect_event(store.p, orig, idx, &l,
+                 EDIT({"kind", "\"rollback\""}, {"note", "\"\",\"mode\":\"snapshot\",\"target_gen\":1"}), false);
+    expect_event(store.p, orig, idx, &l,
+                 EDIT({"kind", "\"rollback\""},
+                      {"note", "\"\",\"mode\":\"snapshot\",\"target_gen\":1,\"discarded_ticks\":0"}), true);
+
+    /* A genuinely rejected attempt never reached a generation: null gen, and its ir_hash is
+     * the client's claim; it must not name a generation. */
+    idx = line_with(orig, "\"type\":\"attempt\"", "\"rejected\"");
+    char *rej = line_at(orig, idx);
+    CHECK(strstr(rej, "\"gen\":null"));
+    free(rej);
+    expect_event(store.p, orig, idx, &l, EDIT({"ir_hash", "\"client\""}, {"state_type_hash", "null"}), true);
+    static const member_edit_t rejected[] = {
+        {"gen", NULL}, {"gen", "2"}, {"ir_hash", NULL}, {"ir_hash", "7"}, {"state_type_hash", NULL},
+        {"state_type_hash", "\"short\""}, {"parent_gen", "null"}, {"note", NULL}, {"tick", NULL},
+        {"probation_ticks", NULL}, {"migrated", NULL}, {"status", "\"applied\""},
+    };
+    for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++)
+        expect_event(store.p, orig, idx, &l, &rejected[i], 1, false);
+
+    /* A fault names its generation and tick and carries the fault. */
+    idx = line_with(orig, "\"type\":\"fault\"", NULL);
+    expect_event(store.p, orig, idx, &l, EDIT({"tick", "1"}), true);
+    static const member_edit_t faults[] = {
+        {"gen", NULL}, {"gen", "null"}, {"gen", "0"}, {"gen", "99"}, {"tick", NULL}, {"tick", "null"},
+        {"fault", NULL}, {"fault", "null"}, {"fault", "{}"}, {"fault", "\"trap\""},
+    };
+    for (size_t i = 0; i < sizeof(faults) / sizeof(faults[0]); i++)
+        expect_event(store.p, orig, idx, &l, &faults[i], 1, false);
+    free(orig);
+
+    /* An applied exec names the generation it ran on and its source. */
+    path_t ex = new_dir("events-exec");
+    open_ok(&se, ex.p, &(launch_t){.cell = "unit_cell_next", .unit = true});
+    ticks(se.h, 4);
+    r = exec_unit(se.h, "unit_exec");
+    expect_ok(&r);
+    drop(&r);
+    crash_session(&se);
+    orig = slurp(journal_of(ex.p), &len);
+    l = (launch_t){.restore = true, .unit = true};
+    idx = line_with(orig, "\"type\":\"exec\"", NULL);
+    {
+        const char *st = ex.p;
+        expect_event(st, orig, idx, &l, EDIT({"note", "\"\""}), true);
+        BAD("gen", NULL); BAD("gen", "null"); BAD("gen", "0"); BAD("gen", "99");
+        BAD("source", NULL); BAD("source", "null"); BAD("source", "5");
+        BAD("ir_hash", NULL); BAD("ir_hash", "\"client\""); BAD("state_type_hash", NULL);
+        BAD("state_type_hash", "null"); BAD("kind", NULL); BAD("kind", "\"patch\"");
+        BAD("status", NULL); BAD("status", "\"rejected\""); BAD("note", NULL); BAD("tick", NULL);
+        BAD("parent_gen", "0"); BAD("note", "\"\",\"source_truncated\":1");
+        expect_event(st, orig, idx, &l, EDIT({"note", "\"\",\"source_truncated\":true"}), true);
+        expect_event(st, orig, idx, &l, EDIT({"parent_gen", "1"}), true);
+    }
+    free(orig);
+}
+
+#undef BAD
+#undef EDIT
+
 static void *cell_main(void *arg)
 {
     (void)arg;
@@ -3479,7 +3731,7 @@ static void *cell_main(void *arg)
         {"history_summary", test_history_summary},
         {"publication_faults", test_publication_faults},
         {"root_commit_fault", test_root_commit_fault},
-        {"corrupt_journal", test_corrupt_journal}, {"open_errors", test_open_errors},
+        {"corrupt_journal", test_corrupt_journal}, {"event_records", test_event_records}, {"open_errors", test_open_errors},
         {"cell_name", test_cell_name}, {"restart_anchor_veto", test_restart_anchor_veto},
         {"lineage_broken", test_lineage_broken}, {"checkpoint_fallback", test_checkpoint_fallback},
         {"retention", test_retention}, {"restore_twice", test_restore_twice},

@@ -876,6 +876,16 @@ A trap, deadline, interrupt, or (when enabled) invariant violation in steady sta
 
 **Pausing and single-stepping.** `pause` stops stepping without a fault (status `paused`); `resume` continues. While a cell is paused, `tick` runs a given number of steps synchronously and returns after the last one (or with the fault that parked the cell). This gives an agent a single-step debugger — pause, `tick 1`, inspect, `eval` — and gives tests a deterministic way to observe the state after exactly *N* steps. `agentlang-host --paused` starts in this state, after `init`.
 
+**A failed `tick` is not transactional.** Manual steps run on the live state without a snapshot and are never undone. The batch stops at the first failing step; no later step runs. A step fault always parks the cell (`--on-fault exit` and `restore` apply only to scheduled steps), becomes the last fault, and creates no generation and no `history` entry (a store journals it as a `fault` record, §7.8). `details.ticks_run` counts the steps that completed without a fault *before* the failing one; their writes are kept. `details.fault.tick` is the live tick after the request, which `inspect` also reports:
+
+| Failing step | Error | Live tick after the request | Writes of the failing step | Status |
+|---|---|---|---|---|
+| Trap, including `TRAP_INTERRUPT` and a tier-2 signal that is not a forced deadline (§7.4) | `E_STEP_TRAP` | start tick + `ticks_run` (a trapped step does not advance the tick) | kept up to the trap | `parked` |
+| `--step-deadline-ms` exceeded, cooperative or forced | `E_STEP_TIMEOUT` | start tick + `ticks_run` | kept up to the safepoint or signal | `parked` |
+| An invariant check scheduled by `--check-invariants` fails or traps after the step returned | `E_INVARIANT_VIOLATION` (`fault.kind: "invariant"`, `fault.phase: "step"`) | start tick + `ticks_run` + 1 (the step itself completed) | all kept | `parked` |
+
+The `--check-invariants N` interval counts manual and scheduled steps alike. Resubmitting the same `tick` is never a retry: the reported steps and the faulting step's writes are already in the state, so inspect it first. After a tier-2 fault whose state fails validation, §7.4 applies. A step that reaches `--max-ticks` ends the batch successfully with fewer than `count` steps. If a periodic checkpoint (`--checkpoint-every`, §7.8) fails after a step, the batch stops with that store error: the completed step counts in `details.ticks_run` and the cell stays `paused` (an uncertain journal write stops service, §8.2).
+
 The steady-state `--on-fault` policy is `park` (default), `exit`, or `restore`. For `restore`, first try the newest retained snapshot: restore its code, state **and tick** without probation (§7.6). After a commit without a snapshot, this target is older than the parent generation. If no snapshot can be restored, try the store's checkpoint fallback (§7.8). Either success leaves the cell `running`; if neither recovers it, park and retain the original fault for `inspect`.
 
 `--check-invariants never | tick | <N>` controls steady-state invariant checking (default `never`; invariants are always checked after `init`, after migration, during probation, and on `resume`). `--step-deadline-ms` (default off) arms the watchdog for every step.
@@ -1045,7 +1055,7 @@ Parameters (defaults in parentheses), results, and method-specific errors:
 | `rollback` | `generation` (see §7.6), `mode` (`"code"`), `probation_ticks` (1), `deadline_ms` (200) | `old_gen`, `new_gen`, `mode`, `discarded_ticks` (snapshot mode) | `E_ROLLBACK_NEEDS_MIGRATION`, `E_ROLLBACK_UNAVAILABLE`, `E_STORE_WRITE`, and the probation errors of `patch` |
 | `resume` | — | `status` | `E_NOT_PARKED` (the cell is running), `E_INVARIANT_VIOLATION` |
 | `pause` | — | `status`, `tick` | |
-| `tick` | `count` (1) | `ticks_run`, `tick`, `status` | `E_NOT_PAUSED`; a fault during a step parks the cell and is returned as `E_STEP_TRAP` / `E_STEP_TIMEOUT` with `details.fault` |
+| `tick` | `count` (1) | `ticks_run`, `tick`, `status` | `E_NOT_PAUSED`; a failing step stops the batch, parks the cell and is returned as `E_STEP_TRAP`, `E_STEP_TIMEOUT` or `E_INVARIANT_VIOLATION` with `details.fault` and `details.ticks_run` (§7.5); `E_STORE_WRITE` with `details.ticks_run` when a periodic checkpoint fails. Completed steps are not undone. |
 | `interrupt` | — | `interrupted` (false when no entry was running) | |
 | `history` | — | `entries` | |
 | `eval` | `so_path`, `base_ir_hash`, `deadline_ms` (200) | `type`, `type_hash`, `value` | `E_LOAD_FAILED`, `E_ABI_MISMATCH`, `E_CELL_MISMATCH`, `E_UNIT_STALE_BASE`, `E_STATE_HASH_MISMATCH` (unit expects a different state type), `E_IMPORT_UNAVAILABLE`, `E_CAP_NOT_GRANTED`, `E_EVAL_TRAP`, `E_EVAL_TIMEOUT` |
@@ -1068,7 +1078,7 @@ Every subcommand supports `--json` and then prints exactly one JSON object on st
 { "ok": false, "command": "patch", "error": { "code": "E_…", "message": "…", "details": { } }, "diagnostics": [ ] }
 ```
 
-Exit codes: `0` success; `1` verification or compile diagnostics (nothing was sent to a process); `2` usage error; `3` target not found or transport failure; `4` the process refused the request or rolled it back — a host gate, a migration or probation failure, a restored `exec`, a trapped `eval` — and continues unchanged (`error.details.rolled_back` tells whether new code had already been activated). The compiler never panics on user input.
+Exit codes: `0` success; `1` verification or compile diagnostics (nothing was sent to a process); `2` usage error; `3` target not found or transport failure; `4` the process refused the request or rolled it back — a host gate, a migration or probation failure, a restored `exec`, a trapped `eval` — and continues unchanged (`error.details.rolled_back` tells whether new code had already been activated). The exception is `tick`, which is not transactional: steps that ran before the failure and the failing step's writes are kept, and a step fault parks the cell (§7.5); read `details.ticks_run` and `details.fault.tick` before running more steps. The compiler never panics on user input.
 
 ```bash
 agentlang check <file.al>                     # full static verification
@@ -1331,3 +1341,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A40 | Specify the existing contextual `f32` literal presentation in `ir.json` (§3). | The canonical source must survive contextual rounding. The program hash identifies the spelling an agent saw; the function body hash still identifies the typed value. |
 | A41 | `--snapshots N` counts retained snapshots, not commits; a commit without a snapshot leaves a gap and evicts nothing (§§7.5–7.6). | `N` is a memory budget (A11). Evicting an older snapshot when a commit adds none saves nothing under that budget but removes the only state recovery point. An on-fault restore is such a commit, so a repeated fault could no longer recover. Explicit snapshot rollback still never skips a target without a snapshot. |
 | A42 | A handle retargets when this patch derives its element conversion, not only when a `migrate` block names it (§4.9 rule 3). | Composite elements migrated structurally while handles to the same element were rejected: an `Arena<Option<Particle>>` converted, but its `Handle<Option<Particle>>` fields did not. Handles copy bits, so admitting the already-derivable map changes no root conversion and never runs element code. |
+| A43 | Specify the postconditions of a failed manual `tick`: error codes including `E_INVARIANT_VIOLATION`, `ticks_run`, the live tick, kept writes and the parked status; exit 4 is not "unchanged" for `tick` (§§7.5, 8.2, 8.3). | §8.3 described every exit 4 as leaving the process unchanged and §8.2 omitted the invariant error, so an agent could treat a faulted batch as transactional and repeat steps that had already run. |
