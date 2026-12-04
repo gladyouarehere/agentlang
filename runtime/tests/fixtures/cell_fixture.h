@@ -40,6 +40,9 @@
 #define IR_CI2 H64("c0020002")  /* init violates the invariant */
 #define IR_CL H64("ce1ce1ce")   /* logging counter (destroy logs) */
 #define IR_CL2 H64("ce2ce2ce")  /* base CL: step logs, then traps */
+#define IR_CL3 H64("ce3ce3ce")  /* no base: step logs, then spins at safepoints */
+#define IR_CL4 H64("ce4ce4ce")  /* no base: step overflows the log buffer, returns */
+#define IR_CL5 H64("ce5ce5ce")  /* base CL: step overflows the log buffer, traps */
 #define IR_S1 H64("5e015e01")   /* store: init sets count 2 */
 #define IR_S2 H64("5e025e02")   /* base S1: migration count + 1 (same state type) */
 #define IR_S3 H64("5e035e03")   /* base S2: migration count * 2 (same state type) */
@@ -77,6 +80,9 @@
 #define STEP_NULL 2
 #define STEP_SPIN 3
 #define STEP_BARRIER 4
+#define STEP_LOG_SPIN 5        /* logs "spin-log", then polls until stopped */
+#define STEP_LOG_BURST 6       /* 20 lines "burst-NN" of 4096 bytes, then "burst-tail" */
+#define STEP_LOG_BURST_TRAP 7  /* the same burst, then a trap */
 #define IMPORT_NONE 0
 #define IMPORT_LOG 1
 #define IMPORT_CLOCK 2
@@ -251,6 +257,22 @@ static void al_ce_7_counter_step(al_ctx_t *ctx, void *state, double v_dt)
     al_t_CounterState *v_s = state;
 #if COUNTER_STEP == STEP_LOG_TRAP
     al_fn_log(ctx, "probation-log", 13);
+#elif COUNTER_STEP == STEP_LOG_SPIN
+    al_fn_log(ctx, "spin-log", 8);
+    for (;;) al_safepoint(ctx, S_STEP);
+#elif COUNTER_STEP == STEP_LOG_BURST || COUNTER_STEP == STEP_LOG_BURST_TRAP
+    /* 15 records of 5 + 4096 bytes fit in 64 KiB; the 16th is the first loss,
+     * and the short tail is lost after it although it would fit. */
+    char line[4096];
+    __builtin_memset(line, 'z', sizeof line);
+    __builtin_memcpy(line, "burst-", 6);
+    for (int i = 0; i < 20; ++i) {
+        al_safepoint(ctx, S_STEP);
+        line[6] = (char)('0' + i / 10);
+        line[7] = (char)('0' + i % 10);
+        al_fn_log(ctx, line, sizeof line);
+    }
+    al_fn_log(ctx, "burst-tail", 10);
 #endif
     int64_t t1_ = al_mul_i64(ctx, v_s->f_step_size, COUNTER_MULT, S_STEP_MUL);
     int64_t t2_ = al_add_i64(ctx, v_s->f_count, t1_, S_STEP_ADD);
@@ -261,7 +283,7 @@ static void al_ce_7_counter_step(al_ctx_t *ctx, void *state, double v_dt)
 #endif
     v_s->f_ticks = al_add_i64(ctx, v_s->f_ticks, 1, S_STEP_TICKS);
     v_s->f_last_dt = v_dt;
-#if COUNTER_STEP == STEP_LOG_TRAP
+#if COUNTER_STEP == STEP_LOG_TRAP || COUNTER_STEP == STEP_LOG_BURST_TRAP
     al_trap(ctx, AL_TRAP_ASSERT, S_STEP_ASSERT);
 #elif COUNTER_STEP == STEP_NULL
     volatile uintptr_t t3_ = 0;

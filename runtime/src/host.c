@@ -642,6 +642,7 @@ void al_host_run_guarded(al_host_t *host, al_domain_t *domain, const al_fnptr_t 
     host->ctx.imports = imports;
     atomic_store(&host->step_started, now_ns());
     al_guard_run(host->guard, fn, arg, deadline_ms, out);
+    /* Every outcome delivers the activation's log lines before the caller acts on it (§8.5). */
     al_platform_log_flush();
     atomic_store(&host->step_started, 0);
     host->hctx.base.domain = NULL;

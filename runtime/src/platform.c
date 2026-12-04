@@ -61,9 +61,11 @@ void al_platform_set_log_sink(al_platform_log_sink_t fn, void *user)
     sink_user = user;
 }
 
-/* Per-thread record buffer: 64 KiB in all, each record taking a 5-byte header
- * (kind, then the payload length as a native-endian uint32_t) followed by its
- * payload: the string bytes, or the raw 8-byte int64_t/double. */
+/* Per-thread record buffer for one guarded activation (DESIGN.md §8.5): 64 KiB
+ * in all, each record taking a 5-byte header (kind, then the payload length as a
+ * native-endian uint32_t) followed by its payload: the string bytes, or the raw
+ * 8-byte int64_t/double. Once a record has been dropped, every later record of
+ * the activation is dropped too, so the delivered lines are a gap-free prefix. */
 enum { LOG_CAPACITY = 64 * 1024, LOG_HEADER = 5 };
 enum { LOG_REC_STR = 1, LOG_REC_I64, LOG_REC_F64 };
 
@@ -76,7 +78,7 @@ static _Thread_local struct {
 AL_SERVICE static void log_append(unsigned char kind, const void *payload, size_t len)
 {
     size_t room = LOG_CAPACITY - log_buf.used;
-    if (room < LOG_HEADER || len > room - LOG_HEADER) {
+    if (log_buf.dropped != 0 || room < LOG_HEADER || len > room - LOG_HEADER) {
         ++log_buf.dropped;
         return;
     }

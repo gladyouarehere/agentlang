@@ -19,8 +19,8 @@ SysV AMD64 Linux, glibc 2.44 (Arch), `-std=c17 -O2 -pthread -Wl,-z,now -Wl,--bui
 
 | Profile | Host build ID (reproducible) | Largest service | `dispatch` (≤ F) |
 |---|---|---:|---:|
-| GCC 16.2.1 release | `10fa8f9fbd1c04fbfe4ccbdbbc9603a151ea9de1` | `dispatch_trap` 656 B | 560 B |
-| Clang 23.1.3 release | `8856984e39ecddf097fb62b216038d47395fbfba` | `dispatch_trap` 592 B | 496 B |
+| GCC 16.2.1 release | `71ef1575865820de63263496843cc6d75a12aada` | `dispatch_trap` 656 B | 560 B |
+| Clang 23.1.3 release | `f9bfa0a736da01061a1d3253d432e457d606837d` | `dispatch_trap` 592 B | 496 B |
 
 Loaded objects pinned by both records: libc `d320029ad1a23be2f4bce117fd321cbd23a2014b`, libm `0bfcc0196d8a6c5c136f692de4532583239a5dae`, loader `c609e8ec75de304410d3c69f79d96c7bd4d4fdf8`. These IDs pin the evidence; they are not an allow-list. A rebuild with other code or flags, or an upgraded shared object, has another build ID, so it is refused until `make` requalifies it.
 
@@ -81,7 +81,7 @@ To make every service boundable, the cell-reachable paths no longer reach unboun
 
 | Path | Now |
 |---|---|
-| Log `str`/`i64`/`f64` | Appends a typed record to a 64 KiB thread-local buffer. `al_host_run_guarded` formats the records and delivers them to the sink after the activation, also after a trap. Overflow is counted and reported once. |
+| Log `str`/`i64`/`f64` | Appends a typed record to a 64 KiB thread-local buffer. `al_host_run_guarded` formats the records and delivers them to the sink after every activation, whatever its outcome (DESIGN §8.5, A37). After the first record that does not fit, the rest of the activation's records are dropped too; the delivered prefix is followed by one loss line. |
 | Clock | Reads a published `CLOCK_MONOTONIC` value; no vDSO on the cell stack. It is refreshed before each activation and at each watchdog wake while the activation runs: every ≤ 1 ms once the watchdog has seen the activation, which takes up to one idle period (≤ 10 ms). |
 | `floor`/`ceil` | Pure C on the IEEE representation. `sqrt` compiles to `sqrtss`/`sqrtsd` (`-fno-math-errno`). |
 | Domain allocator | Each block is its own anonymous mapping: only libc `mmap`/`munmap`, which are bounded from libc's machine code. |

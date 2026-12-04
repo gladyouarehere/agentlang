@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -111,10 +112,13 @@ static void dump_events(void)
     for (size_t i = 0; i < nevents; i++) fprintf(stderr, "  [%zu] %s\n", i, events[i]);
 }
 
+static _Atomic size_t log_lines; /* sink calls, readable from other threads */
+
 static void log_sink(void *user, const char *bytes, size_t len)
 {
     (void)user;
     rec("log:%.*s", (int)len, bytes);
+    atomic_fetch_add(&log_lines, 1);
 }
 
 static void obs_event(void *user, al_host_t *host, const al_host_event_t *ev)
@@ -838,6 +842,97 @@ static void test_probation(void)
     drop(&r);
     CHECK(rec_count("log:probation-log") == 1);
     stop(&l);
+}
+
+/* ---- Log delivery at the guarded activation boundary (§8.5) ------------------ */
+
+typedef struct log_watch {
+    al_host_t *h;
+    size_t seen; /* sink calls observed while the step was still running */
+    bool hit;
+} log_watch_t;
+
+/* Once the step has run for 50 ms, sample the sink, then interrupt the step. */
+static void *watch_then_interrupt(void *arg)
+{
+    log_watch_t *w = arg;
+    while (!al_host_step_started_ns(w->h)) sleep_ms(1);
+    sleep_ms(50);
+    w->seen = atomic_load(&log_lines);
+    w->hit = al_guard_request(al_host_guard(w->h), AL_POLL_INTERRUPT);
+    return NULL;
+}
+
+/* The fixture burst: lines burst-00 .. burst-14 in order, then exactly one loss
+ * line for burst-15 .. burst-19 and the tail. Returns the loss line's index. */
+static long expect_burst(void)
+{
+    long at = rec_find("log:burst-00", 0);
+    CHECK(at >= 0);
+    for (int i = 0; i < 15; i++) {
+        char want[32];
+        snprintf(want, sizeof want, "log:burst-%02dzzz", i);
+        if (rec_find(want, (size_t)at + (size_t)i) != at + i) { dump_events(); FAIL("missing %s", want); }
+    }
+    const long loss = at + 15;
+    CHECK((size_t)loss < nevents && strcmp(events[loss], "log:agentlang: 6 log records dropped") == 0);
+    CHECK(rec_count("log:burst-") == 15 && rec_count("log:agentlang:") == 1);
+    return loss;
+}
+
+static void test_log_boundary(void)
+{
+    /* Not visible while the activation runs; delivered when the interrupt stops
+     * it, before the host parks the cell. */
+    al_host_config_t cfg;
+    config(&cfg);
+    al_host_config_add_observer(&cfg, &recorder);
+    live_host_t l = start(&cfg, "cell_counter_logspin");
+    nevents = 0;
+    const size_t before = atomic_load(&log_lines);
+    log_watch_t w = {l.h, 0, false};
+    pthread_t thread;
+    CHECK(pthread_create(&thread, NULL, watch_then_interrupt, &w) == 0);
+    ticks(l.h, 1);
+    CHECK(pthread_join(thread, NULL) == 0 && w.hit);
+    CHECK(w.seen == before && atomic_load(&log_lines) == before + 1);
+    const long line = rec_find("log:spin-log", 0), parked = rec_find("ev:status:parked", 0);
+    if (line < 0 || parked < line) { dump_events(); FAIL("log line not delivered before parking"); }
+    reply_t r = inspect(l.h);
+    EXPECT(r, is_str(&r, "result.last_fault.trap", "TRAP_INTERRUPT") &&
+                  num(&r, "result.timing.last_step_ns") >= 50 * 1000000LL);
+    drop(&r);
+    stop(&l);
+
+    /* Overflow on an ordinary return: a gap-free prefix, one loss line; the next
+     * activation (destroy) starts with an empty buffer. */
+    config(&cfg);
+    l = start(&cfg, "cell_counter_logburst");
+    nevents = 0;
+    ticks(l.h, 1);
+    r = inspect(l.h);
+    EXPECT(r, is_str(&r, "result.status", "running") && num(&r, "result.tick") == 1);
+    drop(&r);
+    long loss = expect_burst();
+    CHECK(nevents == (size_t)loss + 1);
+    stop(&l);
+    CHECK(nevents == (size_t)loss + 2 && strcmp(events[loss + 1], "log:destroy") == 0);
+
+    /* Overflow in a failed probation step: the same prefix and loss line, delivered
+     * before the rollback is recorded; rollback retracts nothing. */
+    config(&cfg);
+    al_host_config_add_observer(&cfg, &recorder);
+    l = start(&cfg, "cell_counter_log");
+    nevents = 0;
+    r = patch(l.h, "cell_counter_logbursttrap", IR_CL5, IR_CL, NULL);
+    expect_error(&r, "E_PROBATION_TRAP");
+    EXPECT(r, flag(&r, "error.details.rolled_back"));
+    drop(&r);
+    loss = expect_burst();
+    const long rolled = rec_find("ev:hist:patch:rolled_back", 0);
+    if (rolled <= loss) { dump_events(); FAIL("rollback recorded before the log lines"); }
+    stop(&l);
+    CHECK(rec_count("log:burst-") == 15 && rec_count("log:agentlang:") == 1 && rec_count("log:destroy") == 1);
 }
 
 /* ---- 6. Snapshot none --------------------------------------------------------- */
@@ -3273,7 +3368,7 @@ static void *cell_main(void *arg)
         {"snapshot_rollback_targets", test_snapshot_rollback_targets},
         {"dt_nominal_gap", test_dt_nominal_gap}, {"tick_timeout", test_tick_timeout},
         {"step_timing", test_step_timing}, {"park_spin_state", test_park_spin_state},
-        {"cell_stack", test_cell_stack},
+        {"cell_stack", test_cell_stack}, {"log_boundary", test_log_boundary},
         /* A native signal taints the process: the tests that raise one come last. */
         {"forced_signals", test_forced_signals}, /* first: asserts the process is not yet tainted */
         {"invalid_state", test_invalid_state},
