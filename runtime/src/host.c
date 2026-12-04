@@ -1947,13 +1947,14 @@ static void m_rollback(al_host_t *host, const al_host_req_t *req, al_host_reply_
         return;
     }
     uint64_t target_gen = t.target_gen, discarded = t.discarded;
+    uint32_t probation = t.probation;
     if (!run_trial(host, &t, &err, &old_gen, &new_gen)) {
         al_host_reply_host_error(reply, &err);
         return;
     }
     al_json_t *j = al_host_reply_result(reply);
     bool ok = kv_u64(j, "old_gen", old_gen) && kv_u64(j, "new_gen", new_gen) && kv_str(j, "mode", mode) &&
-              kv_u64(j, "target_gen", target_gen) && kv_u64(j, "probation_ticks", t.probation);
+              kv_u64(j, "target_gen", target_gen) && kv_u64(j, "probation_ticks", probation);
     if (ok && snapshot) kv_u64(j, "discarded_ticks", discarded);
 }
 

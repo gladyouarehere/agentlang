@@ -1004,6 +1004,7 @@ static void test_rollback(void)
     expect_ok(&r);
     EXPECT(r, num(&r, "result.old_gen") == 2 && num(&r, "result.new_gen") == 3);
     EXPECT(r, num(&r, "result.target_gen") == 1 && is_str(&r, "result.mode", "code"));
+    EXPECT(r, num(&r, "result.probation_ticks") == 1);
     EXPECT(r, at(&r, "result.discarded_ticks") == NULL);
     drop(&r);
     CHECK(state_i64(h, "count") == 8 && al_host_tick_count(h) == 6); /* one probation step of v1 */
@@ -1018,6 +1019,7 @@ static void test_rollback(void)
     expect_ok(&r);
     EXPECT(r, num(&r, "result.target_gen") == 2 && num(&r, "result.discarded_ticks") == 3);
     EXPECT(r, num(&r, "result.new_gen") == 4 && is_str(&r, "result.mode", "snapshot"));
+    EXPECT(r, num(&r, "result.probation_ticks") == 0);
     drop(&r);
     CHECK(state_i64(h, "count") == 7 && al_host_tick_count(h) == 5);
     r = inspect(h);
@@ -1039,6 +1041,16 @@ static void test_rollback(void)
     r = call(h, "rollback", "{\"mode\":\"sideways\"}");
     expect_error(&r, "E_BAD_REQUEST");
     drop(&r);
+
+    /* Gen 3's snapshot is v1 at tick 8, count 10; v2 adds two per step. */
+    r = call(h, "rollback", "{\"mode\":\"snapshot\",\"probation_ticks\":2}");
+    EXPECT(r, ok(&r) && num(&r, "result.probation_ticks") == 2);
+    drop(&r);
+    CHECK(state_i64(h, "count") == 12 && al_host_tick_count(h) == 10);
+    r = call(h, "rollback", "{\"mode\":\"code\",\"probation_ticks\":2}");
+    EXPECT(r, ok(&r) && num(&r, "result.probation_ticks") == 2);
+    drop(&r);
+    CHECK(state_i64(h, "count") == 16 && al_host_tick_count(h) == 12);
     stop(&l);
 
     l = start_default("cell_flock_v1");
@@ -1051,6 +1063,7 @@ static void test_rollback(void)
     CHECK(al_host_generation(h) == 2);
     r = call(h, "rollback", "{\"mode\":\"snapshot\",\"generation\":1}");
     EXPECT(r, ok(&r) && num(&r, "result.discarded_ticks") == 1);
+    EXPECT(r, num(&r, "result.probation_ticks") == 1 && al_host_tick_count(h) == 3);
     drop(&r);
     r = call(h, "state", NULL);
     EXPECT(r, is_str(&r, "result.type_hash", HS_FLOCK1) && num(&r, "result.value.count") == 3);
@@ -1109,7 +1122,9 @@ static void test_history(void)
     drop(&r);
     r = call(h, "rollback", "{\"generation\":5,\"probation_ticks\":0}");
     EXPECT(r, ok(&r) && num(&r, "result.new_gen") == 12);
+    EXPECT(r, num(&r, "result.probation_ticks") == 0);
     drop(&r);
+    CHECK(state_i64(h, "count") == 1010 && al_host_tick_count(h) == 10);
     CHECK(al_host_images_loaded(h) == 8); /* gen 12 shares the image of gen 5 */
 
     r = call(h, "history", NULL);
