@@ -16,6 +16,11 @@
 #                       E_CHECKPOINT_LINEAGE_BROKEN
 #   checkpoint_skipped  two optional checkpoints, kill -9, newest truncated: `--restore` resumes
 #                       at the older checkpoint's tick with a checkpoint_skipped warning
+#   replay_boundary     acknowledged code-only patch after two ticks, kill -9: `--restore` resumes
+#                       the durable head (gen 2, tick 2); then uncheckpointed ticks and an `exec`,
+#                       kill -9 again: `--restore` comes back on that same anchor, reports the
+#                       exec in skipped_exec (seq, gen, tick, source) and replays neither the
+#                       ticks nor the exec
 . "$E2E_LIB/common.sh"
 e2e_init
 
@@ -380,5 +385,92 @@ assert_field "$INSPECT" result.tick 2
 assert_json "$(state_value "$E2E_ID")" . '{"count": 43, "step_size": 1}'
 e2e_stop "$E2E_ID"
 echo "PASS store: checkpoint_skipped skips seq $newer and resumes at tick 2 from seq $older"
+
+# ---- replay_boundary ----------------------------------------------------------------------------
+s6=$E2E_TMP/s6
+e2e_start "$counter/counter.al" --store "$s6" --paused
+tick "$E2E_ID" 2
+patch "$E2E_ID" "$(fill "$counter/patch_code_only.al" s6-add2 "$E2E_ID")"
+assert_field "$PATCH" result.new_gen 2
+assert_field "$PATCH" result.migrated false
+hash2=$(json_field "$PATCH" result.ir_hash)
+commit=$(journal_last "$s6" commit)
+assert_field "$commit" gen 2
+assert_field "$commit" ir_hash "$hash2"
+# Two ticks since the root: the patch commit binds its own state of tick 2.
+assert_field "$commit" tick 2
+[ "$(json_field "$commit" checkpoint.bytes)" -gt 0 ] || e2e_fail "commit binds no checkpoint: $commit"
+commit2=$(json_field "$commit" seq)
+crash "$E2E_ID" "$E2E_PID"
+
+# The acknowledged patch is the durable head.
+restore counter "$s6"
+assert_json "$STORE" gen 2
+assert_json "$STORE" commit_id "$commit2"
+assert_json "$STORE" tick 2
+assert_json "$STORE" checkpoint.commit_id "$commit2"
+assert_json "$STORE" checkpoint.tick 2
+assert_json "$STORE" replayed '[]'
+assert_json "$STORE" skipped_exec '[]'
+assert_json "$STORE" skipped_ticks 0
+inspect_brief "$E2E_ID"
+assert_field "$INSPECT" result.generation 2
+assert_field "$INSPECT" result.ir_hash "$hash2"
+assert_field "$INSPECT" result.tick 2
+assert_json "$(state_value "$E2E_ID")" . '{"count": 43, "step_size": 1}'
+# The anchor is the patch commit itself, which carries the tick 2 state.
+assert_json "$STORE" checkpoint.seq "$commit2"
+
+# Uncheckpointed ordinary steps and an exec after the anchor, then kill -9.
+tick "$E2E_ID" 3
+assert_json "$(state_value "$E2E_ID")" . '{"count": 49, "step_size": 1}'
+exec_src='state.count = state.count + 1000; state.step_size = 5;'
+al exec "$E2E_ID" "$exec_src"
+assert_exit 0
+assert_json "$(state_value "$E2E_ID")" . '{"count": 1049, "step_size": 5}'
+exec_rec=$(journal_last "$s6" exec)
+assert_field "$exec_rec" status applied
+assert_field "$exec_rec" gen 2
+assert_field "$exec_rec" tick 5
+assert_field "$exec_rec" source "$exec_src"
+exec_seq=$(json_field "$exec_rec" seq)
+tick "$E2E_ID" 1
+assert_json "$(state_value "$E2E_ID")" . '{"count": 1051, "step_size": 5}'
+# Neither the ticks nor the exec published a checkpoint or a commit: the exec is the last record.
+python3 -c '
+import json, sys
+recs = [json.loads(l) for l in open(sys.argv[1] + "/journal.ndjson") if l.strip()]
+if recs[-1]["seq"] != int(sys.argv[2]) or any(r["type"] == "checkpoint" for r in recs):
+    sys.exit("unexpected journal tail %s" % [(r["seq"], r["type"]) for r in recs])
+' "$s6" "$exec_seq" || e2e_fail "journal of $s6"
+crash "$E2E_ID" "$E2E_PID"
+
+# Restore the last durable anchor; the exec is reported, not repeated.
+restore counter "$s6"
+assert_json "$STORE" gen 2
+assert_json "$STORE" commit_id "$commit2"
+assert_json "$STORE" tick 2
+assert_json "$STORE" checkpoint.seq "$commit2"
+assert_json "$STORE" checkpoint.tick 2
+assert_json "$STORE" replayed '[]'
+assert_json "$STORE" skipped_exec "[{\"seq\": $exec_seq, \"gen\": 2, \"tick\": 5, \"source\": \"$exec_src\"}]"
+# The journal proves the ticks up to the exec (tick 5) were lost; the last tick left no record.
+assert_json "$STORE" skipped_ticks 3
+inspect_brief "$E2E_ID"
+assert_field "$INSPECT" result.generation 2
+assert_field "$INSPECT" result.ir_hash "$hash2"
+assert_field "$INSPECT" result.tick 2
+assert_json "$(state_value "$E2E_ID")" . '{"count": 43, "step_size": 1}'
+# The history keeps the skipped exec as an event of the past.
+al history "$E2E_ID"
+assert_exit 0
+assert_field "$AL_OUT" result.entries.2.kind exec
+assert_field "$AL_OUT" result.entries.2.seq "$exec_seq"
+assert_field "$AL_OUT" result.entries.2.source "$exec_src"
+# Gen 2 code with the anchored step_size: +2 per tick from count 43.
+tick "$E2E_ID" 1
+assert_json "$(state_value "$E2E_ID")" . '{"count": 45, "step_size": 1}'
+e2e_stop "$E2E_ID"
+echo "PASS store: replay_boundary restores gen 2 at tick 2 and skips exec $exec_seq"
 
 e2e_assert_clean
