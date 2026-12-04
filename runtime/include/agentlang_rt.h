@@ -181,8 +181,9 @@ __attribute__((visibility("default"))) const al_unit_descriptor_t *al_unit_descr
 
 /* A standalone header translation unit has no callers. */
 #define AL_PRIVATE_INLINE static inline __attribute__((__unused__))
-/* Trap and poll slow paths are kept out of line and cold, and the tests that reach them are
- * marked unlikely, so that gcc and clang lay out the checked hot path as straight-line code. */
+/* The trap call is kept out of line and cold, and the tests that reach a trap or a safepoint
+ * call are marked unlikely, so that gcc and clang lay out the checked hot path as straight-line
+ * code. */
 #define AL_PRIVATE_COLD static __attribute__((__unused__, __cold__, __noinline__))
 #if defined(__has_builtin)
 # if __has_builtin(__builtin_expect)
@@ -226,15 +227,10 @@ AL_PRIVATE_INLINE _Noreturn void al_trap(al_ctx_t *ctx, uint32_t code, uint32_t 
     for (;;) {}
 }
 
-AL_PRIVATE_COLD void al_safepoint_slow(al_ctx_t *ctx, uint32_t site)
-{
-    ctx->api->safepoint(ctx, site);
-}
-
 AL_PRIVATE_INLINE void al_safepoint(al_ctx_t *ctx, uint32_t site)
 {
     if (AL_PRIVATE_UNLIKELY(atomic_load_explicit(&ctx->poll, memory_order_relaxed) != 0))
-        al_safepoint_slow(ctx, site);
+        ctx->api->safepoint(ctx, site);
 }
 
 AL_PRIVATE_INLINE void al_stack_check_frame(al_ctx_t *ctx, uintptr_t frame, uint32_t site)

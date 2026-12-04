@@ -122,10 +122,12 @@ entry would incorrectly charge idle time to `inspect` step timings.
    loop-carried dependency chain. The general path is unchanged, and
    `runtime/tests/test_mul.c` checks the new test exhaustively for 8-bit operands and against
    an exact 128-bit reference for wider ones.
-2. **Cold slow paths.** The calls into `api->trap` and `api->safepoint` are made from small
-   out-of-line helpers marked `cold` (`al_trap_slow`, `al_safepoint_slow`). The poll, stack and
-   add/sub/mul overflow tests are marked unlikely. Before, clang placed the entry poll and stack
-   check on taken branches: three taken jumps per call of `fib`.
+2. **Cold trap path and unlikely tests.** The call into `api->trap` is made from a small
+   out-of-line helper marked `cold` (`al_trap_slow`). The poll, stack and add/sub/mul
+   overflow tests are marked unlikely. Before, clang placed the entry poll and stack check on
+   taken branches: three taken jumps per call of `fib`. A second cold helper for the
+   safepoint call gained nothing anywhere and cost gcc 9 % on `particles`, so the poll calls
+   `api->safepoint` inline.
 3. **Measured and rejected: folding the entry poll into the stack-limit comparison**
    (DESIGN.md §7.4). Deleting the entry poll entirely, which bounds what folding could gain,
    removes 13 % of the instructions of `calls` but only 1 % of its cycles with both
@@ -146,28 +148,28 @@ between runs is under 1 %. Megacycles per step, ratio to the C reference in pare
 
 | Workload | Compiler | Before | After | C |
 |---|---|---:|---:|---:|
-| calls | gcc | 1.082 (3.89×) | 1.041 (3.75×) | 0.278 |
-| calls | clang | 1.698 (2.93×) | 0.978 (1.69×) | 0.580 |
-| arith | gcc | 3.149 (1.44×) | 2.141 (0.98×) | 2.187 |
-| arith | clang | 2.546 (2.02×) | 2.207 (1.76×) | 1.258 |
-| matrix | gcc | 1.538 (2.72×) | 1.143 (2.02×) | 0.565 |
-| matrix | clang | 1.600 (1.95×) | 1.289 (1.57×) | 0.819 |
-| particles | gcc | 1.221 (1.28×) | 1.006 (1.05×) | 0.955 |
-| particles | clang | 1.216 (2.23×) | 0.913 (1.67×) | 0.546 |
-| arrays | gcc | 1.601 (1.17×) | 1.661 (1.21×) | 1.373 |
-| arrays | clang | 2.559 (1.19×) | 2.560 (1.19×) | 2.158 |
+| calls | gcc | 1.077 (3.88×) | 1.042 (3.76×) | 0.277 |
+| calls | clang | 1.695 (2.91×) | 1.045 (1.80×) | 0.582 |
+| arith | gcc | 2.864 (1.31×) | 2.292 (1.05×) | 2.186 |
+| arith | clang | 2.726 (2.16×) | 2.163 (1.72×) | 1.260 |
+| particles | gcc | 0.929 (0.98×) | 0.919 (0.97×) | 0.950 |
+| particles | clang | 1.211 (2.24×) | 0.846 (1.56×) | 0.541 |
+| matrix | gcc | 0.875 (1.56×) | 0.865 (1.54×) | 0.560 |
+| matrix | clang | 0.816 (1.00×) | 0.813 (0.99×) | 0.818 |
+| arrays | gcc | 1.576 (1.15×) | 1.575 (1.15×) | 1.372 |
+| arrays | clang | 2.552 (1.18×) | 2.553 (1.18×) | 2.158 |
 
-The generated code is that of the tree after tk-06326c (arena and bounds check elision), so
-`particles` starts lower than in the reference run. `calls` and `arith` improve with both
-compilers. `arith` with gcc now matches C; with clang it misses the 1.5× budget, since the
-remaining overhead is the checked additions on its dependency chain. `calls` with clang
-drops from 2.93× to 1.69×. `calls` with gcc improves only 4 %, for the reason above.
-`matrix` and `particles` improve too: their back-edge polls use the same `al_safepoint`, and
-their traps the same slow path. One regression: `arrays` with gcc is 4 % slower (1.17× →
-1.21×, still within budget). With the trap path cold, gcc materializes the carry of one
-checked add in the inner loop (`setc` / `test` / `jne`) instead of branching on it. Without
-`cold`, `calls` with gcc gets slower than before and `arith` with gcc loses 6 %, so the cold
-slow path stays.
+The generated code is that of the tree after tk-06326c (arena and bounds check elision) and
+tk-6d7506 (strip-mined back-edge polls), so `particles` and `matrix` start lower than in the
+reference run. `calls` and `arith` improve with both compilers, and no workload gets slower.
+`arith` with gcc is now within 5 % of C. With clang it still misses the 1.5× budget: the
+checked additions on its dependency chain remain. `calls` with clang drops from 2.91× to
+1.80×. `calls` with gcc improves only 3 %, for the reason above. `particles` with clang drops
+from 2.24× to 1.56×.
+
+Two configurations were dropped because they made gcc slower somewhere. An inline trap path
+that is not cold takes gcc's `calls` back to 3.88× and costs 2 % on `particles`, for 2 % on
+`arith`. A cold safepoint helper costs gcc 9 % on `particles` (see 2).
 
 ## Patch latency (item 4)
 
