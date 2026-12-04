@@ -1,11 +1,11 @@
 ---
 id: tk-9dad93
 type: task
-status: open
+status: done
 priority: high
 title: Tests: host timing, parking, reclaim, history and unit-deadline gaps (v0.1 audit, round 2)
 created_at: 2026-12-04T05:35:24Z
-updated_at: 2026-12-04T05:35:24Z
+updated_at: 2026-12-04T06:15:16Z
 created_by: claude
 tags: testing, v0.1, host
 depends_on:
@@ -39,3 +39,9 @@ runtime/tests/test_host.c, runtime/tests/test_unit.c, new fixtures under runtime
 
 ## Log
 - 2026-12-04T05:35:24Z [claude] created
+- 2026-12-04T05:58:38Z [claude] claimed (ttl=2h)
+- 2026-12-04T05:59:56Z [claude] note: Split into three parallel pieces on branches agent/9dad93-unit (UNIT-eval), agent/9dad93-timing (dt, tick-control, park, forced signals, stack startup), agent/9dad93-state (trap-reclaim, terminal participant, history retention, rollback-snapshot); integrated on agent/host-gaps-9dad93.
+- 2026-12-04T06:04:51Z [claude] heartbeat (ttl=2h)
+- 2026-12-04T06:06:18Z [claude] note: Readings (agent/9dad93-state): (1) §7.6/§8.2 give no unit for the history timestamp; the host writes Unix milliseconds (runtime/src/host.c:125-130) and test_hx_history_timestamps pins that. (2) §7.6 states the unnamed-rollback target rule under mode: code, but its E_ROLLBACK_UNAVAILABLE clause mentions a snapshot no longer retained, so I read it as applying to snapshot mode too: the target is the newest superseded generation with a different ir_hash; if that generation has no retained snapshot -> E_ROLLBACK_UNAVAILABLE, with no further search (host.c default_target). test_hx_snapshot_rollback_targets asserts this. (3) Destroyed candidate/evicted snapshot domains are not observable via inspect; the reclaim tests assert that no extra or stale domain entry appears and the remaining entries are unchanged, and ASan's leak check covers the actual freeing.
+- 2026-12-04T06:15:16Z [claude] note: Notes: reading (2) is now settled by the merged DESIGN.md §7.6 (tk-8b1cfe: choose the target first, do not skip). Timestamp unit filed as tk-69f0da. The timing fixtures share one template header runtime/tests/fixtures/cell_tm_counter.h (three 4-line .c fixtures include it) because cell_fixture.h is not owned. No host defects found.
+- 2026-12-04T06:15:16Z [claude] done: Implemented in e43b920 (9c43b9c, b845ae8, 9b0a257); make -C runtime test asan check-compilers passes; test names listed on tk-b23522
