@@ -10,14 +10,11 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | --- | --- | --- | --- | --- | --- |
 | [tk-b23522](.tickets/tk-b23522.md) | open | high | task | Verify v0.1 test coverage against the specification and run the complete suite |  |
 | [tk-1c42fc](.tickets/tk-1c42fc.md) | open | high | task | Tests: model replay rows, sidecar store&#95;dir, root-runner foreign-uid probe and update-point thread (v0.1 audit, round 2) |  |
-| [tk-2dc702](.tickets/tk-2dc702.md) | open | high | task | Tests: CLI failure envelopes, run flag forwarding, apply --assume-current race and warning explain (v0.1 audit, round 2) |  |
 | [tk-8b1cfe](.tickets/tk-8b1cfe.md) | open | high | task | Spec: settle the round-2 readings of the v0.1 audit (trap text length, checkpoint-fallback tick, §4.6 order, readings kept only in ticket logs) |  |
-| [tk-8dd4c2](.tickets/tk-8dd4c2.md) | open | high | task | Tests: independent IR hash vectors, manifest target checks and structured checker details (v0.1 audit, round 2) |  |
 | [tk-9dad93](.tickets/tk-9dad93.md) | open | high | task | Tests: host timing, parking, reclaim, history and unit-deadline gaps (v0.1 audit, round 2) |  |
 | [tk-9e9689](.tickets/tk-9e9689.md) | open | high | task | Tests: store default directory, attempt records, committed grants, clean-stop arena handles and fault-restore evidence (v0.1 audit, round 2) |  |
 | [tk-a7eccc](.tickets/tk-a7eccc.md) | open | high | task | Tests: generated descriptor, typed-output determinism, native contract and stack bounds (v0.1 audit, round 2) |  |
 | [tk-3aff40](.tickets/tk-3aff40.md) | open | medium | bug | Host: the update point takes the request mutex on every pass; DESIGN.md §2 and §7.2 specify one predicted-not-taken atomic load |  |
-| [tk-dab552](.tickets/tk-dab552.md) | open | medium | task | Tests: ABI header descriptor layouts, include allow-list and &#95;Noreturn placement (v0.1 audit, round 2) |  |
 | [tk-0355a2](.tickets/tk-0355a2.md) | open | low | idea | &#91;v0.2&#93; Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | open | low | idea | &#91;v0.2&#93; Language: modules, generics &#38; second-class closures |  |
 | [tk-549aab](.tickets/tk-549aab.md) | open | low | idea | &#91;v0.2&#93; Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |
@@ -71,6 +68,8 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-02f360](.tickets/tk-02f360.md) | done | high | task | Tests: durable store and checkpoint codec gaps from the v0.1 audit |  |
 | [tk-395c9c](.tickets/tk-395c9c.md) | done | high | task | Tests: host run-loop, swap and history gaps from the v0.1 audit |  |
 | [tk-7a1ff7](.tickets/tk-7a1ff7.md) | done | high | task | Spec: settle the implementation readings found by the v0.1 audit |  |
+| [tk-2dc702](.tickets/tk-2dc702.md) | done | high | task | Tests: CLI failure envelopes, run flag forwarding, apply --assume-current race and warning explain (v0.1 audit, round 2) |  |
+| [tk-8dd4c2](.tickets/tk-8dd4c2.md) | done | high | task | Tests: independent IR hash vectors, manifest target checks and structured checker details (v0.1 audit, round 2) |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
@@ -97,5 +96,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-1b10f3](.tickets/tk-1b10f3.md) | done | medium | bug | Host: inspect of a tainted process carries no restart advice (DESIGN.md §7.4) |  |
 | [tk-d0f0b1](.tickets/tk-d0f0b1.md) | done | medium | bug | Investigate intermittent host-exit timeout in runtime RPC test |  |
 | [tk-5e72ba](.tickets/tk-5e72ba.md) | done | medium | bug | Store: exec replies ok before its journal record is synced; uncertain event append does not stop service |  |
+| [tk-dab552](.tickets/tk-dab552.md) | done | medium | task | Tests: ABI header descriptor layouts, include allow-list and &#95;Noreturn placement (v0.1 audit, round 2) |  |
 | [tk-35cb33](.tickets/tk-35cb33.md) | done | low | bug | Remove the unneeded mut in compiler/crates/al-cli/tests/cli.rs |  |
 | [tk-dcffa5](.tickets/tk-dcffa5.md) | done | low | bug | test&#95;guard: test&#95;fast&#95;path CPU-time bound fails under ASan on a loaded machine |  |

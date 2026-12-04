@@ -132,6 +132,39 @@ fn disk_and_embedded_manifests_project_checked_program() {
 }
 
 #[test]
+fn manifest_serializes_lp64_little_endian_and_rejects_other_targets() {
+    let bundle = bundled(&program(), None);
+    let bytes = emit_manifest(&bundle.manifest).unwrap();
+    let manifest: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(manifest["target"], json!({
+        "triple": "x86_64-unknown-linux-gnu", "pointer_width": 64, "endian": "little"
+    }));
+    for (field, invalid) in [("pointer_width", json!(32)), ("endian", json!("big"))] {
+        let mut other = manifest.clone();
+        other["target"][field] = invalid;
+        assert!(parse_manifest(&serde_json::to_vec(&other).unwrap()).is_err(), "accepted {other}");
+    }
+}
+
+#[test]
+fn divergent_manifest_cannot_replace_or_override_ir() {
+    let mut bundle = bundled(&program(), None);
+    bundle.manifest.caps.clear();
+    let bytes = emit_manifest(&bundle.manifest).unwrap();
+    let projection = parse_manifest(&bytes).unwrap();
+    assert_eq!(projection.ir_hash, bundle.ir_hash);
+    assert!(al_ir::parse(&bytes).is_err());
+
+    let mut mixed: Value = serde_json::from_slice(&bundle.ir_json).unwrap();
+    mixed["manifest"] = serde_json::from_slice(&bytes).unwrap();
+    assert!(al_ir::parse(&serde_json::to_vec(&mixed).unwrap()).is_err());
+
+    let rebuilt = finalize(&al_ir::parse(&bundle.ir_json).unwrap(), None).unwrap();
+    assert_eq!(rebuilt.ir_hash, projection.ir_hash);
+    assert_eq!(rebuilt.manifest.caps, ["clock", "log"]);
+}
+
+#[test]
 fn patch_manifest_carries_plan_without_changing_ir() {
     let ir = program();
     let unchanged = bundled(&ir, None);
