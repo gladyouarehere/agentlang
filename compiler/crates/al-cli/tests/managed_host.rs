@@ -1,0 +1,368 @@
+#![cfg(target_os = "linux")]
+
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use al_cli::managed_host::{ManagedHost, Seed};
+use al_cli::managed_ledger::{Identity, Ledger};
+use al_cli::managed_wire::{Fault, HostStatus, ServiceStatus};
+use al_cli::pipeline::Scratch;
+use serde_json::{Value, json};
+
+const CELL: &str = "counter";
+const COUNTER: &str = include_str!("fixtures/counter.al");
+const MS: Duration = Duration::from_millis(1);
+const FIRST: Duration = Duration::from_millis(100);
+const SECOND: Duration = Duration::from_secs(1);
+const THIRD: Duration = Duration::from_secs(5);
+const HEALTHY: Duration = Duration::from_secs(60);
+
+struct Fixture {
+    dir: Scratch,
+    host: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let host = std::env::var_os("AGENTLANG_HOST")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../runtime/build/agentlang-host"));
+        let host = host.canonicalize().unwrap_or_else(|e| {
+            panic!("{}: {e}; run make -C runtime all first", host.display())
+        });
+        Self { dir: Scratch::new("managed-host").unwrap(), host }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.0.join(name)
+    }
+
+    fn private_dir(&self, name: &str) -> PathBuf {
+        let path = self.path(name);
+        DirBuilder::new().mode(0o700).create(&path).unwrap();
+        path
+    }
+
+    fn open(&self, root: &str, seed: Option<Seed>, now: Instant) -> ManagedHost {
+        ManagedHost::open(&self.host, &self.path(root), &self.path("run"), CELL, seed, || now).unwrap()
+    }
+
+    fn worker(&self, name: &str, job: Value) -> (Value, PathBuf) {
+        let dir = self.private_dir(name);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_agentlang-build-worker"))
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn().unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &job).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        (reply["result"].clone(), dir.join("candidate.albundle"))
+    }
+
+    fn seed(&self, name: &str, source: &str, grants: &[&str]) -> Seed {
+        let (facts, bundle) = self.worker(name, json!({"kind":"seed", "granted":grants, "source":source, "build":true}));
+        let manifest: Value = serde_json::from_slice(&fs::read(bundle.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["ir_hash"], facts["ir_hash"]);
+        Seed {
+            identity: Identity {
+                cell: facts["cell"].as_str().unwrap().into(),
+                seed_hash: facts["ir_hash"].as_str().unwrap().parse().unwrap(),
+                seed_grants: grants.iter().map(|g| (*g).into()).collect(),
+            },
+            binary: bundle.join(manifest["binary"].as_str().unwrap()),
+        }
+    }
+}
+
+fn reaped(pid: u32) {
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+    // WNOWAIT observes children without taking the supervisor's wait status.
+    let result = unsafe { libc::waitid(libc::P_PID, pid, info.as_mut_ptr(), libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+    assert_eq!((result, io::Error::last_os_error().raw_os_error()), (-1, Some(libc::ECHILD)), "host {pid} was not reaped");
+}
+
+fn crash(host: &mut ManagedHost, now: Instant) {
+    let pid = host.pid().expect("running host");
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) }, 0);
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+    assert_eq!(unsafe { libc::waitid(libc::P_PID, pid, info.as_mut_ptr(), libc::WEXITED | libc::WNOWAIT) }, 0);
+    host.poll(|| now).unwrap();
+    assert_eq!(host.pid(), None);
+    reaped(pid);
+}
+
+fn waiting(host: &mut ManagedHost, now: Instant) {
+    host.poll(|| now).unwrap();
+    assert_eq!(host.status(), ServiceStatus::Recovering);
+    assert_eq!(host.pid(), None, "restarted before the backoff expired");
+}
+
+fn retry(host: &mut ManagedHost, now: Instant, delay: Duration) -> Instant {
+    waiting(host, now + delay - MS);
+    let due = now + delay;
+    host.poll(|| due).unwrap();
+    assert_eq!(host.status(), ServiceStatus::Ready);
+    assert!(host.pid().is_some());
+    due
+}
+
+fn parked(host: &mut ManagedHost) -> Fault {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let status = host.inspect().unwrap();
+        assert_eq!(status.status, ServiceStatus::Ready);
+        if status.host_status == Some(HostStatus::Parked) {
+            return status.last_fault.expect("parked cell fault");
+        }
+        assert!(Instant::now() < deadline, "cell did not park: {status:?}");
+        thread::sleep(5 * MS);
+    }
+}
+
+#[test]
+fn bootstraps_an_empty_private_root_and_reopens_without_the_seed_bundle() {
+    let f = Fixture::new();
+    let root = f.private_dir("store");
+    let seed = f.seed("seed", COUNTER, &[]);
+    let hash = seed.identity.seed_hash.clone();
+    let now = Instant::now();
+    let mut h = f.open("store", Some(seed), now);
+    let pid = h.pid().unwrap();
+    let inspect = h.inspect().unwrap();
+    assert_eq!(inspect.cell, CELL);
+    assert_eq!(inspect.status, ServiceStatus::Ready);
+    assert_eq!(inspect.host_status, Some(HostStatus::Running));
+    assert!(inspect.granted.as_ref().is_some_and(Vec::is_empty));
+    let source = h.source().unwrap();
+    assert_eq!(source.ir_hash, hash);
+    assert_eq!(inspect.ir_hash, Some(source.ir_hash.clone()));
+    assert_eq!(inspect.commit_id, Some(source.commit_id));
+    assert!(source.text.contains("fn counter.step"));
+    let saved = h.checkpoint().unwrap();
+    assert!(Path::new(&saved.path).starts_with(root.join("cell/checkpoints")));
+    assert_eq!(fs::metadata(&saved.path).unwrap().len(), saved.bytes);
+    assert!(saved.bytes > 0);
+    assert!(root.join("control/ledger.ndjson").is_file());
+    assert!(root.join("cell/journal.ndjson").is_file());
+    for dir in [root.join("control"), root.join("cell"), f.path("run")] {
+        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700, "{dir:?}");
+    }
+    for entry in fs::read_dir(f.path("run")).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(!matches!(path.extension().and_then(|e| e.to_str()), Some("json" | "sock")), "unexpected host discovery entry: {path:?}");
+    }
+    assert!(ManagedHost::open(&f.host, &root, &f.path("run"), CELL, None, || now).is_err(), "a second writer acquired the managed root");
+    drop(h);
+    reaped(pid);
+    fs::remove_dir_all(f.path("seed")).unwrap();
+
+    let mut reopened = f.open("store", None, now);
+    let restored = reopened.inspect().unwrap();
+    assert_eq!(restored.restored_tick, Some(saved.tick));
+    assert_eq!(restored.commit_id, Some(source.commit_id));
+    assert_eq!(reopened.source().unwrap(), source);
+}
+
+#[test]
+fn refuses_unmarked_wrong_seed_and_replaced_stores_before_host_exec() {
+    let f = Fixture::new();
+    let root = f.private_dir("store");
+    let unmarked = f.private_dir("unmarked");
+    let original = f.seed("seed", COUNTER, &[]);
+    let changed = f.seed("changed", &COUNTER.replace("step_size: 1", "step_size: 2"), &[]);
+    let grants = f.seed("grants", COUNTER, &["log"]);
+    let again = || Seed { identity: original.identity.clone(), binary: original.binary.clone() };
+    let replacement = || Seed { identity: changed.identity.clone(), binary: changed.binary.clone() };
+    let probe = f.path("probe");
+    fs::write(&probe, "#!/bin/sh\ntouch \"$0.started\"\nexit 97\n").unwrap();
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).unwrap();
+    let now = Instant::now();
+    let refused = |dir: &Path, cell: &str, seed: Option<Seed>| {
+        assert!(ManagedHost::open(&probe, dir, &f.path("run"), cell, seed, || now).is_err(), "accepted {dir:?} as {cell}");
+        assert!(!f.path("probe.started").exists(), "executed host for a refused store");
+    };
+
+    // Simulate interruption after the durable identity and before the first host start.
+    refused(&root, CELL, None);
+    drop(Ledger::bootstrap(&root, original.identity.clone()).unwrap());
+    refused(&root, CELL, Some(replacement()));
+    refused(&root, CELL, Some(grants));
+    assert!(!root.join("cell/journal.ndjson").exists());
+    drop(f.open("store", Some(again()), now));
+    refused(&root, "foreign", None);
+    refused(&root, CELL, Some(replacement()));
+
+    let cell = root.join("cell");
+    let journal = fs::read(cell.join("journal.ndjson")).unwrap();
+    fs::rename(&cell, unmarked.join("cell")).unwrap();
+    refused(&unmarked, CELL, None);
+    refused(&unmarked, CELL, Some(again()));
+    assert!(!unmarked.join("control").exists());
+    assert_eq!(fs::read(unmarked.join("cell/journal.ndjson")).unwrap(), journal);
+    refused(&root, CELL, Some(again()));
+    assert!(!cell.join("journal.ndjson").exists(), "a published root was reinitialized");
+
+    // This donor has a valid journal and the right name, but a different root program.
+    drop(f.open("donor", Some(changed), now));
+    let donor_journal = fs::read(f.path("donor/cell/journal.ndjson")).unwrap();
+    fs::rename(f.path("donor/cell"), &cell).unwrap();
+    refused(&root, CELL, None);
+    assert_eq!(fs::read(cell.join("journal.ndjson")).unwrap(), donor_journal);
+}
+
+#[test]
+fn deadline_parks_without_losing_repair_access_and_crash_restores_the_checkpoint() {
+    let f = Fixture::new();
+    let spinning = COUNTER.replace("s.count = s.count + s.step_size;", "s.count = s.count + s.step_size;\n    if s.count == 4 || s.count == 8 { while true { continue; } }");
+    let seed = f.seed("spinning", &spinning, &[]);
+    let now = Instant::now();
+    let mut h = f.open("store", Some(seed), now);
+    let pid = h.pid().unwrap();
+    let fault = parked(&mut h);
+    assert_eq!(fault.trap.as_deref(), Some("TRAP_DEADLINE"));
+    assert_eq!(fault.phase, "step");
+    assert!(!fault.tainted);
+    h.poll(|| now + 2 * HEALTHY).unwrap();
+    assert_eq!(h.pid(), Some(pid), "parked cell was restarted");
+    let base = h.source().unwrap();
+    let inspect = h.inspect().unwrap();
+    assert_eq!(inspect.host_status, Some(HostStatus::Parked));
+    assert_eq!(inspect.commit_id, Some(base.commit_id));
+    assert_eq!(inspect.ir_hash.as_ref(), Some(&base.ir_hash));
+    let repair = include_str!("fixtures/patch_step3.al").replace("{{ir_hash}}", base.ir_hash.as_str());
+    let (built, _) = f.worker("repair", json!({
+        "kind":"patch", "base_source":base.text, "base_ir_hash":base.ir_hash,
+        "granted":inspect.granted.unwrap(), "source":repair, "build":true,
+    }));
+    assert_ne!(built["ir_hash"].as_str().unwrap(), base.ir_hash.as_str());
+    assert_eq!(built["added_caps"], json!([]));
+
+    let checkpoint = h.checkpoint().unwrap();
+    assert_eq!(checkpoint.tick, fault.tick);
+    let now = now + 2 * HEALTHY;
+    crash(&mut h, now);
+    let now = retry(&mut h, now, FIRST);
+    assert_eq!(h.inspect().unwrap().restored_tick, Some(checkpoint.tick));
+    assert_eq!(h.source().unwrap(), base);
+    let later = parked(&mut h);
+    assert_eq!(later.generation, fault.generation);
+    assert!(later.tick > checkpoint.tick, "test did not run any unsaved ticks");
+
+    crash(&mut h, now);
+    retry(&mut h, now, SECOND);
+    assert_eq!(h.inspect().unwrap().restored_tick, Some(checkpoint.tick));
+    assert_eq!(h.source().unwrap(), base);
+}
+
+#[test]
+fn enforces_a_memory_budget_in_steady_steps() {
+    let f = Fixture::new();
+    let seed = f.seed("pressure", r#"
+struct State { blocks: Arena<[u64; 1024]> }
+cell counter { state: State; caps: []; }
+fn counter.init() -> State { return State { blocks: arena_new() }; }
+fn counter.step(inout s: State, dt: f64) -> void {
+    if arena_len(in s.blocks) >= 8704 { return; }
+    for i in 0u32..256 { arena_alloc(inout s.blocks, [0u64; 1024]); }
+}
+"#, &[]);
+    let mut h = f.open("store", Some(seed), Instant::now());
+    let fault = parked(&mut h);
+    assert_eq!(fault.trap.as_deref(), Some("TRAP_OOM"));
+    assert!(!fault.tainted);
+    // At least 32 MiB of payload fits; retaining more than 64 MiB does not.
+    assert!(fault.tick >= 16, "memory budget exhausted early: {fault:?}");
+}
+
+#[test]
+fn restores_restart_budget_and_latch_and_resets_only_on_operator_or_sixty_seconds() {
+    let f = Fixture::new();
+    let seed = f.seed("seed", COUNTER, &[]);
+    let now = Instant::now();
+    let mut h = f.open("store", Some(seed), now);
+    crash(&mut h, now);
+    waiting(&mut h, now + FIRST - MS);
+    drop(h);
+
+    // Even the first scheduled restart must survive supervisor downtime.
+    let now = now + 2 * HEALTHY;
+    let mut h = f.open("store", None, now);
+    assert_eq!(h.status(), ServiceStatus::Recovering);
+    assert_eq!(h.pid(), None);
+    let now = retry(&mut h, now, FIRST);
+    crash(&mut h, now);
+    waiting(&mut h, now + SECOND - MS);
+    drop(h);
+
+    // Time spent with no supervisor cannot reset the partially used budget.
+    let now = now + 2 * HEALTHY;
+    let mut h = f.open("store", None, now);
+    assert_eq!(h.status(), ServiceStatus::Recovering);
+    assert_eq!(h.pid(), None);
+    let now = retry(&mut h, now, SECOND);
+    crash(&mut h, now);
+    let now = retry(&mut h, now, THIRD);
+    crash(&mut h, now);
+    assert_eq!(h.status(), ServiceStatus::CrashLoop);
+    h.poll(|| now + 2 * HEALTHY).unwrap();
+    assert_eq!(h.status(), ServiceStatus::CrashLoop);
+    assert_eq!(h.pid(), None);
+    drop(h);
+
+    let now = now + 2 * HEALTHY;
+    let mut h = f.open("store", None, now);
+    assert_eq!(h.status(), ServiceStatus::CrashLoop);
+    assert_eq!(h.pid(), None);
+    h.poll(|| now + THIRD).unwrap();
+    assert_eq!(h.status(), ServiceStatus::CrashLoop);
+    assert_eq!(h.pid(), None);
+    let now = now + THIRD;
+    h.operator_restart(|| now).unwrap();
+    assert_eq!(h.status(), ServiceStatus::Ready);
+    crash(&mut h, now);
+    let now = retry(&mut h, now, FIRST);
+
+    let almost = now + HEALTHY - MS;
+    h.poll(|| almost).unwrap();
+    crash(&mut h, almost);
+    let now = retry(&mut h, almost, SECOND);
+    let healthy = now + HEALTHY;
+    h.poll(|| healthy).unwrap();
+    crash(&mut h, healthy);
+    retry(&mut h, healthy, FIRST);
+}
+
+#[test]
+fn a_stray_inheritable_descriptor_is_not_visible_to_the_host() {
+    const STRAY: &str = "AL_MANAGED_HOST_TEST_STRAY_FD";
+    if let Some(stray) = std::env::var_os(STRAY).map(PathBuf::from) {
+        assert_eq!(fs::read_link("/proc/self/fd/9").unwrap(), stray);
+        let f = Fixture::new();
+        let seed = f.seed("seed", COUNTER, &[]);
+        let h = f.open("store", Some(seed), Instant::now());
+        assert_ne!(fs::read_link(format!("/proc/{}/fd/9", h.pid().unwrap())).ok(), Some(stray));
+        return;
+    }
+
+    // Give only this test subprocess an inheritable descriptor.
+    let dir = Scratch::new("managed-host-fd").unwrap();
+    let stray = dir.0.join("stray");
+    fs::File::create(&stray).unwrap();
+    let out = Command::new("sh")
+        .args(["-c", r#"exec 9<"$AL_MANAGED_HOST_TEST_STRAY_FD"; exec "$@""#, "fd-test"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "a_stray_inheritable_descriptor_is_not_visible_to_the_host"])
+        .env(STRAY, stray.canonicalize().unwrap())
+        .output().unwrap();
+    assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
