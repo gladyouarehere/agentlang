@@ -14,7 +14,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-d2563c](.tickets/tk-d2563c.md) | open | medium | task | Decide whether apply --migrate admits a same-source state repair |  |
 | [tk-a6dc79](.tickets/tk-a6dc79.md) | open | medium | task | Specify how apply handles valid full-source edits its patch grammar cannot express |  |
 | [tk-73aac6](.tickets/tk-73aac6.md) | open | medium | task | Decide whether --snapshots N counts commits or available snapshots |  |
-| [tk-783682](.tickets/tk-783682.md) | open | medium | bug | Reclaim abandoned local arenas even under cleanup allocation pressure |  |
 | [tk-a2494c](.tickets/tk-a2494c.md) | open | medium | bug | Retain full accepted exec source in durable history and skipped&#95;exec |  |
 | [tk-d546b4](.tickets/tk-d546b4.md) | open | medium | bug | Validate complete durable event records on store open |  |
 | [tk-04e1c9](.tickets/tk-04e1c9.md) | open | medium | task | Specify contextual f32 presentation as part of program identity |  |
@@ -152,6 +151,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-2155e6](.tickets/tk-2155e6.md) | done | medium | bug | Use durable history for the store-backed inspect summary |  |
 | [tk-254058](.tickets/tk-254058.md) | done | medium | bug | Apply the configured per-domain quota to replacement state |  |
 | [tk-6edbfe](.tickets/tk-6edbfe.md) | done | medium | bug | Preserve E&#95;OOM when the host cannot allocate a replay migration candidate |  |
+| [tk-783682](.tickets/tk-783682.md) | done | medium | bug | Reclaim abandoned local arenas even under cleanup allocation pressure |  |
 | [tk-e6a783](.tickets/tk-e6a783.md) | done | medium | bug | Report the probationary instance tick on candidate failure |  |
 | [tk-1c9c1b](.tickets/tk-1c9c1b.md) | done | medium | bug | Report overflow of an inferred array layout during ordinary checking |  |
 | [tk-4af212](.tickets/tk-4af212.md) | done | medium | task | Do not round integer expectations in the native conformance oracle |  |
