@@ -35,6 +35,8 @@ struct Intent {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Event {
     OperatorBootstrap { identity: Identity },
+    SupervisorRoot { commit_id: u64 },
+    SupervisorFirstBackoff,
     AgentSubmit { intent: Intent },
     OperatorApprove { id: Hash },
     OperatorDeny { id: Hash },
@@ -84,6 +86,8 @@ pub struct Ledger {
     objects: File,
     journal: File,
     identity: Identity,
+    root_commit: Option<u64>,
+    first_backoff: bool,
     seq: u64,
     entries: BTreeMap<Hash, Entry>,
     pending: Option<Hash>,
@@ -327,6 +331,8 @@ impl Ledger {
             objects,
             journal: journal.try_clone()?,
             identity,
+            root_commit: None,
+            first_backoff: false,
             seq: 1,
             entries: BTreeMap::new(),
             pending: None,
@@ -372,6 +378,22 @@ impl Ledger {
     pub fn identity(&self) -> &Identity {
         &self.identity
     }
+    pub(crate) fn root_commit(&self) -> Option<u64> {
+        self.root_commit
+    }
+
+    pub(crate) fn acknowledge_root(&mut self, commit_id: u64) -> io::Result<()> {
+        self.append(Event::SupervisorRoot { commit_id })
+    }
+
+    pub(crate) fn first_backoff(&self) -> bool {
+        self.first_backoff
+    }
+
+    pub(crate) fn arm_first_backoff(&mut self) -> io::Result<()> {
+        self.append(Event::SupervisorFirstBackoff)
+    }
+
     pub fn restart_budget(&self) -> io::Result<RestartBudget> {
         self.ready()?;
         Ok(self.budget)
@@ -528,6 +550,16 @@ impl Ledger {
     fn apply(&mut self, event: Event) -> io::Result<()> {
         match event {
             Event::OperatorBootstrap { .. } => return Err(invalid("duplicate bootstrap")),
+            Event::SupervisorRoot { commit_id } => {
+                if self.root_commit.is_some() || commit_id == 0 {
+                    return Err(invalid("invalid managed root commit"));
+                }
+                self.root_commit = Some(commit_id);
+            }
+            Event::SupervisorFirstBackoff if !self.first_backoff && self.budget.attempts == 0 => {
+                self.first_backoff = true;
+            }
+            Event::SupervisorFirstBackoff => return Err(invalid("invalid first restart backoff")),
             Event::AgentSubmit { intent } => {
                 let id = &intent.proposal_id;
                 if self.entries.contains_key(id) || !sorted(&intent.checked.added_caps) {
@@ -623,11 +655,17 @@ impl Ledger {
                 e.receipt = receipt;
             }
             Event::Restart { event } => match event {
-                RestartEvent::Attempt if self.budget.attempts < 3 => self.budget.attempts += 1,
+                RestartEvent::Attempt if self.budget.attempts < 3 => {
+                    self.first_backoff = false;
+                    self.budget.attempts += 1;
+                }
                 RestartEvent::Latch if self.budget.attempts == 3 && !self.budget.crash_loop => {
                     self.budget.crash_loop = true
                 }
-                RestartEvent::OperatorReset => self.budget = RestartBudget::default(),
+                RestartEvent::OperatorReset => {
+                    self.first_backoff = false;
+                    self.budget = RestartBudget::default();
+                }
                 RestartEvent::HealthyReset if !self.budget.crash_loop => {
                     self.budget = RestartBudget::default()
                 }
