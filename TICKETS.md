@@ -6,9 +6,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 ## Active tickets
 
-| Ticket | Status | Priority | Type | Title | Claim |
-| --- | --- | --- | --- | --- | --- |
-| [tk-f2c1f7](.tickets/tk-f2c1f7.md) | open | high | task | &#91;v0.2 S7&#93; Qualify and document the integrated v0.2 release candidate |  |
+No active tickets.
 
 ## Closed tickets
 
@@ -100,6 +98,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-718612](.tickets/tk-718612.md) | done | high | task | &#91;v0.2 S4&#93; Enforce durable, proposal-scoped operator approval and denial |  |
 | [tk-76f647](.tickets/tk-76f647.md) | done | high | task | &#91;v0.2 S6&#93; Prove the managed release boundary and recovery in real processes |  |
 | [tk-e8b7d7](.tickets/tk-e8b7d7.md) | done | high | task | &#91;v0.2 S3&#93; Run the single-cell supervisor and commit ordinary source patches |  |
+| [tk-f2c1f7](.tickets/tk-f2c1f7.md) | done | high | task | &#91;v0.2 S7&#93; Qualify and document the integrated v0.2 release candidate |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
