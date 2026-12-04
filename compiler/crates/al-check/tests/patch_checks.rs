@@ -151,17 +151,6 @@ fn anchors_are_checked_and_hash_fixes_replace_only_the_bad_token() {
     let case = Case::load("wrong_cell");
     assert_eq!(rejected(&case.verify(), "E_PATCH_CELL_MISMATCH").details, json!({"expected":"counter", "actual":"another"}));
 
-    let case = Case::load("stale_base");
-    let outcome = case.verify();
-    let diagnostic = rejected(&outcome, "E_PATCH_STALE_BASE");
-    let (found, expected) = ("0000000000000000", case.live.base.ir_hash.as_str());
-    assert_eq!(diagnostic.details["expected"], expected);
-    assert_eq!(diagnostic.details["actual"], found);
-    assert!(diagnostic.fixes[0].description.to_ascii_lowercase().contains("re-read"));
-    let fixed = apply_hash_fix(&case, diagnostic, found, expected);
-    let fixed = case.live.verify(&fixed, &case.file, &[]);
-    assert_ne!(merged(&fixed).ir_hash, case.live.base.ir_hash);
-
     let case = Case::load("wrong_same_schema_migrate_hash");
     let outcome = case.verify();
     let diagnostic = rejected(&outcome, "E_PATCH_HASH_MISMATCH");
@@ -171,6 +160,37 @@ fn anchors_are_checked_and_hash_fixes_replace_only_the_bad_token() {
     let fixed = case.live.verify(&fixed, &case.file, &[]);
     assert_eq!(merged(&fixed).ir_hash, case.live.base.ir_hash);
     assert_eq!(fixed.plan.unwrap().plan[0].kind, MigrationKind::User);
+}
+
+#[test]
+fn stale_base_hash_fix_requires_review_of_the_live_source() {
+    let case = Case::load("code_only");
+    merged(&case.verify());
+    let intervening = case.source.replace("s.count += 10;", "assert s.count >= 0; s.count += 1;");
+    let outcome = case.live.verify(&intervening, &case.file, &[]);
+    let current = merged(&outcome);
+    assert_eq!(current.manifest.state_type_hash, case.live.base.manifest.state_type_hash);
+    let live = Live::new(&current.source, "live.al");
+
+    let outcome = live.verify(&case.source, &case.file, &[]);
+    let diagnostic = rejected(&outcome, "E_PATCH_STALE_BASE");
+    assert_eq!(diagnostic.details, json!({"expected":current.ir_hash, "actual":case.live.base.ir_hash}));
+    let [fix] = diagnostic.fixes.as_slice() else { panic!("{diagnostic:?}") };
+    assert_eq!(fix.span.file, case.file);
+    assert_eq!(slice(&case.source, &fix.span), format!("#{}", case.live.base.ir_hash));
+    assert_eq!(fix.replacement, format!("#{}", current.ir_hash));
+    assert!(fix.description.to_ascii_lowercase().contains("re-read"));
+
+    // Rebase the intended edit onto the reviewed function, not just onto its hash.
+    let function = live.base.source.split_once("fn counter.step").unwrap().1.trim_end();
+    assert!(function.contains("assert s.count >= 0;"));
+    let reviewed = format!("patch counter base #{} {{\nfn counter.step{}\n}}",
+        live.base.ir_hash, function.replace("s.count += 1;", "s.count += 10;"));
+    let outcome = live.verify(&reviewed, &case.file, &[]);
+    let candidate = merged(&outcome);
+    assert_eq!(candidate.manifest.base_ir_hash.as_deref(), Some(current.ir_hash.as_str()));
+    assert!(candidate.source.contains("assert s.count >= 0;"));
+    assert!(candidate.source.contains("s.count += 10;"));
 }
 
 #[test]
@@ -304,11 +324,6 @@ fn migration_and_hook_diagnostics_include_the_failing_contract() {
     assert_eq!(details["removed_fields"], json!(["step_size"]));
     assert_eq!(details["retyped_fields"], json!([{"field":"count", "from":"i64", "to":"u64"}]));
 
-    let case = Case::load("underivable_field");
-    let outcome = case.verify();
-    let details = &rejected(&outcome, "E_MIGRATE_UNDERIVABLE").details;
-    assert_eq!(details["fields"], json!(["boost"]));
-
     let case = Case::load("migrate_unknown_type");
     let outcome = case.verify();
     let details = &rejected(&outcome, "E_MIGRATE_UNKNOWN_TYPE").details;
@@ -344,6 +359,30 @@ fn migration_and_hook_diagnostics_include_the_failing_contract() {
 }
 
 #[test]
+fn failed_spread_lists_every_underivable_field_without_consuming_the_base() {
+    let case = Case::load("underivable_field");
+    let patch = case.source.replace("count: i64", "count: u64");
+    let outcome = case.live.verify(&patch, &case.file, &[]);
+    let diagnostic = rejected(&outcome, "E_MIGRATE_UNDERIVABLE");
+    assert_eq!(slice(&patch, &diagnostic.span), "..");
+    assert_eq!(diagnostic.details, json!({
+        "fields": ["count", "boost"],
+        "failures": {
+            "boost": {"reason":"missing", "to":"i64"},
+            "count": {"from_type":"i64", "to_type":"u64"}
+        }
+    }));
+
+    // Live::verify compares the live IR byte-for-byte with the initial base on each call.
+    let viable = patch.replace("..old", "count: cast<u64>(old.count), boost: 3");
+    let outcome = case.live.verify(&viable, &case.file, &[]);
+    assert_eq!(merged(&outcome).manifest.base_ir_hash.as_deref(), Some(case.live.base.ir_hash.as_str()));
+    assert_eq!(root(&outcome, &case.live, MigrationKind::User), 0);
+    let [migration] = outcome.migrations.as_slice() else { panic!("{:?}", outcome.migrations) };
+    assert_eq!(migration.plan_index, 0);
+}
+
+#[test]
 fn new_state_rechecks_invariants_and_all_lifecycle_signatures() {
     let case = Case::load("invariant_inherited");
     let patch = fs::read_to_string(corpus_dir().join("renamed_field/patch.al")).unwrap();
@@ -369,11 +408,8 @@ fn new_state_rechecks_invariants_and_all_lifecycle_signatures() {
     }
 }
 
-fn step(plan: &MigrationPlan, from: &str, to: &str, kind: MigrationKind) -> usize {
-    let matching: Vec<_> = plan.plan.iter().enumerate()
-        .filter_map(|(i, s)| (s.from_type == from && s.to_type == to && s.kind == kind).then_some(i)).collect();
-    let [index] = matching.as_slice() else { panic!("expected one {kind:?} step {from} -> {to}: {plan:?}") };
-    *index
+fn ordered_steps(plan: &MigrationPlan) -> Vec<(&str, &str, MigrationKind)> {
+    plan.plan.iter().map(|s| (s.from_type.as_str(), s.to_type.as_str(), s.kind)).collect()
 }
 
 fn root(outcome: &PatchOutcome, live: &Live, kind: MigrationKind) -> usize {
@@ -414,8 +450,9 @@ fn worked_counter_example_records_lineage_and_typed_spread() {
     assert_eq!(merged(&outcome).manifest.base_ir_hash.as_deref(), Some(live.base.ir_hash.as_str()));
     let root = root(&outcome, &live, MigrationKind::User);
     let plan = outcome.plan.as_ref().unwrap();
-    let identity = step(plan, "i64", "i64", MigrationKind::Identity);
-    assert!(identity < root);
+    let identity = 0;
+    assert_eq!(ordered_steps(plan), [("i64", "i64", MigrationKind::Identity),
+        ("CounterState", "CounterState", MigrationKind::User)]);
     let [migration] = outcome.migrations.as_slice() else { panic!("expected one checked user conversion") };
     assert_eq!(migration.plan_index, root);
     let slots = slots(migration, source);
@@ -431,8 +468,9 @@ fn field_rename_records_explicit_conversion_and_old_vs_new_types() {
     let case = Case::load("renamed_field");
     let outcome = case.verify();
     let root = root(&outcome, &case.live, MigrationKind::User);
-    let identity = step(outcome.plan.as_ref().unwrap(), "i64", "i64", MigrationKind::Identity);
-    assert!(identity < root);
+    let identity = 0;
+    assert_eq!(ordered_steps(outcome.plan.as_ref().unwrap()), [("i64", "i64", MigrationKind::Identity),
+        ("CounterState", "Tally", MigrationKind::User)]);
     let [migration] = outcome.migrations.as_slice() else { panic!("expected one checked user conversion") };
     assert_eq!(migration.plan_index, root);
     let slots = slots(migration, &case.source);
@@ -449,12 +487,13 @@ fn field_rename_records_explicit_conversion_and_old_vs_new_types() {
 fn enum_derivation_maps_variant_names_through_arrays_and_options() {
     let case = Case::load("enum_added_variant");
     let outcome = case.verify();
-    let derived_root = root(&outcome, &case.live, MigrationKind::DerivedStruct);
-    let plan = outcome.plan.as_ref().unwrap();
-    let enumeration = step(plan, "Mode", "Mode", MigrationKind::DerivedEnum);
-    let option = step(plan, "Option<Mode>", "Option<Mode>", MigrationKind::Option);
-    let array = step(plan, "[Option<Mode>; 3]", "[Option<Mode>; 3]", MigrationKind::Array);
-    assert!(enumeration < option && option < array && array < derived_root);
+    root(&outcome, &case.live, MigrationKind::DerivedStruct);
+    assert_eq!(ordered_steps(outcome.plan.as_ref().unwrap()), [
+        ("Mode", "Mode", MigrationKind::DerivedEnum),
+        ("Option<Mode>", "Option<Mode>", MigrationKind::Option),
+        ("[Option<Mode>; 3]", "[Option<Mode>; 3]", MigrationKind::Array),
+        ("CounterState", "CounterState", MigrationKind::DerivedStruct),
+    ]);
     assert!(outcome.migrations.is_empty());
 
     let case = Case::load("enum_removed_variant");
@@ -463,9 +502,12 @@ fn enum_derivation_maps_variant_names_through_arrays_and_options() {
     let details = &rejected(&outcome, "E_MIGRATE_UNDERIVABLE").details;
     assert_eq!(details["missing_variants"], json!(["Retired"]));
     let outcome = case.verify();
-    let root = root(&outcome, &case.live, MigrationKind::DerivedStruct);
-    let user = step(outcome.plan.as_ref().unwrap(), "Mode", "Mode", MigrationKind::User);
-    assert!(user < root);
+    root(&outcome, &case.live, MigrationKind::DerivedStruct);
+    let user = 0;
+    assert_eq!(ordered_steps(outcome.plan.as_ref().unwrap()), [
+        ("Mode", "Mode", MigrationKind::User),
+        ("CounterState", "CounterState", MigrationKind::DerivedStruct),
+    ]);
     let [migration] = outcome.migrations.as_slice() else { panic!("expected one checked user conversion") };
     assert_eq!(migration.plan_index, user);
     let hash = &case.live.ir.types["Mode"].type_hash;
@@ -478,7 +520,49 @@ fn enum_derivation_maps_variant_names_through_arrays_and_options() {
 }
 
 #[test]
+fn same_name_reordered_fields_plan_nested_repair_in_dependency_order() {
+    use MigrationKind::*;
+    let live = Live::new(r#"
+struct Leaf { value: i64 }
+struct Envelope { leaf: Leaf }
+struct Detached { value: i64 }
+struct State { tag: u16, wrapped: [Option<Envelope>; 2], spare: u8 }
+cell c { state: State; caps: []; }
+fn c.init() -> State {
+    return State { tag: 1, wrapped: [Some(Envelope { leaf: Leaf { value: 2 } }), None], spare: 3 };
+}
+fn c.step(inout s: State, dt: f64) -> void {}
+"#, "nested.al");
+    let patch = live.template(r#"patch c base #{{ir_hash}} {
+        struct State { spare: u8, wrapped: [Option<Envelope>; 2], tag: u16 }
+        migrate Leaf#{{type_hash:Leaf}} -> Leaf (old) { return Leaf { value: old.value + 1 }; }
+        migrate Detached#{{type_hash:Detached}} -> Detached (old) { return Detached { value: old.value + 1 }; }
+    }"#);
+    let outcome = live.verify(&patch, "nested_patch.al", &[]);
+    root(&outcome, &live, DerivedStruct);
+    let plan = outcome.plan.as_ref().unwrap();
+    assert_ne!(plan.from_state_hash, plan.to_state_hash);
+    assert_eq!(ordered_steps(plan), [
+        ("u8", "u8", Identity),
+        ("Leaf", "Leaf", User),
+        ("Envelope", "Envelope", DerivedStruct),
+        ("Option<Envelope>", "Option<Envelope>", Option),
+        ("[Option<Envelope>; 2]", "[Option<Envelope>; 2]", Array),
+        ("u16", "u16", Identity),
+        ("State", "State", DerivedStruct),
+    ]);
+    assert_eq!(plan.plan[1].from, plan.plan[1].to, "the nested block repairs an unchanged type");
+    let [repair] = outcome.migrations.as_slice() else { panic!("{:?}", outcome.migrations) };
+    assert_eq!(repair.plan_index, 1);
+    let unused: Vec<_> = outcome.diagnostics.iter().filter(|d| d.code == "W_MIGRATE_UNUSED").collect();
+    let [warning] = unused.as_slice() else { panic!("{:?}", outcome.diagnostics) };
+    assert_eq!(warning.severity, Severity::Warning);
+    assert_eq!(warning.details, json!({"from_type":"Detached", "to_type":"Detached"}));
+}
+
+#[test]
 fn arena_elements_are_migrated_even_when_the_root_hash_is_unchanged() {
+    use MigrationKind::*;
     for (name, target, same_hash) in [
         ("arena_preserves_handles", "Particle", false),
         ("arena_retargets_handles", "Grain", false),
@@ -503,16 +587,42 @@ fn arena_elements_are_migrated_even_when_the_root_hash_is_unchanged() {
         } else {
             case.verify()
         };
-        let root = root(&outcome, &case.live, MigrationKind::DerivedStruct);
+        root(&outcome, &case.live, DerivedStruct);
         let plan = outcome.plan.as_ref().unwrap();
-        let user = step(plan, "Particle", target, MigrationKind::User);
-        let arena = step(plan, "Arena<Particle>", &format!("Arena<{target}>"), MigrationKind::Arena);
-        assert!(user < arena && arena < root, "{name}: {plan:?}");
+        let (expected, user): (&[(&str, &str, MigrationKind)], usize) = match name {
+            "arena_preserves_handles" => (&[
+                ("i64", "i64", Identity),
+                ("Particle", "Particle", User),
+                ("Arena<Particle>", "Arena<Particle>", Arena),
+                ("Handle<Particle>", "Handle<Particle>", Identity),
+                ("Option<Handle<Particle>>", "Option<Handle<Particle>>", Identity),
+                ("[Option<Handle<Particle>>; 2]", "[Option<Handle<Particle>>; 2]", Identity),
+                ("ArenaState", "ArenaState", DerivedStruct),
+            ], 1),
+            "arena_retargets_handles" => (&[
+                ("Particle", "Grain", User),
+                ("Arena<Particle>", "Arena<Grain>", Arena),
+                ("Handle<Particle>", "Handle<Grain>", Handle),
+                ("i64", "i64", Identity),
+                ("ArenaState", "ArenaState", DerivedStruct),
+            ], 0),
+            _ => (&[
+                ("Particle", "Particle", User),
+                ("Arena<Particle>", "Arena<Particle>", Arena),
+                ("Handle<Particle>", "Handle<Particle>", Identity),
+                ("i64", "i64", Identity),
+                ("ArenaState", "ArenaState", DerivedStruct),
+            ], 0),
+        };
+        assert_eq!(ordered_steps(plan), expected, "{name}");
         assert_eq!(plan.from_state_hash == plan.to_state_hash, same_hash, "{name}");
         assert_eq!(outcome.migrations.iter().map(|m| m.plan_index).collect::<Vec<_>>(), [user]);
         if target != "Particle" {
-            let handle = step(plan, "Handle<Particle>", "Handle<Grain>", MigrationKind::Handle);
-            assert!(user < handle && handle < root);
+            let patch = format!("{}}}", case.source.split_once("    migrate Particle#").unwrap().0);
+            let outcome = case.live.verify(&patch, &case.file, &[]);
+            let details = &rejected(&outcome, "E_MIGRATE_UNDERIVABLE").details;
+            assert!(details["causes"].as_array().unwrap().contains(
+                &json!({"from_type":"Handle<Particle>", "to_type":"Handle<Grain>"})), "{details}");
         }
         if same_hash {
             assert_eq!(merged(&outcome).ir_hash, case.live.base.ir_hash);

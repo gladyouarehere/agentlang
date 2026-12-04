@@ -207,6 +207,18 @@ fn check_reports_every_error_in_source_order() {
 }
 
 #[test]
+fn check_reports_invalid_utf8_at_the_original_file_offset() {
+    let t = Tmp::new("utf8");
+    std::fs::write(t.path("invalid.al"), b"// \xc3\xa9\xff\nstruct S { x: u8 }\n").unwrap();
+    let reply = t.json(&["check", "invalid.al"], 1);
+    assert_eq!(error_code(&reply), "E_LEX_INVALID_UTF8");
+    let span = &reply["diagnostics"][0]["span"];
+    assert_eq!(span["file"], "invalid.al");
+    assert_eq!((&span["start"], &span["end"]), (&json!(5), &json!(6)));
+    assert_eq!((&span["line"], &span["col"]), (&json!(1), &json!(5)));
+}
+
+#[test]
 fn text_mode_renders_source_line_and_fix() {
     let t = Tmp::new("text");
     let bad = t.write("bad.al", "struct S { x: u8 }\nfn f() -> u8 { return y; }\n");

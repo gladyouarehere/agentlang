@@ -310,6 +310,10 @@ fn solve(nodes: &BTreeMap<String, (Shape<'_>, &Span)>, roots: &[&str], table: &m
 /// Resolve all declared storage types for the compiler's LP64 little-endian ABI.
 /// Standalone patches defer resolution of inherited names until merged with their base.
 pub fn layouts(ast: &Program, diagnostics: &mut Vec<Diagnostic>) -> TypeTable {
+    layouts_for_target(ast, diagnostics, cfg!(all(target_pointer_width = "64", target_endian = "little", not(target_os = "windows"))))
+}
+
+fn layouts_for_target(ast: &Program, diagnostics: &mut Vec<Diagnostic>, little_endian_lp64: bool) -> TypeTable {
     let mut graph = Graph { patch: matches!(&ast.kind, FileKind::Patch(_)), ..Graph::default() };
     let mut declarations = Vec::new();
     let mut duplicates = BTreeSet::new();
@@ -371,7 +375,7 @@ pub fn layouts(ast: &Program, diagnostics: &mut Vec<Diagnostic>) -> TypeTable {
         _ => {}
     });
     for name in duplicates { graph.nodes.remove(name); }
-    if !cfg!(all(target_pointer_width = "64", target_endian = "little", not(target_os = "windows"))) {
+    if !little_endian_lp64 {
         graph.report("E_TARGET_UNSUPPORTED", &ast.span, "Only little-endian LP64 targets are supported");
     }
     let mut table = SCALARS.iter().map(|&(name, size)| {
@@ -399,5 +403,18 @@ pub fn intern_type(types: &mut TypeTable, ty: &Type) -> Result<(), String> {
         Err(format!("Cannot lay out {name}"))
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_target_profile_is_reported() {
+        let (ast, mut diagnostics) = parse_program("struct S { value: u8 }", "layout.al");
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        layouts_for_target(&ast.unwrap(), &mut diagnostics, false);
+        assert_eq!(diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(), ["E_TARGET_UNSUPPORTED"]);
     }
 }

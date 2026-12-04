@@ -31,6 +31,7 @@ fn layouts_match_c17() {
         struct State {
             owned: Arena<Node>, many: [Tail; 2], option: Option<Padded>,
             flags: [Flag; 5], tiny: Option<u8>, matrix: [[u16; 3]; 2],
+            word: Option<u64>,
         }
         struct OwnedArray { children: [Arena<Node>; 3] }
     "#);
@@ -49,9 +50,11 @@ fn layouts_match_c17() {
         typedef Row Matrix[2];
         typedef struct { uint8_t tag; Padded value; } MaybePadded;
         typedef struct { uint8_t tag; uint8_t value; } MaybeByte;
+        typedef struct { uint8_t tag; uint64_t value; } MaybeWord;
         typedef struct {
             al_arena_t owned; TailPair many; MaybePadded option;
             Flags flags; MaybeByte tiny; Matrix matrix;
+            MaybeWord word;
         } State;
         typedef al_arena_t Arenas[3];
         typedef struct { Arenas children; } OwnedArray;
@@ -65,7 +68,8 @@ fn layouts_match_c17() {
         ("Nested", "Nested"), ("Node", "Node"), ("State", "State"),
         ("Handle<Node>", "al_handle_t"), ("Arena<Node>", "al_arena_t"),
         ("Option<Handle<Node>>", "MaybeHandle"), ("Option<Padded>", "MaybePadded"),
-        ("Option<u8>", "MaybeByte"), ("[Tail; 2]", "TailPair"), ("[Flag; 5]", "Flags"),
+        ("Option<u8>", "MaybeByte"), ("Option<u64>", "MaybeWord"),
+        ("[Tail; 2]", "TailPair"), ("[Flag; 5]", "Flags"),
         ("[u16; 3]", "Row"), ("[[u16; 3]; 2]", "Matrix"),
         ("[Arena<Node>; 3]", "Arenas"), ("OwnedArray", "OwnedArray"),
     ] {
@@ -80,17 +84,30 @@ fn layouts_match_c17() {
             writeln!(c, "_Static_assert(offsetof({c_name}, value) == {offset}, \"payload of {name}\");").unwrap();
         }
     }
+    let word = &table["Option<u64>"];
+    assert_eq!((word.size, word.align, word.payload_offset), (16, 8, Some(8)));
     assert!(table["Nested"].copy);
     assert!(table["Node"].copy);
     assert!(!table["State"].copy);
     assert!(!table["OwnedArray"].copy);
-    let mut cc = Command::new("cc")
-        .args(["-std=c17", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-fsyntax-only", "-x", "c", "-"])
-        .arg(concat!("-I", env!("CARGO_MANIFEST_DIR"), "/../../../runtime/include"))
-        .stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("system C compiler");
-    cc.stdin.take().unwrap().write_all(c.as_bytes()).unwrap();
-    let result = cc.wait_with_output().unwrap();
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let mut probed = false;
+    for compiler in ["gcc", "clang", "cc"] {
+        if compiler == "cc" && probed { break; }
+        let mut cc = match Command::new(compiler)
+            .args(["-std=c17", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-fsyntax-only", "-x", "c", "-"])
+            .arg(concat!("-I", env!("CARGO_MANIFEST_DIR"), "/../../../runtime/include"))
+            .stdin(Stdio::piped()).stderr(Stdio::piped()).spawn()
+        {
+            Ok(child) => child,
+            Err(error) if compiler != "cc" && error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("{compiler}: {error}"),
+        };
+        let input = cc.stdin.take().unwrap().write_all(c.as_bytes());
+        let result = cc.wait_with_output().unwrap();
+        assert!(result.status.success(), "{compiler}: {}", String::from_utf8_lossy(&result.stderr));
+        input.unwrap();
+        probed = true;
+    }
 }
 
 #[test]

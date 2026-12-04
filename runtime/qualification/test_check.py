@@ -1,3 +1,4 @@
+import json
 import unittest
 
 import check
@@ -5,6 +6,13 @@ from check import LIMIT, RED_ZONE, Checker, Image, Unbounded, record
 
 
 def image(functions, build_id='test'):
+    """An Image of {name: [instructions]} (see listing)."""
+    img = Image('test', text=listing(functions))
+    img.build_id = build_id
+    return img
+
+
+def listing(functions):
     """objdump-style text for {name: [instructions]}. '<callee>' names a
     function of the same image; 'jmp .N' jumps to instruction N."""
     addr, layout = 0x1000, {}
@@ -21,9 +29,13 @@ def image(functions, build_id='test'):
                 at = layout[name] + 4 * int(inst[5:])
                 inst = f'jmp    {at:x} <{name}+{at - layout[name]:#x}>'
             lines.append(f'    {layout[name] + 4 * i:x}:\t{inst}')
-    img = Image('test', text='\n'.join(lines))
-    img.build_id = build_id
-    return img
+    return '\n'.join(lines)
+
+
+def dynsym(*rows):
+    """readelf -W --dyn-syms rows of (address, binding, section index, name)."""
+    return '\n'.join(f'{i}: {addr:016x} 0 FUNC {bind} DEFAULT {ndx} {name}'
+                     for i, (addr, bind, ndx, name) in enumerate(rows, 1))
 
 
 def bound(functions, root='entry', build_id='test'):
@@ -108,9 +120,6 @@ class InterpretationTest(unittest.TestCase):
     def test_unversioned_definition_interposes(self):
         # A sanitizer runtime defines mmap without a version; ld.so binds the
         # executable's mmap@GLIBC_2.2.5 to it, ahead of libc.
-        def dynsym(*rows):
-            return '\n'.join(f'{i}: {addr:016x} 0 FUNC {bind} DEFAULT {ndx} {name}'
-                             for i, (addr, bind, ndx, name) in enumerate(rows, 1))
         exe = image({'entry': ['call   2000 <mmap@plt>', 'ret']})
         exe.symbols_from(dynsym((0, 'GLOBAL', 'UND', 'mmap@GLIBC_2.2.5')))
         asan = image({'mmap': ['jmp    *0x10(%rip)']})
@@ -155,6 +164,168 @@ class InterpretationTest(unittest.TestCase):
                        'limit_bytes': LIMIT, 'services_bytes': {'trap': 240, 'dispatch': 560}})
         self.assertEqual(text, 'agentlang-host-profile 1\nhost aa\nobject libc.so.6 bb\nlimit 262144\n'
                                'service dispatch 560\nservice trap 240\n')
+
+
+class FakeHost:
+    """A linked host and its libc as qualify() sees them through check.run:
+    disassembly, dynamic symbols, build IDs, ldd and --print-platform."""
+
+    HOST, LIBC = '/fake/agentlang-host', '/fake/libc.so.6'
+
+    def __init__(self, providers, libc, libc_exports=None, bind_now=True, ldd_extra=''):
+        exe = {'al_guard_run': ['push   %rbp', 'mov    %rsp,%rbp', 'call   *%rax', 'call   <al_guard_trap>'],
+               'al_guard_trap': ['ud2'], 'al_guard_safepoint': ['ret'],
+               'api_arena_alloc': ['call   2000 <mmap@plt>', 'ret']}
+        for entry in check.DISPATCH:
+            exe[entry] = ['jmp    *0x8(%rsi)']
+        for name in check.NATIVE:
+            exe[name] = ['ret']
+        exe.update(providers)
+        # Platform imports: the provider functions no other function calls.
+        self.imports = sorted(name for name in providers
+                              if not any(f'<{name}>' in line for body in providers.values() for line in body))
+        exe_image = image(exe)
+        lib_image = image(libc)
+        undefined = sorted({line.split('<')[1].split('@plt')[0]
+                            for body in exe.values() for line in body if '@plt>' in line})
+        exe_syms = [(0, 'GLOBAL', 'UND', f'{name}@GLIBC_2.2.5') for name in undefined]
+        exe_syms += [(exe_image.addr(name), 'GLOBAL', '13', name) for name in check.NATIVE]
+        exports = sorted(libc) if libc_exports is None else libc_exports
+        lib_syms = [(lib_image.addr(name), 'GLOBAL', '13', f'{name}@@GLIBC_2.2.5') for name in exports]
+        self.objects = {self.HOST: (listing(exe), dynsym(*exe_syms), 'aa' * 20),
+                        self.LIBC: (listing(libc), dynsym(*lib_syms), 'bb' * 20)}
+        self.bind_now, self.ldd_extra = bind_now, ldd_extra
+
+    def run(self, *args, cwd=None):
+        path = args[-1]
+        if args[0] == 'objdump':
+            return self.objects[path][0]
+        if args[0] == 'ldd':
+            return f'\tlibc.so.6 => {self.LIBC} (0x00007f0000000000)\n{self.ldd_extra}'
+        if args[0] == 'readelf':
+            flag = args[1] if args[1] != '-W' else args[2]
+            return {'-h': '  Machine:                           Advanced Micro Devices X86-64',
+                    '-n': f'    Build ID: {self.objects[path][2]}',
+                    '--dyn-syms': self.objects[path][1],
+                    '-d': ' 0x000000000000001e (FLAGS)              BIND_NOW' if self.bind_now else ''}[flag]
+        if args[0] == self.HOST and args[1] == '--print-platform':
+            return json.dumps({'imports': [{'name': name} for name in self.imports]})
+        raise AssertionError(f'unexpected command {args}')
+
+    def qualify(self):
+        saved = check.run, check.api_table, check.dispatch_sites
+        check.run = self.run
+        check.api_table = lambda: {'trap': 'al_guard_trap', 'safepoint': 'al_guard_safepoint',
+                                   'arena_alloc': 'api_arena_alloc'}
+        check.dispatch_sites = lambda: set(check.DISPATCH)
+        try:
+            return check.qualify(self.HOST)
+        finally:
+            check.run, check.api_table, check.dispatch_sites = saved
+
+
+def frame(size):
+    return [f'sub    ${size:#x},%rsp', f'add    ${size:#x},%rsp', 'ret']
+
+
+# A service whose own frame is empty and whose callee at depth 0 uses `size`
+# bytes is charged 8 (its return address) + 8 (the call) + size + RED_ZONE.
+FITS = LIMIT - 8 - 8 - RED_ZONE
+
+
+class HostProfileTest(unittest.TestCase):
+    """stack.host-profile: provider and allocator extent, imports resolved
+    before entry, no provider callback into cells (DESIGN §§6, 7.4; A28)."""
+
+    def test_admitted_profile_accounts_every_service(self):
+        host = FakeHost({'log_str': ['call   <log_append>', 'ret'], 'log_append': frame(0x40)},
+                        {'mmap': frame(0x80)})
+        evidence = host.qualify()
+        self.assertIsNone(evidence['code'], evidence)
+        services = evidence['services_bytes']
+        self.assertEqual(services['log_str'], 8 + 8 + 0x40 + RED_ZONE)
+        self.assertEqual(services['arena_alloc'], 8 + 8 + 0x80 + RED_ZONE)
+        self.assertEqual(set(services), {'trap', 'safepoint', 'arena_alloc', 'log_str', 'dispatch',
+                                         'dispatch_trap', *check.NATIVE})
+        self.assertIn('mmap', evidence['imports_bound'])
+
+    def test_allocator_extent_in_a_shared_object_is_charged(self):
+        # The host allocator's own frame is empty; its libc callee decides.
+        for size, admitted in ((FITS, True), (FITS + 1, False)):
+            with self.subTest(size=size):
+                evidence = FakeHost({}, {'mmap': frame(size)}).qualify()
+                self.assertEqual(evidence['services_bytes']['arena_alloc'], LIMIT + size - FITS)
+                self.assertEqual(evidence['code'] is None, admitted, evidence)
+                self.assertEqual(evidence['over_budget'], [] if admitted else ['arena_alloc'])
+
+    def test_provider_extent_is_charged_transitively(self):
+        # A provider reaches its deepest frame two calls down, through libc.
+        for size, admitted in ((FITS - 8 - 0x10, True), (FITS - 8 - 0x10 + 1, False)):
+            with self.subTest(size=size):
+                host = FakeHost({'clock_now': ['sub    $0x10,%rsp', 'call   <read_clock>', 'add    $0x10,%rsp',
+                                               'ret'],
+                                 'read_clock': ['call   2000 <clock_gettime@plt>', 'ret']},
+                                {'mmap': frame(0x10), 'clock_gettime': frame(size)})
+                evidence = host.qualify()
+                self.assertEqual(evidence['code'] is None, admitted, evidence)
+                self.assertEqual(evidence['over_budget'], [] if admitted else ['clock_now'])
+
+    def test_provider_tail_call_into_libc_is_charged(self):
+        # A tail jump into another object runs the callee in the provider's place.
+        for size, admitted in ((LIMIT - 8 - RED_ZONE, True), (LIMIT - 8 - RED_ZONE + 1, False)):
+            with self.subTest(size=size):
+                host = FakeHost({'log_str': ['jmp    2000 <write@plt>']},
+                                {'mmap': frame(0x10), 'write': frame(size)})
+                evidence = host.qualify()
+                self.assertEqual(evidence['services_bytes']['log_str'], 8 + size + RED_ZONE)
+                self.assertEqual(evidence['code'] is None, admitted, evidence)
+
+    def test_imports_resolved_before_entry(self):
+        provider = {'log_str': ['call   2000 <write@plt>', 'ret']}
+        libc = {'mmap': frame(0x10), 'write': frame(0x10)}
+        self.assertIsNone(FakeHost(provider, libc).qualify()['code'])
+        # Lazy binding would run the dynamic linker on the cell stack at first call.
+        lazy = FakeHost(provider, libc, bind_now=False).qualify()
+        self.assertFalse(lazy['bind_now'])
+        self.assertEqual(lazy['code'], 'E_TARGET_UNSUPPORTED')
+        # An import that no loaded object defines has no bound.
+        missing = FakeHost(provider, libc, libc_exports=['mmap']).qualify()
+        self.assertEqual(missing['code'], 'E_TARGET_UNSUPPORTED')
+        self.assertIsNone(missing['services_bytes']['log_str'])
+        self.assertIn('unresolved import write', missing['unbounded']['log_str'])
+        # A run-time (IFUNC) selection is not resolved before entry either.
+        host = FakeHost(provider, libc)
+        text, syms, build = host.objects[host.LIBC]
+        host.objects[host.LIBC] = (text, syms.replace(' FUNC GLOBAL DEFAULT 13 write@@', ' IFUNC GLOBAL DEFAULT 13 write@@'),
+                                   build)
+        ifunc = host.qualify()
+        self.assertIsNone(ifunc['services_bytes']['log_str'])
+        self.assertIn('IFUNC', ifunc['unbounded']['log_str'])
+        # A library the loader cannot find refuses the whole profile.
+        with self.assertRaises(ValueError):
+            FakeHost(provider, libc, ldd_extra='\tlibmissing.so => not found\n').qualify()
+
+    def test_no_provider_callback_into_cells(self):
+        libc = {'mmap': frame(0x10), 'qsort': ['call   *%rcx', 'ret']}
+        callbacks = {
+            'function pointer': {'map_each': ['call   *%rsi', 'ret']},
+            'tail call through a pointer': {'map_each': ['jmp    *%rsi']},
+            'through a dispatch entry': {'map_each': ['call   <call_step>', 'ret']},
+            'through libc': {'map_each': ['call   2000 <qsort@plt>', 'ret']},
+        }
+        for name, provider in callbacks.items():
+            with self.subTest(name):
+                evidence = FakeHost(provider, libc).qualify()
+                self.assertEqual(evidence['code'], 'E_TARGET_UNSUPPORTED')
+                self.assertIsNone(evidence['services_bytes']['map_each'])
+                self.assertRegex(evidence['unbounded']['map_each'], 'indirect (call|jump)')
+        # The same edges are refused in the allocator and the safepoint service.
+        host = FakeHost({}, libc)
+        host.objects[host.HOST] = (host.objects[host.HOST][0].replace(
+            'call   2000 <mmap@plt>', 'call   *%rdx'), *host.objects[host.HOST][1:])
+        evidence = host.qualify()
+        self.assertIsNone(evidence['services_bytes']['arena_alloc'])
+        self.assertEqual(evidence['code'], 'E_TARGET_UNSUPPORTED')
 
 
 if __name__ == '__main__':
