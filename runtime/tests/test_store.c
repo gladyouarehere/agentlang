@@ -1636,6 +1636,563 @@ static void test_extension(void)
 
 /* ---- Main ------------------------------------------------------------------------- */
 
+/* ---- Coverage gaps of DESIGN.md §7.8, part A (store.identity, store.preappend,
+ *          store.torn-corrupt, store.uncertain, store.after-sync) ---------------------- */
+
+/* A copy of a pooled path that outlives the P() rotation. */
+static path_t keep_path(const char *p)
+{
+    path_t k;
+    int n = snprintf(k.p, sizeof(k.p), "%s", p);
+    CHECK(n > 0 && (size_t)n < sizeof(k.p));
+    return k;
+}
+
+static bool same_bytes(const char *path, const char *data, size_t len)
+{
+    size_t n;
+    char *b = slurp(path, &n);
+    bool same = n == len && memcmp(b, data, len) == 0;
+    free(b);
+    return same;
+}
+
+static void copy_path(const char *from, const char *to)
+{
+    size_t n;
+    char *b = slurp(from, &n);
+    spit(to, b, n);
+    free(b);
+}
+
+static bool has_warning(const reply_t *r, const char *kind)
+{
+    const al_json_value_t *w = at(r, "store.warnings");
+    for (const al_json_value_t *c = al_json_first(w); c; c = al_json_next(w, c)) {
+        const char *k = al_json_get_string(&r->doc, jpath(&r->doc, c, "kind"), NULL);
+        if (k && strcmp(k, kind) == 0) return true;
+    }
+    return false;
+}
+
+static size_t granted_count(al_host_t *h, const char *want)
+{
+    reply_t r = call(h, "inspect", NULL);
+    expect_ok(&r);
+    size_t n = count(&r, "result.caps.granted");
+    if (want) EXPECT(r, n == 1 && is_str(&r, "result.caps.granted[0]", want));
+    drop(&r);
+    return n;
+}
+
+/* store.identity: (a) a damaged referenced object is neither replaced nor accepted;
+ * an unreferenced leftover is replaced by a correct copy. (b) Two P -> P repairs under
+ * one program hash are distinct artifacts. */
+static void test_store_identity(void)
+{
+    /* (a.1) The referenced root artifact is damaged before a code rollback would reuse it. */
+    path_t store = new_dir("identity");
+    session_t se;
+    open_ok(&se, store.p, &(launch_t){.cell = "cell_counter_v1"});
+    CHECK(patch_ok(se.h, "cell_counter_v2", IR_C2, IR_C1, 0) == 2);
+    char a1[65];
+    commit_artifact(store.p, 1, a1);
+    static const char *const damaged[] = {"cell.so", "manifest.json"};
+    for (size_t i = 0; i < sizeof(damaged) / sizeof(damaged[0]); i++) {
+        path_t f = keep_path(P("%s/artifacts/%s/%s", store.p, a1, damaged[i]));
+        flip_byte(f.p, 10);
+        size_t n;
+        char *before = slurp(f.p, &n);
+        size_t commits = records_where(store.p, "commit", NULL, 0);
+        reply_t r = rollback(se.h, 1, "code", 0);
+        if (ok(&r) || !is_str(&r, "error.code", "E_STORE_CORRUPT"))
+            FAIL("identity.referenced(%s): damaged artifact accepted: %s", damaged[i], r.text);
+        drop(&r);
+        CHECK(al_host_generation(se.h) == 2 && state_i64(se.h, "count") == 0);
+        if (!same_bytes(f.p, before, n)) FAIL("identity.referenced(%s): the stored object was rewritten", damaged[i]);
+        CHECK(records_where(store.p, "commit", NULL, 0) == commits);
+        CHECK(entries(P("%s/artifacts", store.p)) == 2 && !has_temporaries(P("%s/artifacts", store.p)));
+        free(before);
+        flip_byte(f.p, 10); /* undo */
+    }
+    /* Intact again: the rollback reuses the same object. */
+    uint64_t g = rollback_ok(se.h, 1, "code", 0);
+    char ag[65];
+    commit_artifact(store.p, g, ag);
+    CHECK(strcmp(ag, a1) == 0 && entries(P("%s/artifacts", store.p)) == 2);
+    close_session(&se);
+
+    /* (a.2) An unreferenced leftover under the digest of the next artifact is replaced. */
+    path_t s2 = new_dir("identity-leftover");
+    open_ok(&se, s2.p, &(launch_t){.cell = "cell_counter_v1"});
+    char id2[65];
+    sha_file(fx("cell_counter_v2"), id2);
+    path_t left = keep_path(P("%s/artifacts/%s", s2.p, id2));
+    CHECK(mkdir(left.p, 0700) == 0);
+    spit(P("%s/cell.so", left.p), "not an elf", 10);
+    spit(P("%s/stray", left.p), "x", 1);
+    CHECK(patch_ok(se.h, "cell_counter_v2", IR_C2, IR_C1, 0) == 2);
+    char got[65], stored[65];
+    commit_artifact(s2.p, 2, got);
+    sha_file(P("%s/cell.so", left.p), stored);
+    if (strcmp(got, id2) != 0 || strcmp(stored, id2) != 0) FAIL("identity.leftover: not replaced by a correct copy");
+    CHECK(!exists(P("%s/stray", left.p)) && entries(left.p) == 4);
+    close_session(&se);
+    open_ok(&se, s2.p, &(launch_t){.restore = true});
+    CHECK(al_host_generation(se.h) == 2);
+    close_session(&se);
+
+    /* (b) Two distinct P -> P repairs (same ir_hash and base_ir_hash, different bytes),
+     * then the first repair again: three commits, two repair artifacts, one reused. */
+    path_t s3 = new_dir("identity-repairs");
+    open_ok(&se, s3.p, &(launch_t){.cell = "cell_counter_v1"});
+    CHECK(patch_ok(se.h, "cell_counter_repair", IR_C1, IR_C1, 0) == 2);
+    CHECK(patch_ok(se.h, "store_counter_repair_x2", IR_C1, IR_C1, 0) == 3);
+    CHECK(patch_ok(se.h, "cell_counter_repair", IR_C1, IR_C1, 0) == 4);
+    CHECK(state_i64(se.h, "count") == 300);
+    char r1[65], r2[65], r3[65], r4[65], want2[65], want3[65];
+    commit_artifact(s3.p, 1, r1);
+    commit_artifact(s3.p, 2, r2);
+    commit_artifact(s3.p, 3, r3);
+    commit_artifact(s3.p, 4, r4);
+    sha_file(fx("cell_counter_repair"), want2);
+    sha_file(fx("store_counter_repair_x2"), want3);
+    if (strcmp(r2, r3) == 0) FAIL("identity.repairs: two P -> P repairs share an artifact id");
+    CHECK(strcmp(r2, want2) == 0 && strcmp(r3, want3) == 0 && strcmp(r1, r2) != 0 && strcmp(r1, r3) != 0);
+    CHECK(strcmp(r4, r2) == 0 && entries(P("%s/artifacts", s3.p)) == 3);
+    for (uint64_t gen = 2; gen <= 4; gen++) {
+        reply_t c = commit_of(s3.p, gen);
+        EXPECT(c, is_str(&c, "ir_hash", IR_C1) && is_str(&c, "base_ir_hash", IR_C1) && flag(&c, "migrated"));
+        EXPECT(c, num(&c, "parent") == commit_seq(s3.p, gen - 1));
+        drop(&c);
+    }
+    crash_session(&se);
+    open_ok(&se, s3.p, &(launch_t){.restore = true});
+    reply_t r = report(&se);
+    EXPECT(r, count(&r, "store.replayed") == 3 && num(&r, "store.checkpoint.seq") == 2);
+    drop(&r);
+    CHECK(state_i64(se.h, "count") == 300 && al_host_generation(se.h) == 4);
+    r = call(se.h, "history", NULL);
+    EXPECT(r, is_str(&r, "result.entries[1].artifact_id", r2) && is_str(&r, "result.entries[2].artifact_id", r3));
+    EXPECT(r, is_str(&r, "result.entries[3].artifact_id", r2));
+    EXPECT(r, num(&r, "result.entries[1].commit_id") != num(&r, "result.entries[3].commit_id"));
+    drop(&r);
+    close_session(&se);
+}
+
+/* Store-only opens with a hook installed before any directory exists. */
+typedef struct dirsyncs {
+    unsigned mkdir, subdir;
+} dirsyncs_t;
+
+static int dirsync_hook(void *user, const char *point)
+{
+    dirsyncs_t *c = user;
+    if (strcmp(point, "store.mkdir.dirsync") == 0) c->mkdir++;
+    if (strcmp(point, "store.subdir.dirsync") == 0) c->subdir++;
+    return hook(NULL, point);
+}
+
+static bool open_store_only(const char *store, dirsyncs_t *c, const char **code)
+{
+    path_t gen = new_dir("gen");
+    al_host_config_t cfg;
+    al_host_config_init(&cfg);
+    cfg.gen_dir = gen.p;
+    cfg.so_path = fx("cell_counter_v1");
+    al_store_options_t o = {.dir = store, .fault_fn = dirsync_hook, .fault_user = c};
+    al_host_error_t err;
+    al_host_error_init(&err);
+    al_store_t *s = al_store_open(&o, &cfg, &err);
+    static char last[64];
+    snprintf(last, sizeof(last), "%s", s ? "" : err.code ? err.code : "?");
+    if (code) *code = last;
+    al_store_close(s);
+    CHECK(rmdir(gen.p) == 0);
+    return s != NULL;
+}
+
+/* store.preappend: (a) staged but unreferenced objects are ignored; (b) the sync of a
+ * newly created directory entry fails the open and a retry syncs it; (c) a known
+ * pre-append failure leaves the live state and grants untouched. */
+static void test_store_preappend(void)
+{
+    /* (a) An orphan checkpoint (its record lost) and a later vetoed commit's artifact. */
+    path_t store = new_dir("preappend");
+    session_t se;
+    open_ok(&se, store.p, &(launch_t){.cell = "cell_counter_v1"});
+    ticks(se.h, 1);
+    CHECK(checkpoint_ok(se.h, 1) == 3);
+    crash_session(&se);
+    drop_last_line(store.p); /* 3.alstate is complete, synced and unreferenced */
+    copy_path(ckpt(store.p, 3), ckpt(store.p, 50));
+    open_ok(&se, store.p, &(launch_t){.restore = true});
+    reply_t r = report(&se);
+    EXPECT(r, num(&r, "store.checkpoint.seq") == 2 && num(&r, "store.tick") == 0 && num(&r, "store.gen") == 1);
+    drop(&r);
+    CHECK(state_i64(se.h, "count") == 0);
+    disarm();
+    arm("journal.append", AL_STORE_FAIL, 1); /* the reservation proceeds; the commit fails */
+    r = patch(se.h, "cell_counter_v2", IR_C2, IR_C1, 1);
+    expect_error(&r, "E_STORE_WRITE");
+    drop(&r);
+    CHECK(!armed_left());
+    char id2[65];
+    sha_file(fx("cell_counter_v2"), id2);
+    path_t art2 = keep_path(P("%s/artifacts/%s", store.p, id2));
+    if (!exists(art2.p)) FAIL("preappend.unreferenced: the vetoed commit's artifact was not staged");
+    CHECK(records_where(store.p, "commit", NULL, 0) == 1);
+    crash_session(&se);
+    open_ok(&se, store.p, &(launch_t){.restore = true});
+    r = report(&se);
+    EXPECT(r, num(&r, "store.checkpoint.seq") == 2 && num(&r, "store.gen") == 1 && num(&r, "store.commit_id") == 2);
+    drop(&r);
+    expect_head(store.p, 2);
+    CHECK(state_i64(se.h, "count") == 0 && al_host_generation(se.h) == 1);
+    /* The unreferenced artifact is verified, then reused; numbering skips the reservation. */
+    CHECK(patch_ok(se.h, "cell_counter_v2", IR_C2, IR_C1, 0) == 3);
+    char got[65];
+    commit_artifact(store.p, 3, got);
+    CHECK(strcmp(got, id2) == 0);
+    close_session(&se);
+
+    /* (b.1) store.mkdir.dirsync: the parent of each created store directory. */
+    for (int mode = AL_STORE_FAIL; mode <= AL_STORE_FAIL_AFTER; mode++) {
+        for (unsigned skip = 0; skip < 3; skip++) {
+            path_t root = new_dir("preappend-mkdir");
+            path_t dir = keep_path(P("%s/a/b/store", root.p));
+            static const char *const level[] = {"a", "a/b", "a/b/store"};
+            disarm();
+            arm("store.mkdir.dirsync", mode, skip);
+            dirsyncs_t c = {0};
+            const char *code;
+            if (open_store_only(dir.p, &c, &code) || strcmp(code, "E_STORE_WRITE") != 0)
+                FAIL("preappend.mkdir(mode %d, skip %u): open did not fail with E_STORE_WRITE (%s)", mode, skip, code);
+            CHECK(!armed_left() && c.mkdir == skip + 1 && c.subdir == 0);
+            CHECK(!exists(P("%s/%s", root.p, level[skip])));
+            disarm();
+            c = (dirsyncs_t){0};
+            if (!open_store_only(dir.p, &c, &code)) FAIL("preappend.mkdir retry failed: %s", code);
+            /* The retry recreates and syncs the directory whose parent sync failed. */
+            if (c.mkdir != 3 - skip || c.subdir != 2)
+                FAIL("preappend.mkdir(mode %d, skip %u) retry synced %u/%u", mode, skip, c.mkdir, c.subdir);
+            open_ok(&se, dir.p, &(launch_t){.cell = "cell_counter_v1"});
+            CHECK(al_host_generation(se.h) == 1 && records_where(dir.p, "commit", NULL, 0) == 1);
+            close_session(&se);
+        }
+    }
+    /* (b.2) store.subdir.dirsync: artifacts/ then checkpoints/ in an existing store. */
+    for (int mode = AL_STORE_FAIL; mode <= AL_STORE_FAIL_AFTER; mode++) {
+        for (unsigned skip = 0; skip < 2; skip++) {
+            path_t dir = new_dir("preappend-subdir");
+            disarm();
+            arm("store.subdir.dirsync", mode, skip);
+            dirsyncs_t c = {0};
+            const char *code;
+            if (open_store_only(dir.p, &c, &code) || strcmp(code, "E_STORE_WRITE") != 0)
+                FAIL("preappend.subdir(mode %d, skip %u): open did not fail with E_STORE_WRITE (%s)", mode, skip,
+                     code);
+            CHECK(!armed_left() && c.mkdir == 0 && c.subdir == skip + 1);
+            CHECK(exists(P("%s/artifacts", dir.p)) == (skip == 1) && !exists(P("%s/checkpoints", dir.p)));
+            CHECK(!exists(journal_of(dir.p)));
+            disarm();
+            c = (dirsyncs_t){0};
+            if (!open_store_only(dir.p, &c, &code)) FAIL("preappend.subdir retry failed: %s", code);
+            if (c.subdir != 2 - skip || c.mkdir != 0)
+                FAIL("preappend.subdir(mode %d, skip %u) retry synced %u/%u", mode, skip, c.mkdir, c.subdir);
+            open_ok(&se, dir.p, &(launch_t){.cell = "cell_counter_v1"});
+            CHECK(al_host_generation(se.h) == 1);
+            close_session(&se);
+        }
+    }
+
+    /* (c) Live state and grants after known pre-append failures of a widening patch. */
+    static const char *const log_grant[] = {"log"};
+    static const char *const two[] = {"log", "clock"};
+    static const struct {
+        const char *point;
+        int mode;
+        unsigned skip;
+    } known[] = {
+        {"artifact.write", AL_STORE_FAIL, 0},       {"artifacts.dirsync", AL_STORE_FAIL_AFTER, 0},
+        {"checkpoint.sync", AL_STORE_FAIL, 0},      {"checkpoint.rename", AL_STORE_FAIL_AFTER, 0},
+        {"checkpoint.dirsync", AL_STORE_FAIL, 0},   {"journal.append", AL_STORE_FAIL, 1},
+        {"journal.torn", AL_STORE_FAIL, 1},
+    };
+    path_t s4 = new_dir("preappend-live");
+    open_ok(&se, s4.p, &(launch_t){.cell = "cell_counter_v1", .grants = log_grant, .grant_count = 1, .grants_set = true});
+    ticks(se.h, 3);
+    char *before = state_text(se.h);
+    CHECK(granted_count(se.h, "log") == 1);
+    for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
+        disarm();
+        arm(known[i].point, known[i].mode, known[i].skip);
+        r = call(se.h, "patch",
+                 "{\"so_path\":\"%s\",\"ir_hash\":\"%s\",\"base_ir_hash\":\"%s\",\"grant\":[\"clock\"],"
+                 "\"probation_ticks\":1}",
+                 fx("cell_counter_clock"), IR_CK, IR_C1);
+        if (ok(&r) || !is_str(&r, "error.code", "E_STORE_WRITE"))
+            FAIL("preappend.live(%s): not vetoed: %s", known[i].point, r.text);
+        drop(&r);
+        CHECK(!armed_left());
+        char *now = state_text(se.h);
+        if (strcmp(now, before) != 0) FAIL("preappend.live(%s): live state changed:\n%s\n%s", known[i].point, before, now);
+        free(now);
+        CHECK(al_host_generation(se.h) == 1 && al_host_status(se.h) == AL_HOST_RUNNING);
+        if (granted_count(se.h, NULL) != 1) FAIL("preappend.live(%s): grants changed", known[i].point);
+        granted_count(se.h, "log");
+    }
+    disarm();
+    crash_session(&se);
+    /* The stored grants are the committed ones: widening at launch is a mismatch. */
+    r = open_fail(s4.p, &(launch_t){.restore = true, .grants = two, .grant_count = 2, .grants_set = true},
+                  "E_STORE_MISMATCH");
+    drop(&r);
+    open_ok(&se, s4.p, &(launch_t){.restore = true});
+    CHECK(granted_count(se.h, "log") == 1 && al_host_generation(se.h) == 1);
+    close_session(&se);
+    free(before);
+}
+
+/* store.torn-corrupt: (a) a last line cut at every offset; (b) duplicate seq;
+ * (c) checkpoint files that no record names. */
+static void test_store_torn_corrupt(void)
+{
+    path_t store = new_dir("torn");
+    session_t se;
+    open_ok(&se, store.p, &(launch_t){.cell = "cell_counter_v1"});
+    CHECK(patch_ok(se.h, "cell_counter_v2", IR_C2, IR_C1, 0) == 2);
+    crash_session(&se); /* reserve 1, commit 2, reserve 3, commit 4 */
+    const char *journal = journal_of(store.p);
+    path_t jp = keep_path(journal);
+    size_t len;
+    char *orig = slurp(jp.p, &len);
+    CHECK(journal_count(store.p) == 4 && len > 0 && orig[len - 1] == '\n');
+    size_t prefix = len - 1;
+    while (prefix > 0 && orig[prefix - 1] != '\n') prefix--;
+
+    /* (a) Cut the commit line after k of its bytes, k = 0 .. its length without the newline. */
+    for (size_t k = 0; prefix + k < len; k++) {
+        spit(jp.p, orig, prefix + k);
+        open_ok(&se, store.p, &(launch_t){.restore = true});
+        reply_t r = report(&se);
+        if (num(&r, "store.gen") != 1 || has_warning(&r, "torn_tail") != (k > 0))
+            FAIL("torn.offset %zu: %s", k, r.text);
+        drop(&r);
+        /* Trimmed under the lock before the next append, which then lands cleanly. */
+        if (size_of(jp.p) != (long long)prefix) FAIL("torn.offset %zu: tail not trimmed", k);
+        ticks(se.h, 1);
+        CHECK(checkpoint_ok(se.h, 1) == 4);
+        crash_session(&se);
+        CHECK(journal_count(store.p) == 4);
+        size_t n;
+        char *now = slurp(jp.p, &n);
+        CHECK(n > prefix && memcmp(now, orig, prefix) == 0 && now[n - 1] == '\n');
+        free(now);
+        reply_t last = journal_rec(store.p, -1);
+        EXPECT(last, is_str(&last, "type", "checkpoint") && num(&last, "seq") == 4 && num(&last, "commit") == 2);
+        drop(&last);
+    }
+
+    /* (b) A duplicate seq is corruption, never a torn tail: the journal is left as it was. */
+    size_t line2 = 0; /* offset of the second line */
+    while (orig[line2] != '\n') line2++;
+    line2++;
+    size_t line3 = line2;
+    while (orig[line3] != '\n') line3++;
+    line3++;
+    char *dup = malloc(2 * len);
+    CHECK(dup);
+    /* b.1: the last record repeated verbatim */
+    memcpy(dup, orig, len);
+    memcpy(dup + len, orig + prefix, len - prefix);
+    size_t dlen = len + (len - prefix);
+    spit(jp.p, dup, dlen);
+    reply_t r = open_fail(store.p, &(launch_t){.restore = true}, "E_STORE_CORRUPT");
+    EXPECT(r, num(&r, "error.details.line") == 5 && num(&r, "error.details.offset") == (int64_t)len);
+    drop(&r);
+    if (!same_bytes(jp.p, dup, dlen)) FAIL("torn.duplicate_last: the journal was modified");
+    /* b.2: the second record repeated in the middle */
+    memcpy(dup, orig, line3);
+    memcpy(dup + line3, orig + line2, line3 - line2);
+    memcpy(dup + line3 + (line3 - line2), orig + line3, len - line3);
+    dlen = len + (line3 - line2);
+    spit(jp.p, dup, dlen);
+    r = open_fail(store.p, &(launch_t){.restore = true}, "E_STORE_CORRUPT");
+    EXPECT(r, num(&r, "error.details.line") == 3 && num(&r, "error.details.offset") == (int64_t)line3);
+    drop(&r);
+    if (!same_bytes(jp.p, dup, dlen)) FAIL("torn.duplicate_middle: the journal was modified");
+    /* b.3: the same duplicate without its newline is only a torn tail */
+    memcpy(dup, orig, len);
+    memcpy(dup + len, orig + prefix, len - prefix - 1);
+    spit(jp.p, dup, len + (len - prefix - 1));
+    open_ok(&se, store.p, &(launch_t){.restore = true});
+    r = report(&se);
+    EXPECT(r, is_str(&r, "store.warnings[0].kind", "torn_tail") && num(&r, "store.gen") == 2);
+    drop(&r);
+    CHECK(size_of(jp.p) == (long long)len);
+    crash_session(&se);
+    free(dup);
+
+    /* (c) Files no record names: the orphan 4.alstate left by (a) shares the seq of the
+     * commit without a checkpoint; plus a copy of a valid file and garbage. */
+    spit(jp.p, orig, len);
+    CHECK(exists(ckpt(store.p, 4)));
+    copy_path(ckpt(store.p, 2), ckpt(store.p, 900));
+    spit(ckpt(store.p, 901), "garbage", 7);
+    open_ok(&se, store.p, &(launch_t){.restore = true});
+    r = report(&se);
+    EXPECT(r, num(&r, "store.checkpoint.seq") == 2 && count(&r, "store.replayed") == 1 &&
+                  num(&r, "store.replayed[0]") == 4);
+    EXPECT(r, count(&r, "store.warnings") == 0 && num(&r, "store.gen") == 2 && num(&r, "store.tick") == 0);
+    drop(&r);
+    CHECK(state_i64(se.h, "count") == 0);
+    close_session(&se);
+    free(orig);
+}
+
+/* store.uncertain: an uncertain append of a record that is not a commit. */
+typedef enum { EV_EXEC, EV_FAULT, EV_CHECKPOINT } event_kind_t;
+
+static void uncertain_event(event_kind_t kind, const char *point, int mode, bool survives)
+{
+    static const char *const names[] = {"exec", "fault", "checkpoint"};
+    path_t store = new_dir("uncertain-event");
+    session_t se;
+    bool unit = kind == EV_EXEC;
+    const char *cell = kind == EV_EXEC ? "unit_cell_next" : kind == EV_FAULT ? "unit_cell" : "cell_counter_v1";
+    open_ok(&se, store.p, &(launch_t){.cell = cell, .unit = unit});
+    disarm();
+    reply_t r;
+    if (kind == EV_EXEC) {
+        ticks(se.h, 4);
+        arm(point, mode, 0);
+        r = exec_unit(se.h, "unit_exec");
+        /* The exec ran; its record is what is uncertain. The reply is not asserted:
+         * the host replies before the observer journals the record. */
+        drop(&r);
+    } else if (kind == EV_FAULT) {
+        ticks(se.h, 13);
+        arm(point, mode, 0);
+        ticks(se.h, 1);
+        CHECK(al_host_status(se.h) == AL_HOST_PARKED);
+    } else {
+        ticks(se.h, 3);
+        arm(point, mode, 0);
+        r = call(se.h, "checkpoint", NULL);
+        if (ok(&r) || !is_str(&r, "error.code", "E_STORE_WRITE") || !flag(&r, "error.details.indeterminate"))
+            FAIL("uncertain.%s(%s, %d): %s", names[kind], point, mode, r.text);
+        drop(&r);
+        CHECK(exists(ckpt(store.p, 3)));
+    }
+    if (armed_left()) FAIL("uncertain.%s(%s, %d): point not reached", names[kind], point, mode);
+    /* The writer stops: no further store mutation is accepted. */
+    r = call(se.h, "checkpoint", NULL);
+    if (ok(&r) || !flag(&r, "error.details.writer_stopped"))
+        FAIL("uncertain.%s(%s, %d): writer still accepts: %s", names[kind], point, mode, r.text);
+    drop(&r);
+    if (kind == EV_CHECKPOINT) {
+        r = patch(se.h, "cell_counter_v2", IR_C2, IR_C1, 0);
+        EXPECT(r, !ok(&r) && flag(&r, "error.details.writer_stopped"));
+        drop(&r);
+        CHECK(al_host_generation(se.h) == 1);
+    }
+    close_session(&se); /* the stopped writer writes no shutdown checkpoint */
+    CHECK(journal_count(store.p) == 3);
+    reply_t last = journal_rec(store.p, -1);
+    EXPECT(last, is_str(&last, "type", names[kind]) && num(&last, "seq") == 3);
+    drop(&last);
+    if (!survives) drop_last_line(store.p);
+
+    /* Reopen: the record exists iff its complete line survived. */
+    open_ok(&se, store.p, &(launch_t){.restore = true, .unit = unit});
+    r = report(&se);
+    if (kind == EV_EXEC) {
+        EXPECT(r, count(&r, "store.skipped_exec") == (survives ? 1u : 0u) && num(&r, "store.checkpoint.seq") == 2);
+    } else if (kind == EV_CHECKPOINT) {
+        EXPECT(r, num(&r, "store.checkpoint.seq") == (survives ? 3 : 2) && num(&r, "store.tick") == (survives ? 3 : 0));
+        EXPECT(r, count(&r, "store.warnings") == 0);
+    }
+    drop(&r);
+    if (kind == EV_CHECKPOINT) CHECK(state_i64(se.h, "count") == (survives ? 3 : 0));
+    if (kind == EV_EXEC) {
+        r = call(se.h, "history", NULL);
+        EXPECT(r, count(&r, "result.entries") == (survives ? 2u : 1u));
+        drop(&r);
+    }
+    CHECK(records_where(store.p, names[kind], NULL, 0) == (survives ? 1u : 0u));
+    /* The writer works again and numbers above every surviving record. */
+    uint64_t tick = al_host_tick_count(se.h);
+    CHECK(checkpoint_ok(se.h, tick) == (survives ? 4u : 3u));
+    close_session(&se);
+}
+
+static void test_store_uncertain(void)
+{
+    for (event_kind_t kind = EV_EXEC; kind <= EV_CHECKPOINT; kind++) {
+        uncertain_event(kind, "journal.append", AL_STORE_FAIL_AFTER, true);
+        uncertain_event(kind, "journal.append", AL_STORE_FAIL_AFTER, false);
+        uncertain_event(kind, "journal.sync", AL_STORE_FAIL, true);
+        uncertain_event(kind, "journal.sync", AL_STORE_FAIL_AFTER, false);
+    }
+}
+
+/* store.after-sync: HEAD failures after the journal sync, and a missing or stale HEAD. */
+static void test_store_after_sync(void)
+{
+    static const char *const points[] = {"head.write", "head.sync", "head.dirsync"};
+    for (size_t i = 0; i < sizeof(points) / sizeof(points[0]); i++) {
+        for (int mode = AL_STORE_FAIL; mode <= AL_STORE_FAIL_AFTER; mode++) {
+            path_t store = new_dir("after-sync");
+            session_t se;
+            open_ok(&se, store.p, &(launch_t){.cell = "cell_counter_v1"});
+            disarm();
+            arm(points[i], mode, 0);
+            reply_t r = patch(se.h, "cell_counter_v2", IR_C2, IR_C1, 0);
+            if (!ok(&r)) FAIL("after_sync(%s, %d): the commit did not stand: %s", points[i], mode, r.text);
+            drop(&r);
+            CHECK(!armed_left() && al_host_generation(se.h) == 2);
+            CHECK(records_where(store.p, "commit", "gen", 2) == 1 && !exists(P("%s/HEAD.tmp", store.p)));
+            bool renamed = strcmp(points[i], "head.dirsync") == 0;
+            expect_head(store.p, renamed ? 4 : 2);
+            crash_session(&se);
+            open_ok(&se, store.p, &(launch_t){.restore = true});
+            r = report(&se);
+            EXPECT(r, num(&r, "store.gen") == 2 && num(&r, "store.commit_id") == 4);
+            EXPECT(r, count(&r, "store.warnings") == (renamed ? 0u : 1u));
+            if (!renamed) EXPECT(r, is_str(&r, "store.warnings[0].kind", "head_rebuilt"));
+            drop(&r);
+            expect_head(store.p, 4);
+            CHECK(al_host_generation(se.h) == 2 && records_where(store.p, "commit", "gen", 2) == 1);
+            CHECK(patch_ok(se.h, "cell_counter_v3", IR_C3, IR_C2, 0) == 3); /* the writer was never stopped */
+            close_session(&se);
+        }
+    }
+
+    /* Missing, stale (an older commit) and unknown HEAD are rebuilt from the journal. */
+    path_t store = new_dir("after-sync-head");
+    session_t se;
+    open_ok(&se, store.p, &(launch_t){.cell = "cell_counter_v1"});
+    CHECK(patch_ok(se.h, "cell_counter_v2", IR_C2, IR_C1, 0) == 2);
+    CHECK(patch_ok(se.h, "cell_counter_v3", IR_C3, IR_C2, 0) == 3);
+    crash_session(&se);
+    expect_head(store.p, 6);
+    static const char *const heads[] = {NULL, "2\n", "4\n", "5\n", "99\n"};
+    for (size_t i = 0; i < sizeof(heads) / sizeof(heads[0]); i++) {
+        if (heads[i]) spit(P("%s/HEAD", store.p), heads[i], strlen(heads[i]));
+        else CHECK(unlink(P("%s/HEAD", store.p)) == 0);
+        open_ok(&se, store.p, &(launch_t){.restore = true});
+        reply_t r = report(&se);
+        if (count(&r, "store.warnings") != 1 || !is_str(&r, "store.warnings[0].kind", "head_rebuilt"))
+            FAIL("after_sync.head(%s): %s", heads[i] ? heads[i] : "missing", r.text);
+        EXPECT(r, num(&r, "store.commit_id") == 6 && num(&r, "store.gen") == 3);
+        drop(&r);
+        CHECK(al_host_generation(se.h) == 3);
+        crash_session(&se);
+        expect_head(store.p, 6);
+    }
+}
+
 static void *cell_main(void *arg)
 {
     (void)arg;
@@ -1651,6 +2208,9 @@ static void *cell_main(void *arg)
         {"lineage_broken", test_lineage_broken}, {"checkpoint_fallback", test_checkpoint_fallback},
         {"retention", test_retention}, {"restore_twice", test_restore_twice},
         {"fault_restore", test_fault_restore},
+        {"store_identity", test_store_identity}, {"store_preappend", test_store_preappend},
+        {"store_torn_corrupt", test_store_torn_corrupt}, {"store_uncertain", test_store_uncertain},
+        {"store_after_sync", test_store_after_sync},
         {"extension", test_extension}, /* last: process-wide extension state */
     };
     const char *only = getenv("AL_TEST_STORE_ONLY");
