@@ -17,6 +17,7 @@
 mod runtime_codes;
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -243,9 +244,14 @@ fn fmt_check_write_and_print() {
     let v = t.json(&["fmt", ugly.to_str().unwrap()], 0);
     let text = v["result"]["text"].as_str().unwrap().to_string();
     assert_eq!(std::fs::read_to_string(&ugly).unwrap(), "struct S{x:u8,}\n", "printing does not write");
-    let v = t.json(&["fmt", ugly.to_str().unwrap(), "--write"], 0);
-    assert_eq!(v["result"]["changed"], json!(true));
-    assert_eq!(std::fs::read_to_string(&ugly).unwrap(), text);
+    for mode in [0o600, 0o640] {
+        std::fs::write(&ugly, "struct S{x:u8,}\n").unwrap();
+        std::fs::set_permissions(&ugly, std::fs::Permissions::from_mode(mode)).unwrap();
+        let v = t.json(&["fmt", ugly.to_str().unwrap(), "--write"], 0);
+        assert_eq!(v["result"]["changed"], json!(true));
+        assert_eq!(std::fs::read_to_string(&ugly).unwrap(), text);
+        assert_eq!(std::fs::metadata(&ugly).unwrap().permissions().mode() & 0o777, mode);
+    }
     t.json(&["fmt", ugly.to_str().unwrap(), "--check"], 0);
     let v = t.json(&["fmt", fixture("counter.al").to_str().unwrap(), "--check"], 0);
     assert_eq!(v["result"]["canonical"], json!(true));
