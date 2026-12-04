@@ -172,29 +172,32 @@ static void abi_struct_layouts(void) {
 /* Numeric offsets are the ABI 1 contract, not offsets derived from this build. */
 #define LAYOUT(T, bytes) _Static_assert(sizeof(T) == (bytes) && _Alignof(T) == 8, #T " layout")
 #define FIELD(T, member, offset) _Static_assert(offsetof(T, member) == (offset), #T "." #member)
+#define U32_FIELD(T, member, offset) \
+    FIELD(T, member, offset); \
+    _Static_assert(_Generic(((T *)0)->member, uint32_t: 1, default: 0), #T "." #member " must be uint32_t")
 static void abi_descriptor_layouts(void) {
     LAYOUT(al_field_desc_t, 16);
     FIELD(al_field_desc_t, name, 0);
-    FIELD(al_field_desc_t, type, 8);
-    FIELD(al_field_desc_t, offset, 12);
+    U32_FIELD(al_field_desc_t, type, 8);
+    U32_FIELD(al_field_desc_t, offset, 12);
 
     LAYOUT(al_type_desc_t, 64);
-    FIELD(al_type_desc_t, kind, 0);
-    FIELD(al_type_desc_t, size, 4);
-    FIELD(al_type_desc_t, align, 8);
-    FIELD(al_type_desc_t, is_copy, 12);
+    U32_FIELD(al_type_desc_t, kind, 0);
+    U32_FIELD(al_type_desc_t, size, 4);
+    U32_FIELD(al_type_desc_t, align, 8);
+    U32_FIELD(al_type_desc_t, is_copy, 12);
     FIELD(al_type_desc_t, name, 16);
     FIELD(al_type_desc_t, type_hash, 24);
-    FIELD(al_type_desc_t, elem, 32);
-    FIELD(al_type_desc_t, count, 36);
-    FIELD(al_type_desc_t, payload_offset, 40);
+    U32_FIELD(al_type_desc_t, elem, 32);
+    U32_FIELD(al_type_desc_t, count, 36);
+    U32_FIELD(al_type_desc_t, payload_offset, 40);
     FIELD(al_type_desc_t, fields, 48);
     FIELD(al_type_desc_t, variants, 56);
 
     LAYOUT(al_trap_site_t, 24);
     FIELD(al_trap_site_t, fn, 0);
-    FIELD(al_trap_site_t, line, 8);
-    FIELD(al_trap_site_t, col, 12);
+    U32_FIELD(al_trap_site_t, line, 8);
+    U32_FIELD(al_trap_site_t, col, 12);
     FIELD(al_trap_site_t, what, 16);
 
     LAYOUT(al_import_t, 24);
@@ -203,8 +206,8 @@ static void abi_descriptor_layouts(void) {
     FIELD(al_import_t, cap, 16);
 
     LAYOUT(al_cell_descriptor_t, 192);
-    FIELD(al_cell_descriptor_t, abi_version, 0);
-    FIELD(al_cell_descriptor_t, descriptor_size, 4);
+    U32_FIELD(al_cell_descriptor_t, abi_version, 0);
+    U32_FIELD(al_cell_descriptor_t, descriptor_size, 4);
     FIELD(al_cell_descriptor_t, cell_name, 8);
     FIELD(al_cell_descriptor_t, ir_hash, 16);
     FIELD(al_cell_descriptor_t, base_ir_hash, 24);
@@ -213,16 +216,16 @@ static void abi_descriptor_layouts(void) {
     FIELD(al_cell_descriptor_t, ir_json, 48);
     FIELD(al_cell_descriptor_t, source_al, 56);
     FIELD(al_cell_descriptor_t, types, 64);
-    FIELD(al_cell_descriptor_t, type_count, 72);
-    FIELD(al_cell_descriptor_t, state_type, 76);
+    U32_FIELD(al_cell_descriptor_t, type_count, 72);
+    U32_FIELD(al_cell_descriptor_t, state_type, 76);
     FIELD(al_cell_descriptor_t, trap_sites, 80);
-    FIELD(al_cell_descriptor_t, trap_site_count, 88);
+    U32_FIELD(al_cell_descriptor_t, trap_site_count, 88);
     FIELD(al_cell_descriptor_t, imports, 96);
-    FIELD(al_cell_descriptor_t, import_count, 104);
+    U32_FIELD(al_cell_descriptor_t, import_count, 104);
     FIELD(al_cell_descriptor_t, caps, 112);
-    FIELD(al_cell_descriptor_t, cap_count, 120);
+    U32_FIELD(al_cell_descriptor_t, cap_count, 120);
     FIELD(al_cell_descriptor_t, invariants, 128);
-    FIELD(al_cell_descriptor_t, invariant_count, 136);
+    U32_FIELD(al_cell_descriptor_t, invariant_count, 136);
     FIELD(al_cell_descriptor_t, init, 144);
     FIELD(al_cell_descriptor_t, step, 152);
     FIELD(al_cell_descriptor_t, destroy, 160);
@@ -231,23 +234,24 @@ static void abi_descriptor_layouts(void) {
     FIELD(al_cell_descriptor_t, migrate, 184);
 
     LAYOUT(al_unit_descriptor_t, 112);
-    FIELD(al_unit_descriptor_t, abi_version, 0);
-    FIELD(al_unit_descriptor_t, descriptor_size, 4);
-    FIELD(al_unit_descriptor_t, kind, 8);
+    U32_FIELD(al_unit_descriptor_t, abi_version, 0);
+    U32_FIELD(al_unit_descriptor_t, descriptor_size, 4);
+    U32_FIELD(al_unit_descriptor_t, kind, 8);
     FIELD(al_unit_descriptor_t, cell_name, 16);
     FIELD(al_unit_descriptor_t, base_ir_hash, 24);
     FIELD(al_unit_descriptor_t, state_type_hash, 32);
     FIELD(al_unit_descriptor_t, source, 40);
     FIELD(al_unit_descriptor_t, types, 48);
-    FIELD(al_unit_descriptor_t, type_count, 56);
-    FIELD(al_unit_descriptor_t, result_type, 60);
+    U32_FIELD(al_unit_descriptor_t, type_count, 56);
+    U32_FIELD(al_unit_descriptor_t, result_type, 60);
     FIELD(al_unit_descriptor_t, trap_sites, 64);
-    FIELD(al_unit_descriptor_t, trap_site_count, 72);
+    U32_FIELD(al_unit_descriptor_t, trap_site_count, 72);
     FIELD(al_unit_descriptor_t, imports, 80);
-    FIELD(al_unit_descriptor_t, import_count, 88);
+    U32_FIELD(al_unit_descriptor_t, import_count, 88);
     FIELD(al_unit_descriptor_t, run_eval, 96);
     FIELD(al_unit_descriptor_t, run_exec, 104);
 }
+#undef U32_FIELD
 #undef FIELD
 #undef LAYOUT
 
