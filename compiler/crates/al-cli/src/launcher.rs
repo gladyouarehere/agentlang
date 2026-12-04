@@ -51,7 +51,8 @@ pub fn find_host() -> Result<PathBuf, Failure> {
 
 pub struct Launch<'a> {
     pub host: PathBuf,
-    pub so: &'a Path,
+    /// The cell binary; `None` runs the stored head of `--store` (DESIGN.md §8.3).
+    pub so: Option<&'a Path>,
     /// Host flags, passed through unchanged.
     pub host_args: Vec<String>,
     pub runtime_dir: PathBuf,
@@ -64,13 +65,15 @@ pub struct Ready {
     pub pid: u32,
     pub cell_name: String,
     pub socket: String,
+    /// The `store` member of the ready line, verbatim; `None` without a store.
+    pub store: Option<Value>,
 }
 
 fn parse_ready(line: &str) -> Option<Ready> {
     let v: Value = serde_json::from_str(line.trim()).ok()?;
     if v["ready"] != json!(true) { return None; }
     Some(Ready { pid: u32::try_from(v["pid"].as_u64()?).ok()?, cell_name: v["cell_name"].as_str()?.into(),
-        socket: v["socket"].as_str()?.into() })
+        socket: v["socket"].as_str()?.into(), store: v.get("store").filter(|s| !s.is_null()).cloned() })
 }
 
 /// The last structured `{"ok": false, "error": …}` line the host printed on stderr.
@@ -135,7 +138,8 @@ fn spawn_stdout_reader(stdout: impl Read + Send + 'static, forward_to_stdout: Op
 
 fn command(l: &Launch) -> Command {
     let mut cmd = Command::new(&l.host);
-    cmd.arg(l.so).args(&l.host_args).arg("--socket-dir").arg(&l.runtime_dir).stdin(Stdio::null());
+    if let Some(so) = l.so { cmd.arg(so); }
+    cmd.args(&l.host_args).arg("--socket-dir").arg(&l.runtime_dir).stdin(Stdio::null());
     cmd
 }
 
