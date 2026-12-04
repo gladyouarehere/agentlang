@@ -26,7 +26,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-f05561](.tickets/tk-f05561.md) | open | low | idea | &#91;v0.2&#93; Deterministic record/replay &#38; shadow probation |  |
 | [tk-018b53](.tickets/tk-018b53.md) | open | low | improvement | Resolve the 100 MiB full-snapshot code-only submit budget on a reference host |  |
 | [tk-3c9d49](.tickets/tk-3c9d49.md) | in_progress | low | improvement | Address Clang overflow-check cost in the arith workload without relaxing traps | codex until 2026-12-04T18:40:25Z |
-| [tk-581455](.tickets/tk-581455.md) | in_progress | low | improvement | Separate remaining Clang particle-handle and representation cost before optimizing | codex until 2026-12-04T18:40:51Z |
 | [tk-b309d4](.tickets/tk-b309d4.md) | in_progress | low | improvement | Track stack addresses copied into general registers in host stack qualification | codex until 2026-12-04T18:38:50Z |
 | [tk-d7f85b](.tickets/tk-d7f85b.md) | open | low | bug | coverage.md cites a renamed al-check diff test |  |
 
@@ -171,5 +170,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-35cb33](.tickets/tk-35cb33.md) | done | low | bug | Remove the unneeded mut in compiler/crates/al-cli/tests/cli.rs |  |
 | [tk-dcffa5](.tickets/tk-dcffa5.md) | done | low | bug | test&#95;guard: test&#95;fast&#95;path CPU-time bound fails under ASan on a loaded machine |  |
 | [tk-69f0da](.tickets/tk-69f0da.md) | done | low | task | Spec: state the unit of the history entry timestamp (DESIGN.md §7.6, §8.2) |  |
+| [tk-581455](.tickets/tk-581455.md) | done | low | improvement | Separate remaining Clang particle-handle and representation cost before optimizing |  |
 | [tk-766da5](.tickets/tk-766da5.md) | done | low | improvement | Resolve the recursive calls benchmark budget without weakening entry or overflow checks |  |
 | [tk-665e4d](.tickets/tk-665e4d.md) | done | low | bug | Handle legal deep IR on standard Rust debug worker stacks |  |
