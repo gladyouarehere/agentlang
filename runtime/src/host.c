@@ -1564,20 +1564,24 @@ void al_host_tick(al_host_t *host)
     do_step(host, false, &f, NULL);
 }
 
-static void orderly_shutdown(al_host_t *host)
+bool al_host_finalize(al_host_t *host, al_host_error_t *err)
 {
-    if (host->shutdown_done) return;
+    if (host->stopped || host->shutdown_done) return true;
+    if (host->live.state && !host->live.invalid && host->cfg.store.before_destroy &&
+        !host->cfg.store.before_destroy(host->cfg.store.user, host, err)) {
+        if (!host->stopped && host->status == AL_HOST_RUNNING) set_status(host, AL_HOST_PAUSED);
+        return false;
+    }
     host->shutdown_done = true;
-    if (host->stopped || !host->live.state || host->live.invalid) return;
-    if (host->cfg.store.before_destroy) host->cfg.store.before_destroy(host->cfg.store.user, host);
-    if (host->stopped) return; /* an uncertain shutdown checkpoint: no further mutations */
+    if (!host->live.state || host->live.invalid) return true;
     const al_cell_descriptor_t *d = host->active.code->d;
-    if (host->status == AL_HOST_PARKED || !d->destroy) return;
+    if (host->status == AL_HOST_PARKED || !d->destroy) return true;
     call_t c = {.state = host->live.state};
     al_guard_result_t r;
     invoke(host, host->active.code, host->live.domain, call_destroy, &c, host->cfg.step_deadline_ms, &r);
     if (r.kind != AL_GUARD_OK)
         al_host_fault_describe(host, d->trap_sites, d->trap_site_count, &r, "destroy", &host->last_fault);
+    return true;
 }
 
 /* ==== Replies and parameters ================================================ */
@@ -2138,7 +2142,12 @@ static void m_shutdown(al_host_t *host, const al_host_req_t *req, al_host_reply_
 {
     (void)req;
     (void)user;
-    orderly_shutdown(host);
+    al_host_error_t err;
+    al_host_error_init(&err);
+    if (!al_host_finalize(host, &err)) {
+        al_host_reply_host_error(reply, &err);
+        return;
+    }
     request_exit(host, 0);
     al_host_reply_result(reply);
 }
@@ -2552,7 +2561,10 @@ al_host_t *al_host_create(const al_host_config_t *cfg, al_json_t *err_json)
 void al_host_destroy(al_host_t *host)
 {
     if (!host) return;
-    orderly_shutdown(host);
+    al_host_error_t err;
+    al_host_error_init(&err);
+    if (!al_host_finalize(host, &err))
+        fprintf(stderr, "agentlang-host: final checkpoint: %s: %s\n", err.code, err.message);
     host_free(host);
 }
 

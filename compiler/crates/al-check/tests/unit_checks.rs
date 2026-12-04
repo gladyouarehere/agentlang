@@ -167,6 +167,7 @@ fn errors_use_submitted_source_locations() {
     let live = live();
     for (src, code, text, col) in [
         ("// café\n  state.missing", "E_UNKNOWN_FIELD", "missing", 9),
+        ("\n[0u64; 536870912]", "E_TARGET_UNSUPPORTED", "[0u64; 536870912]", 1),
         ("// café\n  state.n = 4", "E_PARSE_UNEXPECTED_TOKEN", "=", 11),
     ] {
         let d = reject(check_eval(&live, src), "<eval>", code);

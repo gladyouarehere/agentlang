@@ -177,11 +177,13 @@ static al_host_store_outcome_t st_commit(void *user, al_host_t *host, const al_h
     return store_outcome;
 }
 
-static void st_before_destroy(void *user, al_host_t *host)
+static bool st_before_destroy(void *user, al_host_t *host, al_host_error_t *err)
 {
     (void)user;
     (void)host;
+    (void)err;
     rec("checkpoint");
+    return true;
 }
 
 static bool st_fault_restore(void *user, al_host_t *host)
