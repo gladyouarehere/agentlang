@@ -11,7 +11,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-c10d3a](.tickets/tk-c10d3a.md) | in_progress | high | task | Settle log visibility and loss at a guarded activation boundary | claude until 2026-12-04T19:24:22Z |
 | [tk-15c4d9](.tickets/tk-15c4d9.md) | in_progress | high | bug | Reserve in-memory history resources before publishing a generation | claude until 2026-12-04T19:21:28Z |
 | [tk-f32a0c](.tickets/tk-f32a0c.md) | open | high | task | Requalify the v0.1 release candidate at one post-fix commit |  |
-| [tk-d2563c](.tickets/tk-d2563c.md) | open | medium | task | Decide whether apply --migrate admits a same-source state repair |  |
 | [tk-a6dc79](.tickets/tk-a6dc79.md) | open | medium | task | Specify how apply handles valid full-source edits its patch grammar cannot express |  |
 | [tk-73aac6](.tickets/tk-73aac6.md) | open | medium | task | Decide whether --snapshots N counts commits or available snapshots |  |
 | [tk-d546b4](.tickets/tk-d546b4.md) | open | medium | bug | Validate complete durable event records on store open |  |
@@ -141,6 +140,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-5e72ba](.tickets/tk-5e72ba.md) | done | medium | bug | Store: exec replies ok before its journal record is synced; uncertain event append does not stop service |  |
 | [tk-3aff40](.tickets/tk-3aff40.md) | done | medium | bug | Host: the update point takes the request mutex on every pass; DESIGN.md §2 and §7.2 specify one predicted-not-taken atomic load |  |
 | [tk-dab552](.tickets/tk-dab552.md) | done | medium | task | Tests: ABI header descriptor layouts, include allow-list and &#95;Noreturn placement (v0.1 audit, round 2) |  |
+| [tk-d2563c](.tickets/tk-d2563c.md) | done | medium | task | Decide whether apply --migrate admits a same-source state repair |  |
 | [tk-0ced9d](.tickets/tk-0ced9d.md) | done | medium | bug | Make the full benchmark validator reject missing measurements |  |
 | [tk-18a66f](.tickets/tk-18a66f.md) | done | medium | bug | Stop manual tick batches at --max-ticks |  |
 | [tk-d6f45c](.tickets/tk-d6f45c.md) | done | medium | bug | Use the nominal dt for the first scheduled step after manual or probation steps |  |
