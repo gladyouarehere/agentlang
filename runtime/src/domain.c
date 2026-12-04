@@ -18,6 +18,7 @@ typedef struct al_block {
     size_t size;   /* live payload bytes */
     size_t cap;    /* mapping length, a multiple of the page size */
     size_t offset; /* payload offset from the mapping start */
+    bool kept;     /* reset when releasing unkept blocks */
 } al_block_t;
 
 enum { AL_MAX_ALIGN = 64 };
@@ -28,7 +29,7 @@ struct al_domain {
     size_t quota, bytes, count, page;
 };
 
-static al_block_t *block_of(const al_domain_t *domain, void *ptr) {
+static al_block_t *block_of(const al_domain_t *domain, const void *ptr) {
     const uintptr_t addr = (uintptr_t)ptr;
     return (al_block_t *)(addr - addr % domain->page);
 }
@@ -149,22 +150,32 @@ size_t al_domain_count(const al_domain_t *domain) {
     return domain->count;
 }
 
-size_t al_domain_retain_only(al_domain_t *domain, void *const *keep, size_t n) {
+void al_domain_keep_block(al_domain_t *domain, const void *ptr, bool check_owner) {
+    if (!ptr) return;
+    if (!check_owner) {
+        block_of(domain, ptr)->kept = true;
+        return;
+    }
+    /* A signal may leave foreign pointers in state. Only touch known headers. */
+    for (al_block_t *block = domain->head; block; block = block->next) {
+        if ((unsigned char *)block + block->offset == ptr) {
+            block->kept = true;
+            return;
+        }
+    }
+}
+
+size_t al_domain_release_unkept(al_domain_t *domain) {
     const size_t old_count = domain->count;
-    al_block_t *removed = NULL;
     for (al_block_t *block = domain->head; block;) {
         al_block_t *next = block->next;
-        const void *payload = (unsigned char *)block + block->offset;
-        size_t i = 0;
-        while (i < n && keep[i] != payload) ++i;
-        if (i == n) {
+        if (block->kept) {
+            block->kept = false;
+        } else {
             unlink_block(domain, block);
-            block->next = removed;
-            removed = block;
+            AL_SYS_MUNMAP(block, block->cap);
         }
         block = next;
     }
-    /* The keep array itself may live in the domain. */
-    unmap_blocks(removed);
     return old_count - domain->count;
 }

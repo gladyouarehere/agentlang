@@ -731,42 +731,28 @@ static bool inst_clone(al_host_t *host, const al_cell_descriptor_t *d, const ins
 }
 
 typedef struct keep {
-    void **ptrs;
-    size_t n, cap;
-    bool failed;
+    al_domain_t *domain;
+    bool check_owner;
 } keep_t;
-
-static bool keep_add(keep_t *k, void *p)
-{
-    if (k->n == k->cap) {
-        size_t cap = k->cap ? 2 * k->cap : 16;
-        void **ptrs = realloc(k->ptrs, cap * sizeof(*ptrs));
-        if (!ptrs) {
-            k->failed = true;
-            return false;
-        }
-        k->ptrs = ptrs;
-        k->cap = cap;
-    }
-    k->ptrs[k->n++] = p;
-    return true;
-}
 
 static bool keep_arena(const al_arena_t *a, uint32_t elem, void *user)
 {
     (void)elem;
-    return keep_add(user, a->slots) && keep_add(user, a->gens);
+    const keep_t *k = user;
+    al_domain_keep_block(k->domain, a->slots, k->check_owner);
+    al_domain_keep_block(k->domain, a->gens, k->check_owner);
+    return true;
 }
 
 /* After a trapped invocation on a kept state: free the blocks that only the
  * abandoned call's locals referenced (DESIGN.md §7.7). */
-static void reclaim(const al_cell_descriptor_t *d, void *state, al_domain_t *domain)
+static void reclaim(const al_cell_descriptor_t *d, const void *state, al_domain_t *domain,
+                    bool check_owner)
 {
-    keep_t k = {0};
-    if (keep_add(&k, state) &&
-        al_reflect_walk_arenas(d->types, d->state_type, state, keep_arena, &k) && !k.failed)
-        al_domain_retain_only(domain, (void *const *)k.ptrs, k.n);
-    free(k.ptrs);
+    keep_t k = {domain, check_owner};
+    al_domain_keep_block(domain, state, false);
+    al_reflect_walk_arenas(d->types, d->state_type, state, keep_arena, &k);
+    al_domain_release_unkept(domain);
 }
 
 /* Validation after a tier-2 event, then reclamation when the structure is sound. */
@@ -782,7 +768,7 @@ static void after_trap(al_host_t *host, const al_cell_descriptor_t *d, const voi
         if (!sound && state == host->live.state) host->live.invalid = true;
         copy_text(f->validate_reason, sizeof(f->validate_reason), why);
     }
-    if (sound && domain) reclaim(d, (void *)state, domain);
+    if (sound && domain) reclaim(d, state, domain, host->tainted);
 }
 
 bool al_host_check_invariants(al_host_t *host, const al_cell_descriptor_t *d,
