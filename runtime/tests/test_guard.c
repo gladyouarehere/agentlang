@@ -336,17 +336,33 @@ static void test_unguarded_signal(void) {
     assert(waited == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV);
 }
 
+/* Disarming and the watchdog may lock; only the cell's entry path must not. */
+static _Thread_local bool entering;
+int __real_pthread_mutex_lock(pthread_mutex_t *mutex);
+int __wrap_pthread_mutex_lock(pthread_mutex_t *mutex) {
+    assert(!entering);
+    return __real_pthread_mutex_lock(mutex);
+}
+
+static void trap_with_changed_mask(al_ctx_t *ctx, void *arg) {
+    al_stack_check(ctx, SITE_HEALTHY);
+    al_safepoint(ctx, SITE_HEALTHY);
+    entering = false;
+    assert(pthread_sigmask(SIG_BLOCK, arg, NULL) == 0);
+    al_trap(ctx, AL_TRAP_ASSERT, SITE_TRAP);
+}
+
 static void test_fast_path(al_guard_t *guard) {
-    unsigned entered = 0;
+    sigset_t sentinel, previous, after;
+    assert(sigemptyset(&sentinel) == 0 && sigaddset(&sentinel, MASK_SENTINEL) == 0);
+    assert(pthread_sigmask(SIG_UNBLOCK, &sentinel, &previous) == 0);
     al_guard_result_t out;
-    /* Use caller CPU time so a descheduled CI worker does not fail this test. */
-    uint64_t start = clock_ns(CLOCK_THREAD_CPUTIME_ID);
-    for (unsigned i = 0; i < 1000000; ++i) {
-        al_guard_run(guard, healthy, &entered, 0, &out);
-        assert(out.kind == AL_GUARD_OK);
-    }
-    assert(clock_ns(CLOCK_THREAD_CPUTIME_ID) - start < 500 * MS);
-    assert(entered == 1000000);
+    entering = true;
+    al_guard_run(guard, trap_with_changed_mask, &sentinel, 0, &out);
+    expect_trap(&out, AL_TRAP_ASSERT, SITE_TRAP);
+    /* A landing armed with sigsetjmp(env, 1) would undo the callback's mask. */
+    assert(pthread_sigmask(SIG_SETMASK, &previous, &after) == 0);
+    assert(sigismember(&after, MASK_SENTINEL) == 1);
 }
 
 static void *cell_thread(void *arg) {

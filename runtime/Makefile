@@ -115,6 +115,8 @@ $(fixture_host): $(BUILD)/tests/fixture-main.o $(archive)
 	$(CC) $(LDFLAGS) $(SANITIZE) -Wl,-z,now -o $@ $^ $(LDLIBS) $(runtime_libs)
 endif
 
+$(BUILD)/tests/test_guard: private override LDFLAGS += -Wl,--wrap=pthread_mutex_lock
+
 ifneq ($(strip $(tools) $(tests)),)
 $(tools) $(tests): %: %.o $(archive)
 	$(CC) $(LDFLAGS) $(SANITIZE) -o $@ $^ $(LDLIBS) $(runtime_libs)
