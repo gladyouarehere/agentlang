@@ -74,8 +74,9 @@ pairs are over the stated number of runs.
 Quick mode uses fewer runs and only the 1 KiB and 1 MiB states; it still covers every
 workload, compiler, variant, patch kind and pause case.
 
-`python3 -I bench/report.py --format table --mode full --root . FILE.json` renders a saved
-document as the table again.
+To render a saved run, pass its mode to `python3 -I bench/report.py --format table --mode full FILE.json`.
+The validator requires the current measurement fields. The historical `reference-run.json`
+predates `wall_ns_per_call` and `budget_basis`; see [RESULTS.md](RESULTS.md) for that run.
 
 ## Budgets (targets, not gates)
 
