@@ -19,8 +19,8 @@ SysV AMD64 Linux, glibc 2.44 (Arch), `-std=c17 -O2 -pthread -Wl,-z,now -Wl,--bui
 
 | Profile | Host build ID (reproducible) | Largest service | `dispatch` (≤ F) |
 |---|---|---:|---:|
-| GCC 16.2.1 release | `71ef1575865820de63263496843cc6d75a12aada` | `dispatch_trap` 656 B | 560 B |
-| Clang 23.1.3 release | `f9bfa0a736da01061a1d3253d432e457d606837d` | `dispatch_trap` 592 B | 496 B |
+| GCC 16.2.1 release | `f414aa0fde679c31b0def0be70385524d4ed4d88` | `dispatch_trap` 656 B | 560 B |
+| Clang 23.1.3 release | `7a504a5f6c7a65ca971785a150b400b35bfbe8d1` | `dispatch_trap` 592 B | 496 B |
 
 Loaded objects pinned by both records: libc `d320029ad1a23be2f4bce117fd321cbd23a2014b`, libm `0bfcc0196d8a6c5c136f692de4532583239a5dae`, loader `c609e8ec75de304410d3c69f79d96c7bd4d4fdf8`. These IDs pin the evidence; they are not an allow-list. A rebuild with other code or flags, or an upgraded shared object, has another build ID, so it is refused until `make` requalifies it.
 
