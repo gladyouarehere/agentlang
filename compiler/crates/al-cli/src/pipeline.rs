@@ -22,10 +22,14 @@ pub struct Source {
 }
 
 pub fn read_source(ctx: &mut Ctx, path: &str) -> Result<Source, Failure> {
-    let bytes = std::fs::read(path).map_err(|e| Failure::io(path, "read", &e))?;
+    read_source_at(ctx, path, PathBuf::from(path))
+}
+
+pub fn read_source_at(ctx: &mut Ctx, label: &str, path: PathBuf) -> Result<Source, Failure> {
+    let bytes = std::fs::read(&path).map_err(|e| Failure::io(label, "read", &e))?;
     // The lexer reports invalid UTF-8 with a position; keep the bytes lossless for it.
     let text = String::from_utf8(bytes.clone()).unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into_owned());
-    let source = Source { path: PathBuf::from(path), label: path.to_string(), text, bytes };
+    let source = Source { path, label: label.to_string(), text, bytes };
     ctx.add_source(&source.label, &source.text);
     Ok(source)
 }
