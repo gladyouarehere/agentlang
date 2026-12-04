@@ -1,11 +1,11 @@
 ---
 id: tk-fe5ae0
 type: task
-status: open
+status: done
 priority: medium
 title: [P8] Benchmark suite: steady-state overhead, patch latency & snapshot cost
 created_at: 2026-12-03T01:37:23Z
-updated_at: 2026-12-04T01:39:37Z
+updated_at: 2026-12-04T03:17:39Z
 created_by: design-review
 tags: phase-8, bench, performance
 depends_on: tk-be4cdb, tk-3398c4, tk-9abf8f
@@ -60,3 +60,8 @@ Revision 2 added run-time checks that revision 1 did not have (`DESIGN.md` §11 
 - 2026-12-03T16:20:26Z [codex] updated
 - 2026-12-03T16:35:49Z [codex] updated
 - 2026-12-04T01:39:37Z [codex] updated
+- 2026-12-04T02:48:13Z [claude] claimed (ttl=2h)
+- 2026-12-04T02:53:29Z [claude] heartbeat (ttl=2h)
+- 2026-12-04T02:53:29Z [claude] note: Plan: bench/steady (C harness, workloads, private-header check variants, guard, clone) and bench/latency (standalone Rust tool: patch phases, pause, eval, checkpoint) built in parallel; bench/run.sh merges both into one JSON document validated by bench/report.py. Shared sized state: bench/programs/state.al.tmpl.
+- 2026-12-04T03:16:08Z [claude] heartbeat (ttl=1h)
+- 2026-12-04T03:17:39Z [claude] done: Implemented in 669e88a (bench/run.sh, bench/steady, bench/latency, bench/report.py, README, RESULTS with reference run); make test passes incl. bench --quick (~18 s). Budgets exceeded -> follow-ups tk-6d7506, tk-06326c, tk-c3bac3, tk-a6740c, tk-85eba6; pause budget met.
