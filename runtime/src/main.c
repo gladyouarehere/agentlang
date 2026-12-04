@@ -318,6 +318,16 @@ int main(int argc, char **argv)
     static char cwd[PATH_BYTES], dir[PATH_BYTES], gen_dir[PATH_BYTES];
     al_host_error_t err;
     al_host_error_init(&err);
+#ifndef AL_NATIVE_FIXTURE_HOST
+    extern const size_t al_native_service_bound;
+    if (al_native_service_bound > AL_STACK_HOST_MAX) {
+        al_host_error_set(&err, "E_TARGET_UNSUPPORTED",
+                          "native services of this host have no qualified stack bound");
+        al_host_error_str(&err, "reason", "native_stack_unqualified");
+        status = fail_error(&err, EXIT_START);
+        goto out;
+    }
+#endif
     if (!getcwd(cwd, sizeof(cwd))) {
         al_host_error_set(&err, "E_INIT_FAILED", "cannot read the working directory: %s", strerror(errno));
         status = fail_error(&err, EXIT_START);
