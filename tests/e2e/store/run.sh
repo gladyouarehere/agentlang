@@ -473,4 +473,32 @@ assert_json "$(state_value "$E2E_ID")" . '{"count": 45, "step_size": 1}'
 e2e_stop "$E2E_ID"
 echo "PASS store: replay_boundary restores gen 2 at tick 2 and skips exec $exec_seq"
 
+# ---- arena_stop_restore: preserve the next allocation, not just the live particles ---------------
+for run in reference restarted; do
+    store=$E2E_TMP/arena-$run
+    e2e_start "$sim/sim.al" --store "$store" --paused --grant log
+    al exec "$E2E_ID" 'let extra = arena_alloc(inout state.particles, particle(1.0f32, 1.0f32));
+        let follower = unwrap(state.follower);
+        state.follower = None;
+        assert arena_free(inout state.particles, follower);
+        assert arena_free(inout state.particles, extra);'
+    assert_exit 0
+    if [ "$run" = restarted ]; then
+        e2e_stop "$E2E_ID"
+        restore sim "$store" --grant log
+    fi
+    al exec "$E2E_ID" 'let h = arena_alloc(inout state.particles, particle(3.0f32, 1.0f32)); state.leader = h;'
+    assert_exit 0
+    al state "$E2E_ID" --path leader
+    assert_exit 0
+    if [ "$run" = reference ]; then
+        handle=$(json_field "$AL_OUT" result.value)
+        [ "$(json_field "$handle" gen)" -gt 1 ] || e2e_fail "expected a reused slot: $handle"
+    else
+        assert_json "$AL_OUT" result.value "$handle"
+    fi
+    e2e_stop "$E2E_ID"
+done
+echo "PASS store: arena_stop_restore preserves the next handle's index and generation"
+
 e2e_assert_clean

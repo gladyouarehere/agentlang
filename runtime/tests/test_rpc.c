@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE /* setgroups */
 #define _XOPEN_SOURCE 700
 /* End-to-end tests of agentlang-host (tk-8274c3): real host processes with fixture
  * cells, real Unix sockets, NDJSON in both directions. Ordering between clients is
@@ -11,7 +12,10 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <poll.h>
+#include <pthread.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -22,6 +26,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -30,6 +35,8 @@
 #define IR_A3 H64("a3a3a3a3")      /* rpc_counter_a3: base C1, step adds 3 */
 #define IR_MIGSPIN H64("a1a1a1a1") /* rpc_counter_migspin: migration spins */
 #define IR_P999 H64("a9a9a9a9")    /* rpc_counter_p999: step writes 999 and spins */
+#define IR_MODEL_A H64("ada00002")
+#define IR_MODEL_A_FAIL H64("ada90002")
 #define IR_SPIN H64("5b5b5b5b")    /* rpc_flock_spin: root, step spins */
 #define IR_FIX H64("5c5b5c5b")     /* rpc_flock_fix: base SPIN, step adds 10 */
 
@@ -836,14 +843,63 @@ static void test_units(void)
     al_host_error_init(&err);
     CHECK(!al_rpc_prepare_dir(file, &err) && strcmp(detail(&err, "reason"), "not_directory") == 0);
     rm_tree(path);
+}
 
-    if (geteuid() != 0)
+static void test_foreign_uid(void)
+{
+    if (geteuid() != 0) {
         fprintf(stderr, "  rpc: SKIP foreign-uid connection test: switching to a second uid needs root\n");
-    else
-        fprintf(stderr, "  rpc: SKIP foreign-uid connection test: not implemented for root runners\n");
+        return;
+    }
+
+    char *dir = new_dir("foreign");
+    host_t h;
+    start(&h, &(spawn_opts_t){.cell = "cell_counter_v1", .dir = dir, .args = {"--paused"}});
+    /* Permit connect after startup without exposing the private tmp_root. */
+    CHECK(chmod(dir, 0711) == 0 && chmod(h.socket, 0622) == 0);
+    const char *sock = strrchr(h.socket, '/') + 1;
+    unsigned guest = 42424;
+    while (getpwuid(guest) || getgrgid(guest)) CHECK(++guest < 65535);
+    for (unsigned i = 0; i < 2; i++) {
+        pid_t pid = fork();
+        CHECK(pid >= 0);
+        if (pid == 0) {
+            alarm(WAIT_MS / 1000);
+            CHECK(chdir(dir) == 0);
+            CHECK(setgroups(0, NULL) == 0 && setgid(guest) == 0 && setuid(guest) == 0);
+            client_t c = cl_open(sock);
+            /* A successful connect followed by EOF without sending a request. */
+            struct pollfd p = {.fd = c.fd, .events = POLLIN};
+            char byte;
+            CHECK(poll(&p, 1, WAIT_MS) == 1 && recv(c.fd, &byte, 1, 0) == 0);
+            cl_close(&c);
+            _exit(0);
+        }
+        int st;
+        CHECK(waitpid(pid, &st, 0) == pid);
+        if (!WIFEXITED(st) || WEXITSTATUS(st) != 0)
+            FAIL("foreign-uid client %u failed (status %d)", i + 1, st);
+    }
+    call_ok(&h, "ping");
+    shutdown_host(&h);
+    CHECK(rmdir(dir) == 0);
+    free(dir);
 }
 
 /* ---- AC1/AC2: methods end to end, files and modes ----------------------------------------- */
+
+static reply_t read_sidecar(const host_t *h)
+{
+    FILE *f = fopen(h->sidecar, "r");
+    CHECK(f);
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n = getline(&line, &cap, f);
+    CHECK(n > 0 && line[n - 1] == '\n' && fgetc(f) == EOF && !ferror(f));
+    fclose(f);
+    line[n - 1] = '\0';
+    return parse_reply(line);
+}
 
 static void test_end_to_end(void)
 {
@@ -859,14 +915,7 @@ static void test_end_to_end(void)
     CHECK(dir_entries(dir) == 3); /* socket, sidecar, generation directory: no temporary file */
 
     /* Sidecar: static facts only. */
-    FILE *f = fopen(h.sidecar, "r");
-    CHECK(f);
-    char buf[2048];
-    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-    fclose(f);
-    CHECK(n > 0 && buf[n - 1] == '\n');
-    buf[n - 1] = '\0';
-    reply_t s = parse_reply(strdup(buf));
+    reply_t s = read_sidecar(&h);
     char cwd[512];
     CHECK(getcwd(cwd, sizeof(cwd)));
     EXPECT(s, is_u64(&s, "pid", (uint64_t)h.pid) && is_str(&s, "cell_name", "counter") &&
@@ -1111,70 +1160,102 @@ static void schedule_race(const char *dir, bool b_first)
     shutdown_host(&h);
 }
 
-/* A is in flight (its fixture logged its marker and spins); R and B queue behind it
- * in that order, confirmed by ping; then A is interrupted. */
-static void schedule_failure(const char *dir, bool migration)
+static void test_model_migration_trap(void)
 {
+    char *dir = new_dir("mig-trap");
     host_t h;
     paused41(&h, dir);
-    const char *fixture = migration ? "rpc_counter_migspin" : "rpc_counter_p999";
-    const char *a_ir = migration ? IR_MIGSPIN : IR_P999;
-    char a[2048], b[2048];
-    patch_req(a, sizeof(a), "A", fixture, a_ir, IR_C1, migration ? 0 : 1, 60000, NULL);
-    patch_req(b, sizeof(b), "B", "cell_counter_v2", IR_C2, IR_C1, 0, 200, NULL);
-    client_t ca = cl_open(h.socket), cr = cl_open(h.socket), cb = cl_open(h.socket);
-    cl_sends(&ca, a);
-    /* Logs reach stderr after the activation; ping shows the patch's code running. */
+    char req[2048];
+    patch_req(req, sizeof(req), "A", "rpc_counter_migspin", IR_MIGSPIN, IR_C1, 1, 60000, NULL);
+    client_t c = cl_open(h.socket);
+    cl_sends(&c, req);
     wait_ping(&h, 0, 1);
+    interrupt_hit(&h);
+    reply_t r = cl_reply(&c);
+    EXPECT(r, err_is(&r, "E_MIGRATION_TRAP") && is_bool(&r, "error.details.rolled_back", false) &&
+              is_str(&r, "error.details.fault.phase", "migrate") &&
+              is_str(&r, "error.details.fault.trap", "TRAP_INTERRUPT"));
+    drop(&r);
+    CHECK(wait_marker(&h, "rpc-migspin", 1));
+    patch_req(req, sizeof(req), "B", "cell_counter_v2", IR_C2, IR_C1, 1, 200, NULL);
+    cl_sends(&c, req);
+    r = cl_reply(&c);
+    EXPECT(r, ok_reply(&r) && is_u64(&r, "result.new_gen", 2));
+    drop(&r);
+    CHECK(state_count(&h) == 43);
+    r = history(&h);
+    check_entry(&r, 1, "patch", "rejected", 0, IR_MIGSPIN, "E_MIGRATION_TRAP");
+    check_entry(&r, 2, "patch", "active", 2, IR_C2, NULL);
+    drop(&r);
+    cl_close(&c);
+    shutdown_host(&h);
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
+typedef struct { const char *id, *fixture, *ir; } writer_t;
+static const writer_t a_fail = {"A", "rpc_model_a_fail", IR_MODEL_A_FAIL};
+static const writer_t b_fail = {"B", "rpc_counter_p999", IR_P999};
+static const writer_t a_ok = {"A", "rpc_model_a", IR_MODEL_A};
+static const writer_t b_ok = {"B", "cell_counter_v2", IR_C2};
+
+static void probation_queue(const writer_t *first, const writer_t *last)
+{
+    char *dir = new_dir("probation");
+    host_t h;
+    paused41(&h, dir);
+    char req[2048];
+    client_t cf = cl_open(h.socket), cr = cl_open(h.socket), cl = cl_open(h.socket);
+    patch_req(req, sizeof(req), first->id, first->fixture, first->ir, IR_C1, 1, 60000, NULL);
+    cl_sends(&cf, req);
+    if (first == &a_fail) CHECK(wait_marker(&h, "model-a-wrote-999", 1));
+    else wait_ping(&h, 0, 1);
     cl_sends(&cr, "{\"v\":1,\"id\":\"R\",\"method\":\"state\"}\n");
     wait_ping(&h, 1, 0);
-    cl_sends(&cb, b);
+    patch_req(req, sizeof(req), last->id, last->fixture, last->ir, IR_C1, 1, 200, NULL);
+    cl_sends(&cl, req);
     wait_ping(&h, 2, 0);
     interrupt_hit(&h);
 
-    reply_t ra = cl_reply(&ca);
-    EXPECT(ra, is_str(&ra, "id", "A") && jget(&ra, "error.details.fault"));
-    /* The interrupted activation's log record is delivered after it ends. */
-    CHECK(wait_marker(&h, migration ? "rpc-migspin" : "rpc-p999", 1));
-    if (migration)
-        EXPECT(ra, err_is(&ra, "E_MIGRATION_TRAP") && is_bool(&ra, "error.details.rolled_back", false) &&
-                       is_str(&ra, "error.details.fault.trap", "TRAP_INTERRUPT") &&
-                       is_str(&ra, "error.details.fault.phase", "migrate"));
-    else
-        EXPECT(ra, err_is(&ra, "E_PROBATION_TRAP") && is_bool(&ra, "error.details.rolled_back", true) &&
-                       is_str(&ra, "error.details.fault.trap", "TRAP_INTERRUPT") &&
-                       is_str(&ra, "error.details.fault.phase", "probation"));
-    reply_t rr = cl_reply(&cr);
-    EXPECT(rr, ok_reply(&rr) && is_str(&rr, "id", "R") && is_u64(&rr, "result.value.count", 41) &&
-                   is_str(&rr, "result.type", "CounterState") && is_str(&rr, "result.type_hash", HS_COUNTER));
-    reply_t rb = cl_reply(&cb);
-    EXPECT(rb, ok_reply(&rb) && is_str(&rb, "id", "B") && is_u64(&rb, "result.old_gen", 1) &&
-                   is_u64(&rb, "result.new_gen", migration ? 2 : 3));
-    drop(&ra);
-    drop(&rr);
-    drop(&rb);
-
-    CHECK(state_count(&h) == 41);
-    expect_hash(&h, IR_C2, migration ? 2 : 3);
-    reply_t hr = history(&h);
-    CHECK(array_len(&hr, "result.entries") == 3);
-    check_entry(&hr, 0, "start", "superseded", 1, IR_C1, NULL);
-    if (migration) {
-        check_entry(&hr, 1, "patch", "rejected", 0, IR_MIGSPIN, "E_MIGRATION_TRAP");
-        check_entry(&hr, 2, "patch", "active", 2, IR_C2, NULL);
-    } else {
-        check_entry(&hr, 1, "patch", "rolled_back", 2, IR_P999, "E_PROBATION_TRAP");
-        check_entry(&hr, 2, "patch", "active", 3, IR_C2, NULL);
-    }
-    EXPECT(hr, is_u64(&hr, "result.entries[2].parent_gen", 1));
-    drop(&hr);
-    tick(&h, 1);
-    CHECK(state_count(&h) == 43);
-    cl_close(&ca);
+    reply_t r = cl_reply(&cf);
+    EXPECT(r, is_str(&r, "id", first->id) && err_is(&r, "E_PROBATION_TRAP") &&
+              is_bool(&r, "error.details.rolled_back", true) &&
+              is_str(&r, "error.details.fault.phase", "probation") &&
+              is_str(&r, "error.details.fault.trap", "TRAP_INTERRUPT"));
+    drop(&r);
+    if (first == &b_fail) CHECK(wait_marker(&h, "rpc-p999", 1));
+    r = cl_reply(&cr);
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "R") && is_str(&r, "result.type_hash", HS_COUNTER) &&
+              is_u64(&r, "result.value.count", 41) && is_u64(&r, "result.value.ticks", 41) &&
+              is_u64(&r, "result.value.step_size", 1) && !jget(&r, "result.value.step"));
+    drop(&r);
+    r = cl_reply(&cl);
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", last->id) &&
+              is_u64(&r, "result.old_gen", 1) && is_u64(&r, "result.new_gen", 3));
+    drop(&r);
+    expect_hash(&h, last->ir, 3);
+    if (last == &a_ok) {
+        r = call(&h, "{\"v\":1,\"method\":\"state\"}");
+        EXPECT(r, ok_reply(&r) && is_str(&r, "result.type_hash", H64("ada00001")) &&
+                  is_u64(&r, "result.value.count", 42) && is_u64(&r, "result.value.step", 2));
+        drop(&r);
+    } else CHECK(state_count(&h) == 43);
+    r = history(&h);
+    EXPECT(r, array_len(&r, "result.entries") == 3 && is_u64(&r, "result.entries[2].parent_gen", 1));
+    check_entry(&r, 0, "start", "superseded", 1, IR_C1, NULL);
+    check_entry(&r, 1, "patch", "rolled_back", 2, first->ir, "E_PROBATION_TRAP");
+    check_entry(&r, 2, "patch", "active", 3, last->ir, NULL);
+    drop(&r);
+    cl_close(&cf);
     cl_close(&cr);
-    cl_close(&cb);
+    cl_close(&cl);
     shutdown_host(&h);
+    CHECK(rmdir(dir) == 0);
+    free(dir);
 }
+
+static void test_model_a_trap(void) { probation_queue(&a_fail, &b_ok); }
+static void test_model_b_trap(void) { probation_queue(&b_fail, &a_ok); }
 
 /* B commits first; A then fails its base gate before its migration or probation runs. */
 static void schedule_reversed(const char *dir, bool migration)
@@ -1220,8 +1301,7 @@ static void test_schedules(void)
     char *dir = new_dir("sched");
     schedule_race(dir, false);
     schedule_race(dir, true);
-    schedule_failure(dir, true);  /* model: Am! -> B -> R, with R and B queued during A */
-    schedule_failure(dir, false); /* model: [A!, R, B] */
+    probation_queue(&b_fail, &b_ok); /* code-only writers, not the model's migrating A */
     schedule_reversed(dir, true);
     schedule_reversed(dir, false);
     CHECK(dir_entries(dir) == 0);
@@ -1475,6 +1555,121 @@ static void test_update_point(void)
     free(dir);
 }
 
+/* Packet order shows overlap even if the request and a step run on different threads. */
+typedef struct update_point_probe {
+    const char *dir, *socket;
+    int gate[2];
+} update_point_probe_t;
+
+static void probe_expect(int fd, char marker)
+{
+    char got;
+    CHECK(recv(fd, &got, 1, MSG_TRUNC) == 1 && got == marker);
+}
+
+static pthread_t probe_thread(int fd)
+{
+    pthread_t thread;
+    CHECK(recv(fd, &thread, sizeof(thread), MSG_TRUNC) == (ssize_t)sizeof(thread));
+    return thread;
+}
+
+static void probe_request(al_host_t *host, const al_host_req_t *req, al_host_reply_t *reply, void *user)
+{
+    (void)req;
+    const update_point_probe_t *p = user;
+    int fd = p->gate[1];
+    pthread_t thread = pthread_self();
+    CHECK(al_host_step_started_ns(host) == 0);
+    CHECK(write(fd, "r", 1) == 1);
+    CHECK(write(fd, &thread, sizeof(thread)) == (ssize_t)sizeof(thread));
+    probe_expect(fd, '+');
+    CHECK(al_host_step_started_ns(host) == 0);
+    CHECK(al_host_reply_result(reply));
+    CHECK(write(fd, "R", 1) == 1);
+}
+
+static void *probe_client(void *arg)
+{
+    const update_point_probe_t *p = arg;
+    int fd = p->gate[0];
+    host_t h = {0};
+    snprintf(h.socket, sizeof(h.socket), "%s", p->socket);
+    pthread_t step_one = probe_thread(fd);
+    client_t c = cl_open(h.socket);
+    cl_sends(&c, "{\"v\":1,\"id\":\"probe\",\"method\":\"thread_probe\",\"timeout_ms\":0}\n");
+    wait_ping(&h, 1, 2); /* Step one is held with the request queued and step two due. */
+    CHECK(write(fd, "+", 1) == 1);
+    probe_expect(fd, 's');
+    probe_expect(fd, 'r');
+    pthread_t request = probe_thread(fd);
+    CHECK(pthread_equal(step_one, request));
+
+    reply_t r = call(&h, "{\"v\":1,\"id\":\"held\",\"method\":\"ping\"}");
+    EXPECT(r, ok_reply(&r) && is_u64(&r, "result.step_running_ms", 0));
+    drop(&r);
+    CHECK(write(fd, "+", 1) == 1);
+    probe_expect(fd, 'R');
+    r = cl_reply(&c);
+    EXPECT(r, ok_reply(&r) && is_str(&r, "id", "probe"));
+    drop(&r);
+    cl_close(&c);
+
+    pthread_t step_two = probe_thread(fd);
+    CHECK(pthread_equal(request, step_two));
+    CHECK(write(fd, "+", 1) == 1);
+    probe_expect(fd, 's');
+    return NULL;
+}
+
+/* Embed the real RPC loop so the test can register its own request method. */
+static void *probe_host(void *arg)
+{
+    update_point_probe_t *p = arg;
+    al_host_config_t cfg;
+    al_host_config_init(&cfg);
+    cfg.so_path = fx("rpc_update_point_thread");
+    cfg.gen_dir = p->dir;
+    cfg.tick_ms = 1;
+    cfg.max_ticks = 2;
+    al_json_t error = {0};
+    al_host_t *host = al_host_create(&cfg, &error);
+    if (!host) FAIL("cannot create update-point host: %s", al_json_data(&error));
+    al_json_destroy(&error);
+    CHECK(al_host_register_method(host, "thread_probe", probe_request, p));
+    al_host_error_t err;
+    al_host_error_init(&err);
+    al_rpc_t *rpc = al_rpc_start(host, &(al_rpc_config_t){.dir = p->dir}, &err);
+    if (!rpc) FAIL("cannot start update-point RPC: %s", err.message);
+    p->socket = al_rpc_socket(rpc);
+    pthread_t client;
+    CHECK(pthread_create(&client, NULL, probe_client, p) == 0);
+    CHECK(al_rpc_run(rpc) == 0);
+    CHECK(pthread_join(client, NULL) == 0);
+    al_rpc_stop(rpc);
+    al_host_destroy(host);
+    return NULL;
+}
+
+static void test_update_point_thread(void)
+{
+    char *dir = new_dir("update-point-thread");
+    update_point_probe_t p = {.dir = dir};
+    CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, p.gate) == 0);
+    const struct timeval timeout = {.tv_sec = WAIT_MS / 1000, .tv_usec = (WAIT_MS % 1000) * 1000};
+    for (size_t i = 0; i < 2; i++)
+        CHECK(setsockopt(p.gate[i], SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
+    char gate_fd[32];
+    snprintf(gate_fd, sizeof(gate_fd), "%d", p.gate[1]);
+    CHECK(setenv("AL_TEST_RPC_PROBE_FD", gate_fd, 1) == 0);
+    CHECK(al_host_run_cell_thread(0, probe_host, &p, NULL) == 0);
+    CHECK(unsetenv("AL_TEST_RPC_PROBE_FD") == 0);
+    close(p.gate[0]);
+    close(p.gate[1]);
+    CHECK(rmdir(dir) == 0);
+    free(dir);
+}
+
 /* ---- AC8: orderly exits leave nothing behind ------------------------------------------------ */
 
 static void test_exits(void)
@@ -1626,6 +1821,25 @@ static char *read_all(const char *path)
     fclose(f);
     buf[n] = '\0';
     return strdup(buf);
+}
+
+static void test_store_sidecar(void)
+{
+    char *dir = new_dir("sidecar"), store[] = "al-rpc-store-XXXXXX";
+    CHECK(mkdtemp(store));
+    char *absolute = realpath(store, NULL);
+    CHECK(absolute);
+    host_t h;
+    start(&h, &(spawn_opts_t){.cell = "cell_counter_v1", .dir = dir,
+                              .args = {"--paused", "--store", store}});
+    reply_t r = read_sidecar(&h);
+    EXPECT(r, is_str(&r, "store_dir", absolute));
+    drop(&r);
+    shutdown_host(&h);
+    rm_tree(store);
+    CHECK(rmdir(dir) == 0);
+    free(absolute);
+    free(dir);
 }
 
 static void write_all(const char *path, const char *bytes, size_t n, mode_t mode)
@@ -2173,6 +2387,9 @@ int main(void)
     static const struct { const char *name; void (*fn)(void); } tests[] = {
         {"qualification", test_qualification},
         {"units", test_units}, {"platform", test_platform}, {"end_to_end", test_end_to_end},
+        {"foreign_uid", test_foreign_uid}, {"store_sidecar", test_store_sidecar},
+        {"model_a_trap", test_model_a_trap}, {"model_b_trap", test_model_b_trap},
+        {"model_migration_trap", test_model_migration_trap},
         {"wire", test_wire}, {"schedules", test_schedules}, {"wake", test_wake},
         {"busy", test_busy}, {"exits", test_exits}, {"startup", test_startup}, {"flags", test_flags},
         {"directory_owner", test_directory_owner}, {"discovery", test_discovery},
@@ -2181,6 +2398,7 @@ int main(void)
         {"tick_rollback", test_tick_rollback}, {"eval_exec", test_eval_exec}, {"checkpoint", test_checkpoint},
         {"signal_shutdown", test_signal_shutdown}, {"parked_shutdown", test_parked_shutdown},
         {"update_point", test_update_point},
+        {"update_point_thread", test_update_point_thread},
     };
     const char *only = getenv("AL_TEST_RPC_ONLY");
     for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
