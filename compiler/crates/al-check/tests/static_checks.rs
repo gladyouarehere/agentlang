@@ -131,6 +131,28 @@ fn owned() -> usize {
 "#));
 }
 
+#[test]
+fn while_predicate_may_borrow_but_not_consume_an_outer_owner() {
+    let base = format!("fn consume(move a: Arena<i64>) -> usize {{ return arena_len(in a); }}{CELL}");
+    let live = accept(&base);
+    for (predicate, consumes) in [("consume(move a)", true), ("arena_len(in a)", false)] {
+        let body = format!("let a: Arena<i64> = arena_new(); while {predicate} > 0 {{}}");
+        let program = format!("{base}\nfn f() -> void {{ {body} }}");
+        let (_, diagnostics) = check_full(&program);
+        let unit = al_check::check_exec(&live, &body, None);
+        if consumes {
+            for (src, diagnostics) in [(&program, diagnostics), (&body, unit.unwrap_err())] {
+                let errs = errors(&diagnostics);
+                assert_eq!(errs.iter().map(|d| d.code).collect::<Vec<_>>(), ["E_MOVE_IN_LOOP"]);
+                assert_eq!(&src[errs[0].span.start..errs[0].span.end], "move a");
+            }
+        } else {
+            assert!(errors(&diagnostics).is_empty(), "{diagnostics:?}");
+            unit.unwrap();
+        }
+    }
+}
+
 /// One rejected neighbor per diagnostic: (snippet, expected `CODE @ line:col`, fix applies).
 const NEGATIVE: &[(&str, &str, bool)] = &[
     ("fn f(x: u8, y: i8) -> u8 {\n    return x + y;\n}", "E_TYPE_MISMATCH @ 2:16", true),
@@ -246,6 +268,21 @@ fn exceeds(_pad: [u8; 65536]) -> u8 { return read(in 0u8); }
     let [error] = errs.as_slice() else { panic!("{diagnostics:?}") };
     assert_eq!(error.code, "E_FRAME_TOO_LARGE");
     assert_eq!(error.details, serde_json::json!({"function":"exceeds", "size":65537, "limit":65536}));
+}
+
+#[test]
+fn borrowed_string_charges_its_aligned_descriptor_not_its_contents() {
+    for text in ["", "a literal longer than its descriptor"] {
+        let diagnostics = check(&format!(r#"
+extern "C" fn al_log_str(in msg: str) caps [log] -> void;
+fn fits(_pad: [u8; 65520]) caps [log] -> void {{ al_log_str(in "{text}"); }}
+fn exceeds(_pad: [u8; 65521]) caps [log] -> void {{ al_log_str(in "{text}"); }}
+"#));
+        let errs = errors(&diagnostics);
+        let [error] = errs.as_slice() else { panic!("{diagnostics:?}") };
+        assert_eq!(error.code, "E_FRAME_TOO_LARGE");
+        assert_eq!(error.details, serde_json::json!({"function":"exceeds", "size":65544, "limit":65536}));
+    }
 }
 
 #[test]

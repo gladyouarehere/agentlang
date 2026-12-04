@@ -123,16 +123,16 @@ pub fn run_cell(so: &Path, sanitize: bool, args: &[String]) -> Run {
 }
 
 /// `actual` contains `expected`: objects recursively by key subset, arrays and scalars exactly;
-/// two integers compare as integers, anything else numeric as f64.
+/// integer and float spellings may match, but only at the same numeric value.
 pub fn subset(expected: &Value, actual: &Value) -> bool {
     match (expected, actual) {
         (Value::Object(e), Value::Object(a)) => e.iter().all(|(k, v)| a.get(k).is_some_and(|x| subset(v, x))),
         (Value::Array(e), Value::Array(a)) => e.len() == a.len() && e.iter().zip(a).all(|(x, y)| subset(x, y)),
-        (Value::Number(e), Value::Number(a)) => {
-            if let (Some(x), Some(y)) = (e.as_i64(), a.as_i64()) { return x == y; }
-            if let (Some(x), Some(y)) = (e.as_u64(), a.as_u64()) { return x == y; }
-            if e.is_f64() || a.is_f64() { return e.as_f64() == a.as_f64(); }
-            false
+        (Value::Number(e), Value::Number(a)) if e.is_f64() != a.is_f64() => {
+            let (float, integer) = if e.is_f64() { (e, a) } else { (a, e) };
+            let f = float.as_f64().unwrap();
+            // i128 covers every JSON i64/u64; an out-of-range float saturates outside both.
+            f.fract() == 0.0 && Some(f as i128) == integer.as_i128()
         }
         _ => expected == actual,
     }

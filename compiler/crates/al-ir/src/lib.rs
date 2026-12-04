@@ -7,8 +7,8 @@ mod migrate;
 mod walk;
 mod wire;
 
-pub use canonical::{PrefixError, resolve_prefix};
-use canonical::{canonical, digest, hash, parse_json};
+pub use canonical::{PrefixError, parse_json, resolve_prefix};
+use canonical::{canonical, digest, hash};
 pub use layout::{ArrayCountError, FieldLayout, TypeLayout, TypeTable, array_count, intern_type, layouts};
 pub use lower::{FrameSlot, lower, qname, signature, type_name};
 pub use manifest::*;

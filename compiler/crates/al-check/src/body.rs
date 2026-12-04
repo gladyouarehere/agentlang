@@ -400,7 +400,11 @@ impl<'a> Body<'a> {
     }
 
     fn temp(&mut self, ty: &Ty) {
-        if let Some(layout) = self.layout(ty) { self.frame.push(layout); }
+        if *ty == Ty::Str {
+            self.frame.push((16, 8)); // ABI 1 al_str_t; the literal bytes are static.
+        } else if let Some(layout) = self.layout(ty) {
+            self.frame.push(layout);
+        }
     }
 
     // ----- statements ----------------------------------------------------------------------------
@@ -443,10 +447,10 @@ impl<'a> Body<'a> {
             }
             StmtKind::Assign { place, op, value } => self.with_hoist(Some(s), |b| b.assign(s, place, *op, value)),
             StmtKind::If { cond, then, otherwise } => self.if_stmt(s, cond, then, otherwise.as_ref(), true),
-            StmtKind::While { cond, body } => {
-                self.with_hoist(None, |b| b.condition(cond));
-                self.looping(|b| { b.block(body, false); });
-            }
+            StmtKind::While { cond, body } => self.looping(|b| {
+                b.with_hoist(None, |b| b.condition(cond));
+                b.block(body, false);
+            }),
             StmtKind::For { name, iter, body } => {
                 let var = self.with_hoist(Some(s), |b| match iter {
                     ForIter::Range(lo, hi) => {
