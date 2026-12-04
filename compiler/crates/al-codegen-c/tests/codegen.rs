@@ -469,12 +469,10 @@ fn unknown_profiles_are_unsupported() {
 /// A known launcher named `ccache` that records each command it runs, one argument per line with
 /// a blank line after each command, and then runs it.
 fn logging_launcher(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let log = dir.join("invocations.log");
     let launcher = dir.join("ccache");
-    std::fs::write(&launcher, format!("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done >> '{}'\necho >> '{}'\nexec \"$@\"\n",
-        log.display(), log.display())).unwrap();
-    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A concurrent fork could inherit the write fd of a freshly written executable.
+    std::os::unix::fs::symlink(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/harness/ccache"), &launcher).unwrap();
     (launcher, log)
 }
 
