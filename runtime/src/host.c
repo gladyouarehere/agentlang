@@ -108,6 +108,7 @@ struct al_host {
     method_t *methods;
     size_t method_count, method_cap;
 
+    bool scheduled_step_started;
     uint64_t prev_step_start, last_step_ns, max_step_ns, total_step_ns, timed_steps;
 
     _Atomic uint64_t step_started;
@@ -1514,18 +1515,22 @@ static void steady_fault(al_host_t *host, const al_host_fault_t *f, bool debug)
     }
 }
 
-static double next_dt(al_host_t *host, uint64_t start)
+static double scheduled_dt(al_host_t *host)
 {
     double nominal = nominal_dt(host);
-    if (host->cfg.dt_mode != AL_DT_MEASURED || !host->prev_step_start) return nominal;
-    double dt = (double)(start - host->prev_step_start) / (double)NS_PER_SEC;
+    if (host->cfg.dt_mode != AL_DT_MEASURED) return nominal;
+    if (!host->scheduled_step_started) {
+        host->scheduled_step_started = true;
+        return nominal;
+    }
+    double dt = (double)(now_ns() - host->prev_step_start) / (double)NS_PER_SEC;
     return dt < 0 ? 0 : dt > 10 * nominal ? 10 * nominal : dt;
 }
 
 static bool do_step(al_host_t *host, bool debug, al_host_fault_t *f, al_host_error_t *checkpoint_error)
 {
     const code_t *code = host->active.code;
-    double dt = debug ? nominal_dt(host) : next_dt(host, now_ns());
+    double dt = debug ? nominal_dt(host) : scheduled_dt(host);
     al_guard_result_t r;
     run_step(host, code, &host->live, dt, host->cfg.step_deadline_ms, &r);
     host->dirty = true;
