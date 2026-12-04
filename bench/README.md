@@ -1,0 +1,87 @@
+# Benchmarks (`bench/`)
+
+What the design claims and what it costs (ticket tk-fe5ae0): the steady-state overhead of
+traps, safepoints and stack checks, the fixed cost of a guarded tick, patch latency broken
+down by phase, the pause a running application sees across a patch, and the cost of
+snapshots, `eval` and checkpoints as a function of state size. The numbers of one reference
+run and their reading are in [RESULTS.md](RESULTS.md); the raw document of that run is
+[reference-run.json](reference-run.json).
+
+```sh
+make bench                 # full run, prints the table (about 90 s once built)
+bench/run.sh --json        # the same, one JSON document on stdout
+bench/run.sh --quick       # small run (under 60 s); part of `make test`
+```
+
+`bench/run.sh` needs a built `agentlang` and `agentlang-host` (`make all`), gcc and/or clang,
+python3 and cargo (offline). Environment: `AGENTLANG` (default
+`compiler/target/debug/agentlang`; the reference run used the release build), `AGENTLANG_HOST`
+(default `runtime/build/agentlang-host`), `BENCH_BUILD` (private build directory, default the
+ignored `build/bench`), `BENCH_CPU` (CPU to pin steady-state runs to).
+
+**Policy.** Benchmarks fail only on errors: a build or run error, a missing row or unit in the
+output, or a workload that does not reach the result of its C reference. Budgets are targets
+and are reported as `within_budget`, never enforced. Every exceeded budget has a follow-up
+ticket (see RESULTS.md).
+
+## Parts
+
+| Part | Entry point | Measures | Method |
+|---|---|---|---|
+| Steady state | `steady/steady.py` with `harness/bench_host.c`, `programs/*.al`, `ref/*.c` | ticket items 1–3 and the snapshot clone of item 6 | [steady/NOTES.md](steady/NOTES.md) |
+| Latency | `latency/` (standalone Cargo package `al-bench-latency`, linked against the compiler crates) | items 4, 5 and `eval` / checkpoint of item 6, against real `agentlang-host` processes | [latency/NOTES.md](latency/NOTES.md) |
+| Merge and report | `run.sh`, `report.py` | machine description, schema validation, table | below |
+
+`bench/programs/state.al.tmpl` is the shared sized state: `{{N}}` arena elements of 32 bytes,
+instantiated with N = 32 / 32768 / 3276800 for nominal 1 KiB / 1 MiB / 100 MiB, and an O(1)
+`step` that records the longest gap between two ticks through the `clock` capability.
+
+## Workloads and what they stress
+
+| Workload | `step` | Stresses |
+|---|---|---|
+| `arith` | 400 000 LCG iterations folded into an accumulator | checked `add` / `mul`, shifts |
+| `particles` | 24 sub-steps over 4096 particles in an `Arena<P>` with a partner `Option<Handle<P>>` | arena generation checks, f64 math |
+| `calls` | `fib(25)` and a 2000-deep recursion | function-entry stack check and poll |
+| `arrays` | 48 passes over a `[u64; 4096]` with data-dependent indices | bounds checks |
+| `matrix` | 64×64 f64 matrix product, 3 times | back-edge safepoints in nested counted loops |
+| `empty` | nothing | the fixed cost of a guarded tick |
+
+Each workload has a hand-written C reference (`ref/<name>.c`) compiled with gcc and clang at
+`-O2`. Overhead is attributed by recompiling the cell's own `generated.c` with individual
+checks removed — overflow, bounds and handle checks through a private copy of
+`agentlang_rt.h`, entry checks and back-edge polls by deleting their lines from a private copy
+of `generated.c`. Shipped code and `runtime/include/agentlang_rt.h` are never changed, and
+every textual edit must match exactly, so a change in the header or the generator fails the
+benchmark instead of silently measuring something else.
+
+## Output (`bench/run.sh --json`)
+
+One object. All durations carry their unit in the key (`_ns`, `_ms`, `_s`); `{median, p95}`
+pairs are over the stated number of runs.
+
+| Key | Content |
+|---|---|
+| `mode`, `elapsed_s`, `machine` | `quick` or `full`; wall time; CPU model, cores, OS, gcc / clang / rustc versions, commit |
+| `steady_state[]` | per workload × compiler: `result`, `result_matches_reference`, `ns_per_step` for `checked`, `no_overflow`, `no_bounds`, `no_backedge_safepoint`, `no_entry_check`, `unchecked`, `c_reference`; `ratio_vs_c`; `overhead_share` per check and `unattributed`; `budget_ratio`, `within_budget` |
+| `guard[]` | per compiler: `ns_per_call`, `budget_ns`, `within_budget` |
+| `snapshot_clone[]` | per state size: `clone_ns_median`, `clone_ns_p95`, `clone_bytes` |
+| `patch_latency[]` | per kind (`code_only`, `migrating`) × state size: `phases_ms` for `verify`, `generate`, `compile`, `submit_to_commit`, `total`; `cli_patch_ms_median`; budget for code-only |
+| `pause[]` | per case (`code_only_full_p0`, `code_only_none_p0`, `code_only_full_p1`, `migrating_p0`, `migrating_p1`) × state size: `max_gap_ms`, `median_max_gap_ms`, `pause_ms` (= gap − tick period), budget up to 1 MiB |
+| `eval` | `cli_roundtrip_ms` (includes compiling the unit) and `host_roundtrip_ms` (prebuilt unit) |
+| `checkpoint[]` | per state size: `bytes`, `write_ms`, `restore_ms`, `fresh_start_ms` |
+
+Quick mode uses fewer runs and only the 1 KiB and 1 MiB states; it still covers every
+workload, compiler, variant, patch kind and pause case.
+
+`python3 -I bench/report.py --format table --mode full --root . FILE.json` renders a saved
+document as the table again.
+
+## Budgets (targets, not gates)
+
+| Item | Budget |
+|---|---|
+| Steady state | ≤ 1.5× the C reference on every workload |
+| Guard cost | ≤ 50 ns per guarded call |
+| Code-only patch | submit-to-commit ≤ 5 ms (the C compiler excluded) |
+| Pause | ≤ one tick period for states up to 1 MiB |

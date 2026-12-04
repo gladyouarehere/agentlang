@@ -1,0 +1,118 @@
+# Benchmark results
+
+Reference run of `AGENTLANG=compiler/target/release/agentlang bench/run.sh --json` (full mode,
+90 s), raw document in [reference-run.json](reference-run.json).
+
+**Machine:** Intel Core Ultra 7 255H (hybrid, 16 cores), Linux 7.2, gcc 16.2.1, clang 23.1.3,
+rustc 1.100.1; tree at commit `3f3451e` plus `bench/run.sh` and `bench/report.py`. Steady-state
+runs were pinned to one performance core. The machine was not isolated: other agents' builds
+ran at the same time (load average about 4), so expect about ±10–30 % noise on single numbers,
+most of it on the C references. Checkpoints were written to btrfs (`/var/tmp`).
+
+Every workload, variant and reference reached its specified result before any timing was
+interpreted.
+
+## Steady state (ticket item 2)
+
+Microseconds per step (median of 21 samples × 40 steps); ratio = checked ÷ C at `-O2`. The
+share columns attribute the overhead over C to one kind of check each (removing only that
+check); they need not add up to 100 % because the checks interact.
+
+| Workload | Compiler | Checked µs | C µs | Ratio | Overflow | Bounds + handle | Back-edge poll | Entry check + poll | ≤ 1.5× |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| arith | gcc | 774.7 | 536.0 | 1.45 | 83 % | −5 % | 29 % | 0 % | yes |
+| arith | clang | 605.9 | 301.7 | 2.01 | 60 % | −3 % | −12 % | −2 % | **no** |
+| particles | gcc | 782.4 | 274.1 | 2.85 | 1 % | 52 % | 9 % | 2 % | **no** |
+| particles | clang | 881.5 | 156.6 | 5.63 | −1 % | 56 % | 18 % | 2 % | **no** |
+| calls | gcc | 314.2 | 77.8 | 4.04 | 11 % | 1 % | 2 % | 4 % | **no** |
+| calls | clang | 461.6 | 153.7 | 3.00 | 58 % | 0 % | 0 % | 50 % | **no** |
+| arrays | gcc | 362.5 | 300.3 | 1.21 | 73 % | 8 % | 16 % | 9 % | yes |
+| arrays | clang | 548.8 | 455.7 | 1.20 | 85 % | 8 % | 6 % | 8 % | yes |
+| matrix | gcc | 377.2 | 144.8 | 2.60 | −3 % | −4 % | 99 % | −8 % | **no** |
+| matrix | clang | 424.3 | 216.3 | 1.96 | −1 % | −3 % | 101 % | 1 % | **no** |
+
+With every check removed (`unchecked`), all workloads except `particles` (1.6–2.6×, which
+also pays for `Option` handles and slot address computation) run within 6 % of C.
+
+## Guard cost (item 3)
+
+| Compiler | ns per guarded call | Budget 50 ns |
+|---|---:|---|
+| gcc | 95.1 | **over** |
+| clang | 88.7 | **over** |
+
+## Patch latency (item 4)
+
+Real `agentlang-host`, 30 runs per row, `probation_ticks: 1`, `snapshot: full`, no store.
+Milliseconds, median / p95.
+
+| Kind | State | Verify | C generation | C compile | Submit-to-commit | Total | Submit ≤ 5 ms |
+|---|---|---:|---:|---:|---:|---:|---|
+| code-only | 1 KiB | 0.69 / 1.42 | 1.39 / 3.52 | 79.1 / 85.5 | 0.44 / 0.97 | 82.1 / 87.7 | yes |
+| code-only | 1 MiB | 0.69 / 0.81 | 1.36 / 1.55 | 77.5 / 81.0 | 1.12 / 1.84 | 80.8 / 84.8 | yes |
+| code-only | 100 MiB | 0.70 / 0.83 | 1.37 / 1.48 | 78.4 / 81.7 | 52.5 / 68.2 | 132.9 / 151.0 | **no** |
+| migrating | 1 KiB | 0.75 / 0.86 | 1.45 / 1.63 | 88.6 / 91.7 | 0.39 / 0.99 | 91.3 / 94.3 | – |
+| migrating | 1 MiB | 0.75 / 0.95 | 1.41 / 1.69 | 89.8 / 95.4 | 1.40 / 1.91 | 93.6 / 99.6 | – |
+| migrating | 100 MiB | 0.77 / 0.86 | 1.40 / 1.49 | 88.4 / 92.2 | 47.4 / 59.1 | 138.6 / 150.3 | – |
+
+## Pause across a patch (item 5)
+
+Host ticking every 16 ms; longest gap between two ticks across the patch, worst of 5 repeats;
+pause = gap − 16 ms.
+
+| Case | 1 KiB gap / pause | 1 MiB gap / pause | 100 MiB gap / pause |
+|---|---:|---:|---:|
+| code-only, `snapshot: full`, 0 probation ticks | 16.20 / 0.20 | 16.29 / 0.29 | 74.2 / 58.2 |
+| code-only, `snapshot: none`, 0 probation ticks | 16.32 / 0.32 | 16.17 / 0.17 | 16.26 / 0.26 |
+| code-only, default (`full`, 1 probation tick) | 16.44 / 0.44 | 16.32 / 0.32 | 65.3 / 49.3 |
+| migrating, 0 probation ticks | 16.28 / 0.28 | 16.30 / 0.30 | 60.4 / 44.4 |
+| migrating, 1 probation tick | 16.29 / 0.29 | 16.59 / 0.59 | 54.3 / 38.3 |
+
+Budget (≤ one tick period up to 1 MiB): met in every case.
+
+## Snapshot, eval, checkpoint (item 6)
+
+| State | Clone (median) | Clone memory | Checkpoint bytes | Checkpoint write | Restore | Fresh start |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 KiB | 0.002 ms | 1.2 KB | 1.4 KB | 2.2 ms | 2.5 ms | 2.0 ms |
+| 1 MiB | 0.40 ms | 1.18 MB | 1.18 MB | 8.9 ms | 8.4 ms | 2.8 ms |
+| 100 MiB | 47.5 ms | 151 MB | 118 MB | 492 ms | 569 ms | 74 ms |
+
+`eval` round trip: 0.32 ms median (p95 0.99) host-only with a prebuilt unit; 67 ms median
+(p95 70) through the CLI, which compiles the unit with `cc` every time.
+
+## Reading
+
+- **The C compiler is the patch path.** Of an 80–90 ms patch, `cc -O2` with stack
+  qualification takes 77–90 ms; verification (0.7 ms), C generation (1.4 ms) and the host's
+  submit-to-commit (0.4–1.4 ms up to 1 MiB) together take under 4 ms. The same holds for
+  `eval` (67 ms through the CLI against 0.3 ms in the host). This is the argument for the
+  Cranelift milestone and for a compile cache keyed by `bundle_hash`
+  (tk-0355a2, v0.2).
+- **The host side of a swap is cheap up to 1 MiB** and well within both budgets: submit-to-
+  commit ≤ 1.4 ms, and a patch that arrives between two 16 ms ticks delays no tick by more
+  than 0.6 ms. The host serves requests in the idle part of a tick period, so the observed
+  pause depends on when the request arrives; its worst case is about one submit-to-commit plus
+  one step.
+- **Large states pay for the snapshot, not the swap.** At 100 MiB the code-only patch spends
+  52 ms cloning the state (`snapshot: none` pauses 0.26 ms), and the migration converts every
+  element (47 ms). Checkpoints of 118 MB take about 0.5 s to write and 0.6 s to restore.
+- **Steady state misses its budget on 3 of 5 workloads**, each for one identifiable reason:
+  back-edge polls in tight counted loops (`matrix`, ~100 % of its overhead), arena generation
+  checks on every element access (`particles`, ~55 %), and entry checks plus overflow checks in
+  call-heavy recursive code (`calls`). Integer-heavy straight loops (`arith` with gcc,
+  `arrays`) are within 1.21–1.45×; the overflow check is their dominant cost. Without any
+  check, generated code reaches C speed, so the code generator's lowering itself costs nothing.
+- **The fixed cost of a tick is ~90 ns**, mostly three `clock_gettime` calls per guarded call.
+
+## Follow-up tickets (exceeded budgets)
+
+| Budget missed | Ticket |
+|---|---|
+| `matrix` 1.96–2.60× (back-edge safepoints) | tk-6d7506 — strip-mine back-edge polls in counted loops |
+| `particles` 2.85–5.63× (generation and bounds checks) | tk-06326c — elide repeated arena generation checks, hoist bounds checks |
+| `calls` 3.00–4.04×, `arith` with clang 2.01× (entry checks, overflow checks) | tk-c3bac3 — cheaper entry checks and overflow checks |
+| guard cost 89–95 ns | tk-a6740c — reduce the fixed guard cost per tick |
+| code-only submit-to-commit 52 ms at 100 MiB | tk-85eba6 — cheaper full-snapshot clone |
+
+The pause budget was met for every case up to 1 MiB.
