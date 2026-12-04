@@ -18,7 +18,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-d546b4](.tickets/tk-d546b4.md) | open | medium | bug | Validate complete durable event records on store open |  |
 | [tk-04e1c9](.tickets/tk-04e1c9.md) | open | medium | task | Specify contextual f32 presentation as part of program identity |  |
 | [tk-13cdfa](.tickets/tk-13cdfa.md) | open | medium | task | Settle derived composite conversions for Handle retargeting |  |
-| [tk-ee9e6e](.tickets/tk-ee9e6e.md) | open | medium | bug | Accept combined legal block and expression depth throughout canonical IR |  |
 | [tk-2c6613](.tickets/tk-2c6613.md) | open | medium | task | Inject independent host-side snapshot restore allocation failure |  |
 | [tk-4b79c2](.tickets/tk-4b79c2.md) | in_progress | medium | bug | Do not discard a valid embedded manifest at the request size boundary | claude until 2026-12-04T18:30:15Z |
 | [tk-4e8f96](.tickets/tk-4e8f96.md) | open | medium | bug | Reconcile shortest round-trip float JSON with the fixed minimum precision algorithm |  |
@@ -39,6 +38,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-581455](.tickets/tk-581455.md) | open | low | improvement | Separate remaining Clang particle-handle and representation cost before optimizing |  |
 | [tk-766da5](.tickets/tk-766da5.md) | open | low | improvement | Resolve the recursive calls benchmark budget without weakening entry or overflow checks |  |
 | [tk-b309d4](.tickets/tk-b309d4.md) | open | low | improvement | Track stack addresses copied into general registers in host stack qualification |  |
+| [tk-665e4d](.tickets/tk-665e4d.md) | open | low | bug | Handle legal deep IR on standard Rust debug worker stacks |  |
 
 ## Closed tickets
 
@@ -158,6 +158,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-a991b4](.tickets/tk-a991b4.md) | done | medium | bug | Charge the counted-string descriptor in the source frame budget |  |
 | [tk-c32d7d](.tickets/tk-c32d7d.md) | done | medium | bug | Fold known integer conversions for mandatory division/index diagnostics |  |
 | [tk-cae30d](.tickets/tk-cae30d.md) | done | medium | bug | Enforce integer-literal suffix ranges on array counts |  |
+| [tk-ee9e6e](.tickets/tk-ee9e6e.md) | done | medium | bug | Accept combined legal block and expression depth throughout canonical IR |  |
 | [tk-1052f7](.tickets/tk-1052f7.md) | done | medium | task | Prove the ALSTATE arena capacity saturation boundary without a huge allocation |  |
 | [tk-4d695a](.tickets/tk-4d695a.md) | done | medium | task | Test trapping invariants at fresh start, not only after restore |  |
 | [tk-a353f8](.tickets/tk-a353f8.md) | done | medium | bug | Round JSON call argument decimals directly to the declared binary32 type |  |
