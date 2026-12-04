@@ -7,6 +7,7 @@
 The long-term goal is an **agentic operating system**: one in which the compositor, the desktop, system services, and eventually kernel subsystems are living cells, so that "change my system so that …" is a verified live patch rather than a script that edits configuration files and restarts things.
 
 > **Status:** The v0.1 user-space prototype supports live inspection, verified patches, migration, rollback, and store-backed restart on supported hosts. The control client is trusted; this is not yet a sandbox for untrusted agents.
+> **Next release:** [v0.2 implementation queue](#v02-implementation-queue) — one supervised cell. The queue is ready for agents; the feature is not shipped.
 
 ---
 
@@ -139,18 +140,39 @@ test "$(printf '%s\n' "$stopped" | field stopped)" = True &&
 
 ---
 
-## Prototype v0.1 Roadmap (via `agenticket`)
+## v0.2 implementation queue
 
-```bash
-agenticket stats --json
-agenticket list --available --json
+**Release goal:** an agent under a different Unix identity reads, verifies and live-patches one cell using source alone. Only the operator can grant extra capabilities. A lost reply or host crash must not apply a repair twice. [Contract: DESIGN.md §8.5.1](DESIGN.md#851-managed-single-cell-updates-v02-release-contract) · [Qualified v0.1 starting point](tests/verification/README.md#integrated-v01-handoff-to-v02)
+
+**Agent start:** use a dedicated linked worktree. List the ready tasks and atomically claim **one**; read the returned ticket's owned files, dependencies and acceptance tests. Use your own name for `AGENT_NAME`. After each integrated and verified task, repeat. If nothing is ready, wait for a prerequisite; never claim an idea instead.
+
+```sh
+agenticket list --type task --tag v0.2 --available --json
+agenticket claim --next --type task --tag v0.2 --by "$AGENT_NAME" --ttl 45m --json
 ```
+
+| Phase | Deliverables (links are implementation tickets) |
+|---|---|
+| S0 — start independently | [Managed wire protocol and proposal identity](.tickets/tk-f12c03.md) · [Inherited private host channel](.tickets/tk-fe4fe6.md) · [Executable approval/crash model](.tickets/tk-b416bf.md) |
+| S1 — consumes the wire contract | [Source verifier/build worker](.tickets/tk-34b36b.md) · [Durable proposal ledger](.tickets/tk-311f07.md) · [Agent and operator CLI](.tickets/tk-0ddeef.md) |
+| S2 — bounded execution | [Private host lifecycle and store bootstrap](.tickets/tk-3b0a05.md) · [Isolated build jobs](.tickets/tk-ccd1a2.md) |
+| S3 — first working path | [One supervisor: read, verify and commit a source patch](.tickets/tk-e8b7d7.md) |
+| S4 — operator authority | [Scoped approval, denial and durable grants](.tickets/tk-718612.md) |
+| S5 — recovery and use | [Lost-reply reconciliation and restart](.tickets/tk-160b7e.md) · [Two-principal runnable demo and guide](.tickets/tk-cce88b.md) |
+| S6 — prove the boundary | [Production, distinct-UID end-to-end proofs](.tickets/tk-76f647.md) |
+| S7 — release decision | [Integrated qualification and latency evidence](.tickets/tk-f2c1f7.md) |
+
+Phase labels describe the work; **the recorded dependency edges**, not row order, decide availability. Three agents can start at S0; a single agent uses the same queue. An item becomes `done` only when its work is integrated and its acceptance passes. The release gate must test the actual candidate, not a collection of topic branches.
+
+**Ideas are not work assignments.** The nine [unscheduled sketches](DESIGN.md#10-long-term-roadmap-user-space-to-agentic-operating-system) have no release tag. The original supervisor sketch was superseded, not marked as implemented. All ten original records and discussions remain searchable with `agenticket list --all --type idea --tag idea-archive --json`. The tracker has no parked status: `cancelled` here closes the old assignment, not the idea. Admit a future idea in `DESIGN.md`, then create scoped `task`s with real dependencies.
+
+## Prototype v0.1 roadmap (historical)
 
 Three design decisions affect the v0.1 implementation sequence. The stack contract precedes the P0 ABI. Durable transition identity feeds the host commit interface. Checkpoint encoding feeds the store. Each ticket contains a concrete failure case and acceptance criteria. [Native stack bounds](.tickets/tk-db5d5d.md) · [Durable transitions](.tickets/tk-246e7e.md) · [Checkpoint format](.tickets/tk-2f79e7.md)
 
-The prototype accepts native bundles from a trusted local client. The supervisor milestone moves verification to the operator’s side of that boundary. The first desktop demonstration should keep a window open across a successful layout migration and recover from a failed update with input still working. [Trust model](DESIGN.md#85-trust-model-platform-manifest--capability-grants) · [Desktop provider ticket](.tickets/tk-955a52.md)
+The prototype accepts native bundles from a trusted local client. The supervised release moves verification to the operator’s side of that boundary. Desktop providers and window migration demos remain [unversioned ideas](.tickets/tk-955a52.md).
 
-Tickets within a phase can be built in parallel when their prerequisites are complete. Each ticket's `## Dependencies` section is authoritative.
+The following phases record the historical implementation sequence for v0.1.
 
 | Phase | Ticket | Scope |
 |---|---|---|
@@ -174,5 +196,3 @@ Tickets within a phase can be built in parallel when their prerequisites are com
 | | `tk-f05768` | `agentlang apply`: derive the patch from an edited full source |
 | **P8** | `tk-a42307` | End-to-end proofs, living demos, agent skill |
 | | `tk-fe5ae0` | Benchmarks: steady-state overhead, patch latency, snapshot cost |
-
-Beyond the prototype (`v0.2` idea tickets, each needing a design amendment first): the `agentlangd` supervisor (`tk-92844c`), multi-cell systems with atomic patch sets (`tk-549aab`), native providers and resource handles for real desktop software (`tk-955a52`), payload enums (`tk-ef6eae`), `Vec` / `String` / slices (`tk-8ac186`), modules, generics, and second-class closures (`tk-19b2b0`), record/replay and shadow probation (`tk-f05561`), an MCP server (`tk-60de4e`), an object cache (`tk-0355a2`), and host self-upgrade (`tk-c10e10`). `DESIGN.md` §10 describes the path from there to a native backend and a bare-metal seed.

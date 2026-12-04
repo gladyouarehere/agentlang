@@ -406,9 +406,9 @@ budget only for the 1 KiB and 1 MiB rows.
 - **The C compiler is the patch path.** Of an 80–90 ms patch, `cc -O2` with stack
   qualification takes 77–90 ms; verification (0.7 ms), C generation (1.4 ms) and the host's
   submit-to-commit (0.4–1.4 ms up to 1 MiB) together take under 4 ms. The same holds for
-  `eval` (67 ms through the CLI against 0.3 ms in the host). This is the argument for the
-  Cranelift milestone and for a compile cache keyed by `bundle_hash`
-  (tk-0355a2, v0.2).
+  `eval` (67 ms through the CLI against 0.3 ms in the host). These measurements motivate
+  evaluating alternative compilation paths. They do not measure a cache hit rate on fresh
+  edits; the [object-cache sketch](../.tickets/tk-0355a2.md) is not scheduled for v0.2.
 - **The host side of a swap is cheap up to 1 MiB** and well within both budgets: submit-to-
   commit ≤ 1.4 ms, and a patch that arrives between two 16 ms ticks delays no tick by more
   than 0.6 ms. The host serves requests in the idle part of a tick period, so the observed

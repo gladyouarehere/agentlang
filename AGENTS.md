@@ -55,14 +55,15 @@ If a proposed feature violates any of the 10 Core Principles or touches an Expli
 
 ## Working with `agenticket`
 
-This repository coordinates sequential and parallel work through `agenticket` (`.tickets/*.md`):
+The shared ticket store is `.tickets/*.md`. [v0.2 implementation queue](README.md#v02-implementation-queue) is the current assignment; `DESIGN.md` §8.5.1 and §11 A45–A47 define the admitted scope. The v0.1 table below is historical.
 
-1. Inspect open tickets:
-   ```bash
-   agenticket stats --json
-   agenticket list --available --json
+1. Work in a dedicated linked worktree per implementing agent. From the release integration base, inspect or atomically claim **only ready release tasks**:
+   ```sh
+   agenticket list --available --type task --tag v0.2 --json
+   agenticket claim --next --type task --tag v0.2 --by "$AGENT_NAME" --ttl 45m --json
    ```
-2. **Respect dependencies.** Each ticket's `## Dependencies` section is the source of truth; the `[P0]`…`[P8]` labels only summarize it (a ticket may also depend on a ticket more than one phase back). A ticket may be claimed only when every ticket it depends on is `done`. `agenticket` does not know about dependencies, so **do not use `claim --next` blindly** — read the ticket first. Tickets tagged `v0.2` (type `idea`) are design sketches: they need a design amendment before any implementation.
+   Read the claimed ticket in full (`agenticket show <id> --json`), retain its claim token and renew if needed. If no task is ready, another agent owns it or a prerequisite must land. Do not select an arbitrary unfiltered ticket.
+2. The structured `depends_on` field is enforced by `list --available` and `claim`; inspect `agenticket deps <id> --json`. Phase labels are navigation, not barriers. Every new release assignment gets concrete owned files, observable acceptance, verification commands and `--depends-on` (explicitly empty for roots). Ideas stay **unversioned and outside the ready queue**. Preserve them in §10/the idea archive until admitted; closing an old sketch is not shipping it.
 
    | Phase | Tickets (parallel within a phase) |
    |---|---|
@@ -76,16 +77,13 @@ This repository coordinates sequential and parallel work through `agenticket` (`
    | P7 | `eval`/`exec`/`call` · durable store · `apply` |
    | P8 | E2E proofs, demos, skill · benchmarks |
 
-3. Claim atomically with an honest TTL and your PID:
-   ```bash
-   agenticket claim <id> --by <your-agent-name> --ttl 45m --pid $$ --json
-   ```
+3. If selecting a listed ticket yourself, claim its ID rather than issuing a second `--next`. Attach `--pid` only for an actual long-lived worker process, not a short-lived command shell.
 4. Stay within the ticket's `## Owned Files`. Build files discover sources by wildcard, the host exposes an extension interface (methods, observers, flags), and command tables take one line per entry, so adding a file, a method, or a command should not require more than a one-line, declared touch in another ticket's files. If a shared touch is unavoidable, keep it minimal and document it in a ticket comment.
 5. Run all relevant verification commands before closing:
    - Rust compiler/CLI: `make test-compiler` from the repository root (builds the runtime host before running the Cargo workspace tests).
    - C17 runtime: `make -C runtime test asan check-compilers`
    - Everything, including conformance and E2E: `make test` and `make asan`
-6. Commit cleanly (never commit `target/`, `build/`, `.so`, `.o`, `.albundle/`, or temp sockets), then close the ticket with the commit hash:
+6. Commit cleanly (never commit `target/`, `build/`, `.so`, `.o`, `.albundle/`, or temp sockets). Integrate into the release branch before marking `done`: a pushed topic branch alone must not unblock dependent workers. Record the integrated commit and the passing checks:
    ```bash
    agenticket done <id> --by <your-agent-name> --token <claim_token> --note "Implemented in <commit>; tests pass" --json
    ```
