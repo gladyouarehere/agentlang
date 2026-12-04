@@ -1,5 +1,6 @@
 [package]
 name = "al-cli"
+default-run = "agentlang"
 version.workspace = true
 edition.workspace = true
 

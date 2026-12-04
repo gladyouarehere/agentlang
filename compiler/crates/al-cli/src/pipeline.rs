@@ -36,7 +36,11 @@ pub fn read_source_at(ctx: &mut Ctx, label: &str, path: PathBuf) -> Result<Sourc
 
 /// Parses a file; parse errors are recorded and stop the pipeline.
 pub fn parse(ctx: &mut Ctx, src: &Source) -> Result<Program, Failure> {
-    let (ast, diagnostics) = al_syntax::parse_program(&src.bytes, &src.label);
+    parse_bytes(ctx, &src.bytes, &src.label)
+}
+
+pub fn parse_bytes(ctx: &mut Ctx, bytes: &[u8], label: &str) -> Result<Program, Failure> {
+    let (ast, diagnostics) = al_syntax::parse_program(bytes, label);
     let errors = ctx.extend(diagnostics);
     match ast {
         Some(ast) if !errors => Ok(ast),
@@ -155,11 +159,15 @@ pub struct Verified {
 pub fn verify(ctx: &mut Ctx, live: &Live, path: &str, extra_grants: &[String]) -> Result<Verified, Failure> {
     let source = read_source(ctx, path)?;
     let ast = parse(ctx, &source)?;
-    let patch: Patch = match ast.kind {
-        FileKind::Patch(p) => p,
-        FileKind::Program(_) => return Err(file_kind_error(ctx, &ast, "patch")),
-    };
+    let patch = into_patch(ctx, ast)?;
     checked_patch(ctx, source.text, live.verify(&patch, extra_grants))
+}
+
+pub fn into_patch(ctx: &mut Ctx, ast: Program) -> Result<Patch, Failure> {
+    match ast.kind {
+        FileKind::Patch(p) => Ok(p),
+        FileKind::Program(_) => Err(file_kind_error(ctx, &ast, "patch")),
+    }
 }
 
 pub fn checked_patch(ctx: &mut Ctx, source: String, mut outcome: PatchOutcome) -> Result<Verified, Failure> {

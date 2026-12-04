@@ -702,7 +702,8 @@ fn append_bounded(bytes: &mut Vec<u8>, part: &[u8], limit: usize) -> bool {
     true
 }
 
-fn encode_frame(value: &impl Serialize, limit: usize) -> Result<Vec<u8>, WireError> {
+/// Encode one complete NDJSON record, counting the terminating LF against the byte limit.
+pub fn encode_frame(value: &impl Serialize, limit: usize) -> Result<Vec<u8>, WireError> {
     struct Frame {
         bytes: Vec<u8>,
         limit: usize,
