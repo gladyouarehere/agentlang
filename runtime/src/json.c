@@ -1,5 +1,6 @@
 #include "agentlang_json.h"
 
+#include <fenv.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -187,19 +188,41 @@ bool al_json_u64(al_json_t *w, uint64_t value) {
     return write_value(w, text, (size_t)n);
 }
 
+static bool float_roundtrips(const char *text, double value, bool single) {
+    double roundtrip = single ? strtof(text, NULL) : strtod(text, NULL);
+    return memcmp(&roundtrip, &value, sizeof(value)) == 0;
+}
+
 static bool write_float(al_json_t *w, double value, bool single) {
     if (isnan(value)) return al_json_string(w, "NaN");
     if (isinf(value)) return al_json_string(w, value < 0 ? "-Infinity" : "Infinity");
-    char text[32];
-    for (int digits = single ? 6 : 15; digits <= (single ? 9 : 17); ++digits) {
-        int n = snprintf(text, sizeof(text), "%.*g", digits, value);
-        if (n < 0 || (size_t)n >= sizeof(text)) return writer_fail(w);
-        double roundtrip = single ? strtof(text, NULL) : strtod(text, NULL);
-        if (memcmp(&roundtrip, &value, sizeof(value)) == 0) {
-            return write_value(w, text, (size_t)n);
+    if (value == 0) return signbit(value) ? write_value(w, "-0", 2) : write_value(w, "0", 1);
+    bool power_of_two = frexp(fabs(value), &(int){0}) == 0.5;
+    char text[2][32];
+    int lo = 1, hi = single ? 9 : 17, best = 0;
+    unsigned slot = 0;
+    while (lo <= hi) {
+        int digits = (lo + hi) / 2;
+        int n = snprintf(text[slot], sizeof(text[slot]), "%.*g", digits, value);
+        if (n < 0 || (size_t)n >= sizeof(text[slot])) return writer_fail(w);
+        bool matches = float_roundtrips(text[slot], value, single);
+        // A power of two can round back from farther away on the side away from zero.
+        if (!matches && power_of_two) {
+            int mode = fegetround();
+            if (mode < 0 || fesetround(value < 0 ? FE_DOWNWARD : FE_UPWARD)) return writer_fail(w);
+            n = snprintf(text[slot], sizeof(text[slot]), "%.*g", digits, value);
+            if (fesetround(mode) || n < 0 || (size_t)n >= sizeof(text[slot])) return writer_fail(w);
+            matches = float_roundtrips(text[slot], value, single);
+        }
+        if (matches) {
+            best = n;
+            slot ^= 1;
+            hi = digits - 1;
+        } else {
+            lo = digits + 1;
         }
     }
-    return writer_fail(w);
+    return best ? write_value(w, text[slot ^ 1], (size_t)best) : writer_fail(w);
 }
 
 bool al_json_f32(al_json_t *w, float value) { return write_float(w, value, true); }

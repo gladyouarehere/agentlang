@@ -36,7 +36,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { HEX = 64, MAX_RECORD = AL_JSON_MAX_INPUT - 1, MAX_SOURCE = 512 * 1024 };
+enum { HEX = 64, MAX_RECORD = AL_JSON_MAX_INPUT - 1 };
 
 /* ==== Records =============================================================== */
 
@@ -763,7 +763,7 @@ static jresult_t uncertain(al_store_t *s)
 /* Appends one record and syncs (DESIGN.md §7.8 "Publication"). J_VETO: the
  * record is definitely absent. J_UNCERTAIN: it may survive; the writer and the
  * service stop. */
-static jresult_t journal_append(al_store_t *s, al_json_t *rec, al_host_error_t *err)
+static jresult_t journal_append(al_store_t *s, const al_json_t *rec, al_host_error_t *err)
 {
     if (s->broken) {
         writer_stopped(err);
@@ -1095,6 +1095,8 @@ static bool store_publish_fault_restore(void *user, al_host_t *host, const void 
 static bool store_load_state(void *user, al_host_t *host, al_host_recovery_t *rec, al_host_error_t *err);
 static uint64_t store_first_gen(void *user, al_host_t *host);
 static void store_on_event(void *user, al_host_t *host, const al_host_event_t *ev);
+static bool store_prepare_exec(void *user, al_host_t *host, const al_host_history_entry_t *e,
+                               al_json_t *record, al_host_error_t *err);
 
 /* The stored artifact of commit r, verified against its digest. */
 static char *artifact_check(const al_store_t *s, const record_t *r, al_host_error_t *err)
@@ -1267,6 +1269,7 @@ al_store_t *al_store_open(const al_store_options_t *opts, al_host_config_t *cfg,
     cfg->store.fault_restore = store_fault_restore;
     cfg->store.publish_fault_restore = store_publish_fault_restore;
     cfg->store.history_summary = store_history_summary;
+    cfg->store.prepare_exec = store_prepare_exec;
     cfg->store.user = s;
     free(cell);
     free(stored);
@@ -1987,7 +1990,7 @@ static bool store_publish_fault_restore(void *user, al_host_t *host, const void 
 
 /* publish: the event's success reply waits for this record; report a failure
  * there instead of only warning. */
-static void append_event(al_store_t *s, al_json_t *j, al_host_error_t *publish)
+static void append_event(al_store_t *s, const al_json_t *j, al_host_error_t *publish)
 {
     al_host_error_t err;
     al_host_error_init(&err);
@@ -1996,36 +1999,51 @@ static void append_event(al_store_t *s, al_json_t *j, al_host_error_t *publish)
     else if (!publish) warn_stderr("history record", &err);
 }
 
+static bool encode_entry(al_json_t *j, al_store_t *s, al_host_t *host, const char *type,
+                         const al_host_history_entry_t *e)
+{
+    bool ok = rec_begin(j, s->next_seq, type, e->timestamp_ms ? e->timestamp_ms : wall_ms()) &&
+              kv_opt_u64(j, "gen", e->has_gen, e->gen) && kv_str(j, "ir_hash", e->ir_hash) &&
+              kv_str(j, "state_type_hash", e->state_type_hash[0] ? e->state_type_hash : NULL) &&
+              kv_str(j, "kind", e->kind) && kv_opt_u64(j, "parent_gen", e->has_parent, e->parent_gen) &&
+              kv_str(j, "status", e->status) && kv_str(j, "note", e->note ? e->note : "");
+    if (ok && e->mode) ok = kv_str(j, "mode", e->mode) && kv_u64(j, "target_gen", e->target_gen);
+    if (ok && e->mode && strcmp(e->mode, "snapshot") == 0) ok = kv_u64(j, "discarded_ticks", e->discarded_ticks);
+    if (ok && (strcmp(e->kind, "patch") == 0 || strcmp(e->kind, "rollback") == 0))
+        ok = kv_u64(j, "probation_ticks", e->probation_ticks) && kv_bool(j, "migrated", e->migrated);
+    if (ok && e->grant) {
+        ok = al_json_key(j, "grant") && al_json_array_begin(j);
+        for (const char *g = e->grant; ok && *g;) {
+            size_t n = strcspn(g, ",");
+            ok = al_json_string_n(j, g, n);
+            g += n + (g[n] == ',');
+        }
+        ok = ok && al_json_array_end(j);
+    }
+    if (ok && e->source) ok = kv_str(j, "source", e->source);
+    if (ok && e->error) ok = kv_str(j, "error", e->error);
+    if (ok && e->fault.present) ok = al_json_key(j, "fault") && al_host_fault_write(j, &e->fault);
+    return ok && kv_u64(j, "tick", al_host_tick_count(host)) && al_json_object_end(j);
+}
+
+static bool store_prepare_exec(void *user, al_host_t *host, const al_host_history_entry_t *e,
+                               al_json_t *record, al_host_error_t *err)
+{
+    if (strnlen(e->source, MAX_RECORD + 1) <= MAX_RECORD) {
+        if (!encode_entry(record, user, host, "exec", e))
+            return failf(err, "E_OOM", "cannot encode the exec record");
+        if (al_json_size(record) <= MAX_RECORD) return true;
+    }
+    failf(err, "E_STORE_WRITE", "the encoded exec record exceeds the %u-byte journal limit", (unsigned)MAX_RECORD);
+    al_host_error_u64(err, "max_record_bytes", MAX_RECORD);
+    return false;
+}
+
 static void journal_entry(al_store_t *s, al_host_t *host, const char *type, const al_host_history_entry_t *e,
                           al_host_error_t *publish)
 {
     al_json_t j = {0};
-    bool ok = rec_begin(&j, s->next_seq, type, e->timestamp_ms ? e->timestamp_ms : wall_ms()) &&
-              kv_opt_u64(&j, "gen", e->has_gen, e->gen) && kv_str(&j, "ir_hash", e->ir_hash) &&
-              kv_str(&j, "state_type_hash", e->state_type_hash[0] ? e->state_type_hash : NULL) &&
-              kv_str(&j, "kind", e->kind) && kv_opt_u64(&j, "parent_gen", e->has_parent, e->parent_gen) &&
-              kv_str(&j, "status", e->status) && kv_str(&j, "note", e->note ? e->note : "");
-    if (ok && e->mode) ok = kv_str(&j, "mode", e->mode) && kv_u64(&j, "target_gen", e->target_gen);
-    if (ok && e->mode && strcmp(e->mode, "snapshot") == 0) ok = kv_u64(&j, "discarded_ticks", e->discarded_ticks);
-    if (ok && (strcmp(e->kind, "patch") == 0 || strcmp(e->kind, "rollback") == 0))
-        ok = kv_u64(&j, "probation_ticks", e->probation_ticks) && kv_bool(&j, "migrated", e->migrated);
-    if (ok && e->grant) {
-        ok = al_json_key(&j, "grant") && al_json_array_begin(&j);
-        for (const char *g = e->grant; ok && *g;) {
-            size_t n = strcspn(g, ",");
-            ok = al_json_string_n(&j, g, n);
-            g += n + (g[n] == ',');
-        }
-        ok = ok && al_json_array_end(&j);
-    }
-    if (ok && e->source) {
-        size_t n = strlen(e->source);
-        ok = al_json_key(&j, "source") && al_json_string_n(&j, e->source, n > MAX_SOURCE ? MAX_SOURCE : n);
-        if (ok && n > MAX_SOURCE) ok = kv_bool(&j, "source_truncated", true);
-    }
-    if (ok && e->error) ok = kv_str(&j, "error", e->error);
-    if (ok && e->fault.present) ok = al_json_key(&j, "fault") && al_host_fault_write(&j, &e->fault);
-    ok = ok && kv_u64(&j, "tick", al_host_tick_count(host)) && al_json_object_end(&j);
+    bool ok = encode_entry(&j, s, host, type, e);
     if (ok) append_event(s, &j, publish);
     else if (publish) failf(publish, "E_OOM", "cannot encode the %s record", type);
     al_json_destroy(&j);
@@ -2045,7 +2063,8 @@ static void store_on_event(void *user, al_host_t *host, const al_host_event_t *e
             s->mutated = true;
         }
         /* Commits are written once, by the terminal participant; supersession is derived. */
-        if (exec || attempt) journal_entry(s, host, exec ? "exec" : "attempt", e, ev->publish);
+        if (ev->journal_record) append_event(s, ev->journal_record, ev->publish);
+        else if (exec || attempt) journal_entry(s, host, exec ? "exec" : "attempt", e, ev->publish);
     } else if (ev->kind == AL_HOST_EV_STATUS && ev->status == AL_HOST_PARKED && ev->fault) {
         s->mutated = true;
         al_json_t j = {0};
@@ -2210,6 +2229,8 @@ bool al_store_report(const al_store_t *s, al_json_t *j)
         if (ok && al_json_parse(&doc, r->line, strlen(r->line), NULL)) {
             const al_json_value_t *src = al_json_get(&doc, al_json_root(&doc), "source");
             if (src) ok = al_json_key(j, "source") && copy_json(j, &doc, src);
+            const al_json_value_t *truncated = al_json_get(&doc, al_json_root(&doc), "source_truncated");
+            if (ok && truncated) ok = al_json_key(j, "source_truncated") && copy_json(j, &doc, truncated);
             al_json_doc_destroy(&doc);
         }
         ok = ok && al_json_object_end(j);
