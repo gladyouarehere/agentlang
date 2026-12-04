@@ -19,7 +19,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-c10e10](.tickets/tk-c10e10.md) | open | low | idea | &#91;v0.2&#93; Host self-upgrade via checkpoint + re-exec |  |
 | [tk-ef6eae](.tickets/tk-ef6eae.md) | open | low | idea | &#91;v0.2&#93; Language: payload-carrying enums &#38; full pattern matching |  |
 | [tk-f05561](.tickets/tk-f05561.md) | open | low | idea | &#91;v0.2&#93; Deterministic record/replay &#38; shadow probation |  |
-| [tk-69f0da](.tickets/tk-69f0da.md) | open | low | task | Spec: state the unit of the history entry timestamp (DESIGN.md §7.6, §8.2) |  |
 
 ## Closed tickets
 
@@ -100,3 +99,4 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-dab552](.tickets/tk-dab552.md) | done | medium | task | Tests: ABI header descriptor layouts, include allow-list and &#95;Noreturn placement (v0.1 audit, round 2) |  |
 | [tk-35cb33](.tickets/tk-35cb33.md) | done | low | bug | Remove the unneeded mut in compiler/crates/al-cli/tests/cli.rs |  |
 | [tk-dcffa5](.tickets/tk-dcffa5.md) | done | low | bug | test&#95;guard: test&#95;fast&#95;path CPU-time bound fails under ASan on a loaded machine |  |
+| [tk-69f0da](.tickets/tk-69f0da.md) | done | low | task | Spec: state the unit of the history entry timestamp (DESIGN.md §7.6, §8.2) |  |
