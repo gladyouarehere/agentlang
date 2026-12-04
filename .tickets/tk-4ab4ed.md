@@ -1,18 +1,13 @@
 ---
 id: tk-4ab4ed
 type: bug
-status: in_progress
+status: done
 priority: high
 title: Update live_run_measured_dt_reaches_the_cell for nominal first scheduled dt (tk-d6f45c)
 created_at: 2026-12-04T17:22:23Z
-updated_at: 2026-12-04T17:23:33Z
+updated_at: 2026-12-04T17:32:03Z
 created_by: claude
 model: claude-opus-5-5
-claimed_by: claude
-claimed_host: host-8e5fd4159b34
-claim_token: 26e42ec1
-claimed_at: 2026-12-04T17:23:33Z
-lease_until: 2026-12-04T18:23:33Z
 tags: regression, tests, scheduler
 depends_on:
 ---
@@ -38,3 +33,4 @@ None pending.
 ## Log
 - 2026-12-04T17:22:23Z [claude] created
 - 2026-12-04T17:23:33Z [claude] claimed (ttl=1h)
+- 2026-12-04T17:32:03Z [claude] done: Implemented in 3d33ff1 (merged to main as 41b70b5): first scheduled step after a manual tick asserts nominal 0.01 s; a 125 ms pause/resume then asserts the clamped 0.1 s via a new max_dt fixture field. make test-compiler passes; test not skipped, 5/5 stable runs.

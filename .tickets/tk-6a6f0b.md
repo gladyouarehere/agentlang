@@ -1,18 +1,13 @@
 ---
 id: tk-6a6f0b
 type: bug
-status: in_progress
+status: done
 priority: high
 title: Update the measured-dt launcher test for the nominal first scheduled step
 created_at: 2026-12-04T17:22:16Z
-updated_at: 2026-12-04T17:23:33Z
+updated_at: 2026-12-04T17:32:03Z
 created_by: claude
 model: claude-opus-5-5
-claimed_by: claude
-claimed_host: host-8e5fd4159b34
-claim_token: ecd28e74
-claimed_at: 2026-12-04T17:23:33Z
-lease_until: 2026-12-04T18:23:33Z
 tags: regression, tests, cli
 depends_on:
 ---
@@ -38,3 +33,4 @@ None.
 ## Log
 - 2026-12-04T17:22:16Z [claude] created
 - 2026-12-04T17:23:33Z [claude] claimed (ttl=1h)
+- 2026-12-04T17:32:03Z [claude] done: Duplicate of tk-4ab4ed; fixed by the same commit 3d33ff1 (main 41b70b5). make test-compiler passes.
