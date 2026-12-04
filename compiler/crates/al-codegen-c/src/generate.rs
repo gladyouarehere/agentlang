@@ -151,8 +151,13 @@ pub(crate) fn generate_unit(ir: &ProgramIr, opts: &GenOptions, patch: Option<&Pa
     };
     let (init, init_site) = hook("init").ok_or_else(|| internal("cell has no init"))?;
     let (step, step_site) = hook("step").ok_or_else(|| internal("cell has no step"))?;
-    writeln!(hooks, "static void al_g_init(al_ctx_t *ctx, void *state_out)\n{{\n{}    {init}(ctx, ({state_c} *)state_out);\n}}\n",
-        entry_check(init_site)).unwrap();
+    write!(hooks, "static void al_g_init(al_ctx_t *ctx, void *state_out)\n{{\n{}", entry_check(init_site)).unwrap();
+    if ct.is_aggregate(&state_ty) {
+        writeln!(hooks, "    {init}(ctx, ({state_c} *)state_out);").unwrap();
+    } else {
+        writeln!(hooks, "    *({state_c} *)state_out = {init}(ctx);").unwrap();
+    }
+    hooks.push_str("}\n\n");
     writeln!(hooks, "static void al_g_step(al_ctx_t *ctx, void *state, double dt)\n{{\n{}    {step}(ctx, ({state_c} *)state, dt);\n}}\n",
         entry_check(step_site)).unwrap();
     checked.extend(["al_g_init".to_string(), "al_g_step".to_string()]);
