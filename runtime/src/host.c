@@ -1489,7 +1489,7 @@ static bool restore_on_fault(al_host_t *host)
         if (start_rollback(host, &t, target, true, &err) &&
             run_trial(host, &t, &err, &old_gen, &new_gen))
             return true;
-        if (host->stopped) return true;
+        if (host->stopped) return false;
     }
     return host->cfg.store.fault_restore && host->cfg.store.fault_restore(host->cfg.store.user, host);
 }
@@ -1510,7 +1510,7 @@ static void steady_fault(al_host_t *host, const al_host_fault_t *f, bool debug)
     } else if (host->cfg.on_fault == AL_ON_FAULT_EXIT) {
         park(host);
         request_exit(host, AL_HOST_EXIT_FAULT);
-    } else if (!restore_on_fault(host)) {
+    } else if (!restore_on_fault(host) && !host->stopped) {
         park(host);
     }
 }
@@ -2287,6 +2287,8 @@ bool al_host_replace_state(al_host_t *h, void *state, al_domain_t *domain, al_ho
         al_host_error_set(err, "E_BAD_REQUEST", "the replacement state is not valid");
         return false;
     }
+    if (h->cfg.store.publish_fault_restore &&
+        !h->cfg.store.publish_fault_restore(h->cfg.store.user, h, state, err)) return false;
     uint64_t tick = h->live.tick;
     inst_free(&h->live);
     h->live = (inst_t){.state = state, .domain = domain, .tick = tick};

@@ -1773,15 +1773,20 @@ static void expect_original_step_fault(al_host_t *h)
     drop(&r);
 }
 
+static void fault_restore_at_tick_13(session_t *se, const char *store)
+{
+    open_ok(se, store, &(launch_t){.cell = "unit_cell", .restore_on_fault = true});
+    ticks(se->h, 5);
+    CHECK(checkpoint_ok(se->h, 5) == 3);
+    ticks(se->h, 8);
+    CHECK(state_i64(se->h, "amount") == 17 && al_host_tick_count(se->h) == 13);
+}
+
 static void test_fault_restore(void)
 {
     path_t store = new_dir("fault-restore");
     session_t se;
-    open_ok(&se, store.p, &(launch_t){.cell = "unit_cell", .restore_on_fault = true});
-    ticks(se.h, 5);
-    CHECK(checkpoint_ok(se.h, 5) == 3);
-    ticks(se.h, 8);
-    CHECK(state_i64(se.h, "amount") == 17 && al_host_tick_count(se.h) == 13);
+    fault_restore_at_tick_13(&se, store.p);
     ticks(se.h, 1); /* the step traps at 17 */
     CHECK(al_host_status(se.h) == AL_HOST_RUNNING && state_i64(se.h, "amount") == 9);
     CHECK(al_host_tick_count(se.h) == 13);
@@ -1815,6 +1820,53 @@ static void test_fault_restore(void)
     r = journal_rec(parked.p, -1);
     EXPECT(r, is_str(&r, "reason", "shutdown") && num(&r, "tick") == 13 && num(&r, "seq") == 4);
     drop(&r);
+}
+
+static void test_fault_restore_publication(void)
+{
+    const struct {
+        const char *point;
+        int mode;
+        uint64_t restart_tick; /* zero for a definite veto */
+    } cases[] = {
+        {"checkpoint.write", AL_STORE_FAIL, 0},
+        {"journal.append", AL_STORE_FAIL, 0},
+        {"journal.append", AL_STORE_FAIL_AFTER, 13},
+        {"journal.sync", AL_STORE_FAIL, 13},
+        {"journal.sync", AL_STORE_FAIL, 5},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        path_t store = new_dir("fault-restore-publication");
+        session_t se;
+        fault_restore_at_tick_13(&se, store.p);
+        arm(cases[i].point, cases[i].mode, 0);
+        ticks(se.h, 1);
+        CHECK(!armed_left() && al_host_tick_count(se.h) == 13 && al_host_generation(se.h) == 1);
+
+        if (!cases[i].restart_tick) {
+            CHECK(!al_host_should_exit(se.h, NULL) && al_host_status(se.h) == AL_HOST_PARKED);
+            CHECK(state_i64(se.h, "amount") == 17);
+            expect_original_step_fault(se.h);
+            CHECK(records_where(store.p, "checkpoint", NULL, 0) == 1 && !exists(ckpt(store.p, 4)));
+            close_session(&se);
+            continue;
+        }
+
+        int status = -1;
+        CHECK(al_host_should_exit(se.h, &status) && status == AL_HOST_EXIT_FAULT);
+        reply_t r = call(se.h, "checkpoint", NULL);
+        expect_error(&r, "E_SHUTTING_DOWN");
+        drop(&r);
+        ticks(se.h, 1);
+        CHECK(al_host_tick_count(se.h) == 13);
+        close_session(&se);
+        CHECK(journal_count(store.p) == 4 && exists(ckpt(store.p, 4)));
+        if (cases[i].restart_tick == 5) drop_last_line(store.p);
+        open_ok(&se, store.p, &(launch_t){.restore = true});
+        CHECK(state_i64(se.h, "amount") == 9);
+        CHECK(al_host_tick_count(se.h) == cases[i].restart_tick);
+        close_session(&se);
+    }
 }
 
 /* ---- 15. The agentlang-host extension (last: its options are process-wide) -------------- */
@@ -3262,6 +3314,7 @@ static void *cell_main(void *arg)
         {"lineage_broken", test_lineage_broken}, {"checkpoint_fallback", test_checkpoint_fallback},
         {"retention", test_retention}, {"restore_twice", test_restore_twice},
         {"fault_restore", test_fault_restore},
+        {"fault_restore_publication", test_fault_restore_publication},
         {"store_identity", test_store_identity}, {"store_preappend", test_store_preappend},
         {"store_torn_corrupt", test_store_torn_corrupt}, {"store_uncertain", test_store_uncertain},
         {"shutdown_veto", test_shutdown_veto},
