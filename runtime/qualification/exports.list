@@ -1,0 +1,3 @@
+{
+    memcpy; memmove; memset; memcmp; __stack_chk_fail;
+};

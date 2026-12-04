@@ -1,53 +1,95 @@
 # Native-service stack qualification (DESIGN §§6, 7.4 / A28)
 
-**No production host profile is admitted.** `agentlang-host <cell.so>` exits 1 with `E_TARGET_UNSUPPORTED` (`details.reason = native_stack_unqualified`) before loading a DSO, creating a socket, starting a cell thread, or running an extension. `--print-platform` still works. The rejection is not a statement that 256 KiB was exceeded: a finite upper bound was not established. A larger pthread stack, a small `.su` frame, or a successful stress test cannot establish it.
+A production `agentlang-host` loads a cell only if a record written by `check.py` qualifies **this executable and the shared objects loaded now**. The record must give every native service a finite stack bound proven from machine code, within **H = 256 KiB**; the guard's dispatch to the first wrapper must fit **F = 256 KiB**. Otherwise the host exits 1 with `E_TARGET_UNSUPPORTED` before loading a DSO, creating a socket, starting a cell thread or running an extension. `--print-platform` always works.
 
-## Reproduce the decision
+| `details.reason` | Meaning |
+|---|---|
+| `native_stack_unqualified` | No record next to the executable (`<exe>.profile`). |
+| `profile_mismatch` | The record names another host build ID, or a loaded object (by basename and build ID) differs, is missing or is extra. |
+| `profile_incomplete` | A service this host offers has no bound, or the record lists an unknown service. |
+| `profile_over_budget` | A bound exceeds its limit, or the record was checked against another H. |
+| `profile_malformed` | Unknown format or unreadable line. |
+| `profile_binding` | `memcpy`, `memmove`, `memset`, `memcmp` or `__stack_chk_fail` does not resolve, in the global scope, to the host's qualified definition. |
 
-From the repository root on x86-64 Linux, with Python 3, GNU make/binutils, `ldd`, GCC and Clang:
+There is no compiled-in bound and no override. `profile.c` holds only the admission check.
+
+## Admitted profiles
+
+SysV AMD64 Linux, glibc 2.44 (Arch), `-std=c17 -O2 -pthread -Wl,-z,now -Wl,--build-id=sha1`, uninstrumented:
+
+| Profile | Host build ID (reproducible) | Largest service | `dispatch` (≤ F) |
+|---|---|---:|---:|
+| GCC 16.2.1 release | `6c1a510a85918c2c7b1bbe7b4ff7c459594a1a6f` | `dispatch_trap` 656 B | 560 B |
+| Clang 23.1.3 release | `57a871d8fd098c1a689c96dcf64fa45c52d74d54` | `dispatch_trap` 592 B | 496 B |
+
+Loaded objects pinned by both records: libc `d320029ad1a23be2f4bce117fd321cbd23a2014b`, libm `0bfcc0196d8a6c5c136f692de4532583239a5dae`, loader `c609e8ec75de304410d3c69f79d96c7bd4d4fdf8`. These IDs pin the evidence; they are not an allow-list. A rebuild with other code or flags, or an upgraded shared object, has another build ID, so it is refused until `make` requalifies it.
+
+**ASan+UBSan profiles are unsupported** (GCC and Clang). The sanitizer runtimes intercept the compiler services, and those builds do not define them in the host. Instrumented profiles need their own proof; sanitizer runs never qualify a release binary or the reverse.
+
+## How a profile is qualified
+
+`make -C runtime` links the host and then runs:
 
 ```sh
-LC_ALL=C python3 runtime/qualification/check.py > host-stack.json
-# Exit 1: at least one profile is unsupported. Inspect the evidence, not just the status.
-jq 'map_values({code, error, host_build_id, bind_now, paths_bytes})' host-stack.json
-jq '."gcc-release".reachable.al_log_str' host-stack.json
+python3 qualification/check.py --host build/agentlang-host --record build/agentlang-host.profile \
+    > build/agentlang-host.evidence.json
 ```
 
-The script makes four clean builds of the **production** executable, not the fixture host. It records compiler, target, every compilation/link command, ELF and loaded library build IDs, `DF_BIND_NOW`, and the closure of native calls down to the first unreviewed target. Run on a trusted build machine (the inspection executes `ldd` and `--print-platform`). `error` means the inspection itself failed, not a measured rejection. The script does not change admission.
+If the checker rejects the host, the build still succeeds. The record is then absent, so the host refuses cells, and `make test` checks that refusal instead of the positive tests. `make test` prints which case applies. To regenerate the evidence for all four profiles from clean builds, run `LC_ALL=C python3 qualification/check.py` with no arguments; it exits 1 because the instrumented profiles are unsupported. Run it on a trusted build machine, because it executes `ldd` and `--print-platform`.
 
-`paths_bytes` is per entry, not a sum of unrelated paths. The checker joins the `.su` from each actual object to the final executable's disassembly. It can bound simple static functions with direct calls/jumps and no explicit or implicit stack manipulation other than call/return. It charges the compiler frame plus 128 B red zone and 16 B call/alignment allowance at **every** level, taking the maximum child. A cycle, unrecognized instruction, missing callee, indirect transfer, or unreviewed dynamic frame yields `null`, never zero. In particular a PLT symbol name or a DSO build ID alone is not a bound for the selected machine code. Rejection needs only one unresolved reachable service; it does not require guessing what lies beyond it.
+### Services
 
-## Linked profiles inspected
+The roots are:
 
-SysV AMD64, glibc 2.44, GCC 16.2.1 / Clang 23.1.3. Release: strict C17, `-O2 -pthread`. Instrumented: same baseline plus `-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1`. All hosts bind their own PLT eagerly with `-Wl,-z,now`; bundle loading separately uses `RTLD_NOW`. This removes lazy binding of the host's imports, not arbitrary libc/provider call edges.
+- every function of the `al_host_api_t` table as `host.c` wires it (`trap`, `safepoint`, `arena_*`);
+- every platform import;
+- the compiler services a generated object may call directly;
+- the dispatcher. `dispatch` runs from `al_guard_run`'s sampled frame (its `%rbp`, the `__builtin_frame_address`) through `call_init`/`call_step`/`call_inv`/`call_migrate`/`call_destroy` to the entry of the cell's wrapper. `dispatch_trap` covers the trap that the dispatcher's own stack check can take.
 
-| Profile | Example final host build ID | `al_guard_run` own frame | `al_log_str` own frame | Whole host vs H = 262144 B |
-|---|---|---:|---:|---|
-| GCC release | `17324817b1127cb57d00d6b2e93c98ad65b5290b` | 432 B | 8 B | Unsupported |
-| Clang release | `9c538a0cce28ddac855217c3c8481651a0afb124` | 360 B | 0 B | Unsupported |
-| GCC ASan+UBSan | `89c0e0affb383dcfbd2ec7732b474dd476dce38b` | 576 B | 160 B | Unsupported |
-| Clang ASan+UBSan | `a82a2214cfd84ecbf324760b7a1fe831f102e4f6` | 696 B | 40 B | Unsupported |
+`check.py` also scans `src/*.c` for the entries passed to `al_host_run_guarded`/`invoke`/`al_guard_run`. Any entry not in `DISPATCH` is an unknown edge and rejects the profile.
 
-Common dependencies: libc `d320029ad1a23be2f4bce117fd321cbd23a2014b`, libm `0bfcc0196d8a6c5c136f692de4532583239a5dae`, loader `c609e8ec75de304410d3c69f79d96c7bd4d4fdf8`. GCC instrumented: libasan `b8a4241051a1621937fdc46e867ba7ecb56d96ea`, libubsan `92c7a5e3280fcfa1e0425bbd4b31f0ac22cb02ca`. Clang's statically linked compiler-rt is part of the host build ID. The JSON includes the other loaded libraries. Build IDs are evidence for these builds, **not an allow-list**.
+### Bound from machine code
 
-## Service paths and reasons
+`check.py` disassembles the final executable and every object that `ldd` lists. It then interprets `%rsp` (and `%rbp`, while it is a frame pointer) abstractly over every path of each service:
 
-| Entry on the cell thread | Final path or missing proof |
+- It models `push`/`pop`, `call`/`ret`, `leave`, `sub|add $imm,%rsp`, `lea d(%rsp|%rbp),%rsp` and `mov %rbp,%rsp`. A call costs its return address plus the callee's bound.
+- A direct jump continues at the same depth, including tail calls and `.cold` parts. A jump into another object is a tail call and must happen at depth 0.
+- PLT calls are resolved the way the dynamic linker resolves them: the requested symbol version, the executable first, then the libraries in load order.
+- Every function is charged the full 128 B red zone below its deepest `%rsp`. An access more than 128 B below `%rsp` is rejected.
+
+No bound (`null`, never zero) results from any of the following:
+
+- an indirect call or jump;
+- an IFUNC or IRELATIVE target;
+- a cycle, or a depth that does not converge;
+- any other write to `%rsp`, or an unmodelled implicit stack instruction (`enter`, `int`, …);
+- a `ret` with bytes left on the stack;
+- an unresolved import, or code that falls off the end of a section.
+
+Compiler `.su` files are not used.
+
+To make every service boundable, the cell-reachable paths no longer reach unboundable code:
+
+| Path | Now |
 |---|---|
-| Guard dispatch → first checked wrapper | `al_guard_run` sets the landing point, samples the dispatcher, then calls `call_entry` and the descriptor's init, step, invariant, migrate or destroy wrapper. This edge must fit F to the wrapper's **sample**, not just to its entry address. The scan conservatively includes the whole dispatcher, including recovery after cell return. |
-| Stack-check failure, trap, safepoint | Inline `al_stack_check` calls `ctx->api->trap`; `al_guard_safepoint` can call the same `al_guard_trap`. The final edge reaches `siglongjmp` (or its sanitizer interceptor). Bounding just the libc leaf on an execution without cleanup is insufficient. |
-| Arena init / free slot | `api_arena_init → al_arena_init_in`, `api_arena_free → al_arena_free_in`. Bounds for **each** release path: GCC 304 B, Clang 288 B. Freeing a slot does not free its backing allocation. Sanitized paths require separate review. |
-| Arena destroy / allocate / clone shape | `al_arena_destroy_in → al_domain_free`; growth/shape copy through `copy_storage → al_domain_alloc → al_domain_realloc`; copies and cleanup reach allocator, memory functions or the OOM trap. No bound for the full selected libc or instrumented allocator. |
-| Clock | `al_clock_now_ns → clock_gettime`, including libc/vDSO selection and the trap on failure. The binary's eager binding does not pin the vDSO implementation across kernels. |
-| Log `str`, `i64`, `f64` | Both release binaries tail-jump through writable `log_sink`. GCC instrumentation calls indirectly; Clang instrumentation checks the function type and jumps indirectly. Even fixing the sink to `stderr_sink` leaves `flockfile/fwrite/fputc/funlockfile`; numeric providers also call `snprintf`. An unchecked callback cannot be assumed bounded or non-reentrant. |
-| `sqrt`, `floor`, `ceil` × `f32`, `f64` | Compiler- and input-dependent inline and libm paths. For example `al_sqrt_f32` can call `sqrtf@plt`; Clang release also delegates `floorf` and `ceilf`. A common fast-path instruction is not proof of the fallback. |
-| Direct compiler services | `memcpy`, `memmove`, `memset`, `memcmp`, `__stack_chk_fail` are allowed imports of generated objects. Need selected libc/IFUNC implementations and failure paths, not a bound on the PLT entry. |
-| Instrumentation | ASan stack allocation, access reports, non-return hooks/interceptors and UBSan handlers appear in service bodies; they are callees, not part of the source frame size. Neither sanitizer results nor bounds transfer between profiles. |
+| Log `str`/`i64`/`f64` | Appends a typed record to a 64 KiB thread-local buffer. `al_host_run_guarded` formats the records and delivers them to the sink after the activation, also after a trap. Overflow is counted and reported once. |
+| Clock | Reads a published `CLOCK_MONOTONIC` value; no vDSO on the cell stack. It is refreshed before each activation and at each watchdog wake while the activation runs: every ≤ 1 ms once the watchdog has seen the activation, which takes up to one idle period (≤ 10 ms). |
+| `floor`/`ceil` | Pure C on the IEEE representation. `sqrt` compiles to `sqrtss`/`sqrtsd` (`-fno-math-errno`). |
+| Domain allocator | Each block is its own anonymous mapping: only libc `mmap`/`munmap`, which are bounded from libc's machine code. |
+| `memcpy`, `memmove`, `memset`, `memcmp`, `__stack_chk_fail` | Defined and exported by the host (`services.c`, `exports.list`). Bundles bind to them, not to libc IFUNC choices. A smashed canary in a guarded activation is a tier-2 SIGABRT fault of that activation. |
+| Dispatcher | Its stack check calls `al_guard_trap` directly. One entry function per descriptor function replaces the `switch`, whose jump table hid the edge into the cell. |
+| Trap | `al_guard_trap` → glibc `siglongjmp`, bounded from libc's machine code with the reviewed facts below. |
 
-The RPC thread's JSON formatting, watchdog thread and pre-entry bundle verification are not cell-stack service paths. `tests/test_guard.c` checks actual mapping and reserve behavior; it does not qualify H. The production refusal precedes cell-thread creation, so no artificial stack-size flag is needed to exercise it.
+### Reviewed facts
 
-## Admission and integration tests
+The interpretation cannot derive three facts in glibc's `siglongjmp`. Each is recorded in `REVIEWED` for the libc build `d320029a…`; in any other build the edge stays unresolved and the profile is rejected.
 
-`profile.c` records the lack of a finite reviewed bound. There is no runtime override. Do **not** substitute a finite global number: the first positive admission must match the actual host, providers, loaded library versions and dispatch/IFUNC choices, and reject mismatches (tk-53b022). Checking the generated object's F in the compiler does not discharge H.
+1. **`0x3e30d`, not taken.** The branch to `sigprocmask` runs only if the jump buffer saved the signal mask. `al_guard_run` arms its landing with `sigsetjmp(landing, 0)`, and that landing is the only buffer the closure jumps to.
+2. **`0x96a89`, dead call.** `__pthread_cleanup_upto` calls the cancellation cleanup handlers of the frames the jump discards. Those frames are cell code (no libc access) and services of this closure. The checker verifies that the closure reaches none of the cleanup-registration entry points (`CLEANUP`).
+3. **`0x3e44c`, nonlocal exit.** `__longjmp` loads the `%rsp` of the landing frame, which is shallower than every running service. Nothing below the current `%rsp` is used afterwards.
 
-`make -C runtime test` tests production refusal on a valid fixture and production `--print-platform`. It also builds `build/tests/fixture-host` for the pre-existing RPC behavior tests, with the same runtime services and guard. This executable omits production profile admission and is **only a native test harness**, not a supported host. Do not distribute it or point CLI/E2E acceptance at it. A positive production live-cell test requires an admitted profile.
+### What the record does not cover
+
+- **Identity, not integrity.** A build ID identifies a build; it does not detect tampering. The executable, its record and the system libraries are trusted like any installed binary.
+- **Signals on the cell thread.** Every signal with a handler is either blocked (`SIGINT`/`SIGTERM`) or delivered on the alternate stack (`SA_ONSTACK`, the guard's tier-2 backstop), so no signal frame lands on the cell stack. A new handler must keep that property.
+- **Instrumentation and other platforms.** These need their own proof. The fixture executable `build/tests/fixture-host` skips admission. It is a native test harness only, used by `make test` where no profile is admitted; never point the CLI or E2E acceptance at it.

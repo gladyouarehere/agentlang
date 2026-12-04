@@ -32,6 +32,9 @@ void al_guard_run(al_guard_t *guard, al_guard_fn fn, void *arg,
                   uint32_t deadline_ms, al_guard_result_t *out);
 _Noreturn void al_guard_trap(al_ctx_t *ctx, uint32_t code, uint32_t site);
 void al_guard_safepoint(al_ctx_t *ctx, uint32_t site);
+/* __stack_chk_fail of the production host: leaves an armed activation on this
+ * thread as a tier-2 SIGABRT fault; returns when none is armed here. */
+void al_guard_stack_smash(void);
 /* May be called from other threads until destroy starts. */
 bool al_guard_request(al_guard_t *guard, uint32_t poll_flags);
 void al_guard_set_grace(al_guard_t *guard, uint32_t ms);

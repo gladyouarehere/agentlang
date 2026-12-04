@@ -647,33 +647,52 @@ void al_host_run_guarded(al_host_t *host, al_domain_t *domain, const al_fnptr_t 
     if (out->kind == AL_GUARD_SIGNAL || out->tainted) host->tainted = true;
 }
 
-enum { CALL_INIT, CALL_STEP, CALL_INV, CALL_MIGRATE, CALL_DESTROY };
 typedef struct call {
     const al_cell_descriptor_t *d;
-    int what;
     void *state;
     const void *input; /* invariants and migration read this state */
     double dt;
     int32_t violated;
 } call_t;
 
-static void call_entry(al_ctx_t *ctx, void *arg)
+/* One dispatch entry per descriptor function, with no switch: the qualified
+ * native closure (runtime/qualification/check.py) bounds each entry's frame up
+ * to its indirect call into the cell, and a jump table would hide that edge. */
+static void call_init(al_ctx_t *ctx, void *arg)
 {
     call_t *c = arg;
-    switch (c->what) {
-    case CALL_INIT: c->d->init(ctx, c->state); break;
-    case CALL_STEP: c->d->step(ctx, c->state, c->dt); break;
-    case CALL_INV: c->violated = c->d->check_invariants(ctx, c->input); break;
-    case CALL_MIGRATE: c->d->migrate(ctx, c->input, c->state); break;
-    case CALL_DESTROY: c->d->destroy(ctx, c->state); break;
-    }
+    c->d->init(ctx, c->state);
 }
 
-static void invoke(al_host_t *host, const code_t *code, al_domain_t *domain, call_t *c,
-                   uint32_t deadline_ms, al_guard_result_t *r)
+static void call_step(al_ctx_t *ctx, void *arg)
+{
+    call_t *c = arg;
+    c->d->step(ctx, c->state, c->dt);
+}
+
+static void call_inv(al_ctx_t *ctx, void *arg)
+{
+    call_t *c = arg;
+    c->violated = c->d->check_invariants(ctx, c->input);
+}
+
+static void call_migrate(al_ctx_t *ctx, void *arg)
+{
+    call_t *c = arg;
+    c->d->migrate(ctx, c->input, c->state);
+}
+
+static void call_destroy(al_ctx_t *ctx, void *arg)
+{
+    call_t *c = arg;
+    c->d->destroy(ctx, c->state);
+}
+
+static void invoke(al_host_t *host, const code_t *code, al_domain_t *domain, al_guard_fn entry,
+                   call_t *c, uint32_t deadline_ms, al_guard_result_t *r)
 {
     c->d = code->d;
-    al_host_run_guarded(host, domain, code->imports, call_entry, c, deadline_ms, r);
+    al_host_run_guarded(host, domain, code->imports, entry, c, deadline_ms, r);
 }
 
 /* ==== State instances ======================================================= */
@@ -781,9 +800,9 @@ bool al_host_check_invariants(al_host_t *host, const al_cell_descriptor_t *d,
         d = host->active.code->d;
         imports = host->active.code->imports;
     }
-    call_t c = {.d = d, .what = CALL_INV, .input = state};
+    call_t c = {.d = d, .input = state};
     al_guard_result_t r;
-    al_host_run_guarded(host, domain, imports, call_entry, &c, deadline_ms, &r);
+    al_host_run_guarded(host, domain, imports, call_inv, &c, deadline_ms, &r);
     if (r.kind == AL_GUARD_OK && c.violated < 0) return true;
     int32_t index;
     if (r.kind != AL_GUARD_OK) {
@@ -1000,9 +1019,9 @@ static void step_timing(al_host_t *host, uint64_t elapsed)
 static void run_step(al_host_t *host, const code_t *code, inst_t *inst, double dt,
                      uint32_t deadline_ms, al_guard_result_t *r)
 {
-    call_t c = {.what = CALL_STEP, .state = inst->state, .dt = dt};
+    call_t c = {.state = inst->state, .dt = dt};
     host->prev_step_start = now_ns();
-    invoke(host, code, inst->domain, &c, deadline_ms, r);
+    invoke(host, code, inst->domain, call_step, &c, deadline_ms, r);
     step_timing(host, r->elapsed_ns);
     if (r->kind == AL_GUARD_OK) inst->tick++;
 }
@@ -1209,9 +1228,9 @@ static bool run_migrate(al_host_t *host, const al_cell_descriptor_t *d, const al
         al_host_error_set(err, "E_OOM", "cannot allocate the candidate state");
         return false;
     }
-    call_t c = {.d = d, .what = CALL_MIGRATE, .state = out->state, .input = old_state};
+    call_t c = {.d = d, .state = out->state, .input = old_state};
     al_guard_result_t r;
-    al_host_run_guarded(host, out->domain, imports, call_entry, &c, deadline_ms, &r);
+    al_host_run_guarded(host, out->domain, imports, call_migrate, &c, deadline_ms, &r);
     if (r.kind == AL_GUARD_OK) return true;
     al_host_fault_describe(host, d->trap_sites, d->trap_site_count, &r, "migrate", &err->fault);
     bool timeout = al_host_fault_is_timeout(&err->fault);
@@ -1496,9 +1515,9 @@ static void orderly_shutdown(al_host_t *host)
     if (host->cfg.store.before_destroy) host->cfg.store.before_destroy(host->cfg.store.user, host);
     const al_cell_descriptor_t *d = host->active.code->d;
     if (host->status == AL_HOST_PARKED || !d->destroy) return;
-    call_t c = {.what = CALL_DESTROY, .state = host->live.state};
+    call_t c = {.state = host->live.state};
     al_guard_result_t r;
-    invoke(host, host->active.code, host->live.domain, &c, host->cfg.step_deadline_ms, &r);
+    invoke(host, host->active.code, host->live.domain, call_destroy, &c, host->cfg.step_deadline_ms, &r);
     if (r.kind != AL_GUARD_OK)
         al_host_fault_describe(host, d->trap_sites, d->trap_site_count, &r, "destroy", &host->last_fault);
 }
@@ -2246,9 +2265,9 @@ static bool start_fresh(al_host_t *host, code_t *code, al_host_error_t *err)
         al_host_error_set(err, "E_OOM", "cannot allocate the initial state");
         return false;
     }
-    call_t c = {.what = CALL_INIT, .state = live.state};
+    call_t c = {.state = live.state};
     al_guard_result_t r;
-    invoke(host, code, live.domain, &c, host->cfg.step_deadline_ms, &r);
+    invoke(host, code, live.domain, call_init, &c, host->cfg.step_deadline_ms, &r);
     if (r.kind != AL_GUARD_OK) {
         al_host_fault_describe(host, d->trap_sites, d->trap_site_count, &r, "init", &err->fault);
         al_host_error_set(err, "E_INIT_FAILED", "init %s",

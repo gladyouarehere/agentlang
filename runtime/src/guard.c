@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "agentlang_guard.h"
 #include "agentlang_host_base.h"
+#include "agentlang_platform.h"
 
 #include <pthread.h>
 #include <setjmp.h>
@@ -15,6 +16,8 @@
 /* Watchdog period: a quarter of the latest deadline, within these bounds. */
 #define WATCH_MIN_NS (NS_PER_MS / 4)
 #define WATCH_MAX_NS (10 * NS_PER_MS)
+/* While an activation runs, the published cell clock is refreshed this often. */
+#define CLOCK_REFRESH_NS NS_PER_MS
 
 struct al_guard {
     al_ctx_t *ctx;
@@ -28,7 +31,7 @@ struct al_guard {
     stack_t alt, previous_alt;
     sigjmp_buf landing;
     sigset_t interrupted_mask;
-    volatile sig_atomic_t signo, forced;
+    volatile sig_atomic_t signo, forced, smashed;
     uint32_t code, site;
 };
 
@@ -136,6 +139,10 @@ static void *watch(void *arg)
     al_guard_t *g = arg;
     while (!atomic_load(&g->stop)) {
         uint64_t wait = atomic_load_explicit(&g->period, memory_order_relaxed);
+        if (atomic_load(&g->epoch) & 1) {
+            al_platform_clock_refresh();
+            if (wait > CLOCK_REFRESH_NS) wait = CLOCK_REFRESH_NS;
+        }
         if (atomic_load(&g->deadline)) {
             pthread_mutex_lock(&g->delivery);
             uint64_t deadline = atomic_load(&g->deadline);
@@ -248,6 +255,17 @@ _Noreturn void al_guard_trap(al_ctx_t *ctx, uint32_t code, uint32_t site)
     siglongjmp(g->landing, 1);
 }
 
+void al_guard_stack_smash(void)
+{
+    al_guard_t *g = atomic_load(&owner);
+    if (!g || !atomic_exchange(&g->jump_ready, false)) return;
+    /* No signal was delivered, so the thread's mask needs no restoring. */
+    g->signo = SIGABRT;
+    g->smashed = 1;
+    atomic_store(&tainted, true);
+    siglongjmp(g->landing, 1);
+}
+
 void al_guard_safepoint(al_ctx_t *ctx, uint32_t site)
 {
     uint32_t flags = atomic_exchange(&ctx->poll, 0);
@@ -260,7 +278,8 @@ void al_guard_run(al_guard_t *g, al_guard_fn fn, void *arg, uint32_t deadline_ms
 {
     uint64_t start = now_ns();
     uint64_t epoch = atomic_load(&g->epoch) + 1;
-    g->signo = g->forced = 0;
+    al_platform_clock_refresh();
+    g->signo = g->forced = g->smashed = 0;
     g->code = g->site = 0;
     g->escalate_at = 0;
     if (deadline_ms) {
@@ -273,11 +292,14 @@ void al_guard_run(al_guard_t *g, al_guard_fn fn, void *arg, uint32_t deadline_ms
         atomic_store(&g->deadline, deadline_ms ? start + NS_PER_MS * deadline_ms : 0);
         atomic_store(&g->ctx->poll, 0);
         atomic_store(&g->epoch, epoch);
-        al_stack_check(g->ctx, AL_GUARD_DISPATCH_SITE);
+        /* al_stack_check, with a direct call: the dispatcher's trap edge is
+         * part of the qualified native closure. */
+        if ((uintptr_t)__builtin_frame_address(0) < g->ctx->stack_limit)
+            al_guard_trap(g->ctx, AL_TRAP_STACK_OVERFLOW, AL_GUARD_DISPATCH_SITE);
         fn(g->ctx, arg);
         atomic_store(&g->jump_ready, false);
     }
-    if (g->signo) pthread_sigmask(SIG_SETMASK, &g->interrupted_mask, NULL);
+    if (g->signo && !g->smashed) pthread_sigmask(SIG_SETMASK, &g->interrupted_mask, NULL);
     pthread_mutex_lock(&g->delivery);
     atomic_store(&g->epoch, epoch + 1);
     atomic_store(&g->deadline, 0);

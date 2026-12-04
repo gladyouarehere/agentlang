@@ -24,20 +24,33 @@ tests := $(patsubst %.c,$(BUILD)/%,$(test_sources))
 fixtures := $(patsubst %.c,$(BUILD)/%.so,$(wildcard tests/fixtures/*.c))
 objects := $(rt_objects) $(host:$(BUILD)/agentlang-host=$(BUILD)/src/main.o) \
            $(patsubst %.c,$(BUILD)/%.o,$(tool_sources) $(test_sources))
-objects += $(BUILD)/qualification/profile.o $(BUILD)/tests/fixture-main.o
+objects += $(BUILD)/qualification/profile.o $(BUILD)/qualification/services.o $(BUILD)/tests/fixture-main.o
+
+# Only the uninstrumented production host defines and exports the compiler
+# services that bundles bind to (qualification/services.c); sanitizer runtimes
+# intercept the same symbols. Its admission record comes from check.py.
+loop_patterns := $(shell $(CC) -Werror -fno-tree-loop-distribute-patterns -x c -c -o /dev/null /dev/null \
+                   2>/dev/null && echo -fno-tree-loop-distribute-patterns)
+$(BUILD)/qualification/services.o: object_cflags := -ffreestanding -fno-builtin -fno-stack-protector $(loop_patterns)
+host_services := $(if $(SANITIZE),,$(BUILD)/qualification/services.o)
+host_exports := $(if $(SANITIZE),,-Wl,--dynamic-list=qualification/exports.list)
+profile := $(if $(and $(host),$(if $(SANITIZE),,y)),$(BUILD)/agentlang-host.profile)
 
 .PHONY: all test asan check-compilers clean
-all: $(archive) $(host) $(tools)
+all: $(archive) $(host) $(tools) $(profile)
 
 test: all $(tests) $(fixtures) $(fixture_host)
 	@set -e; \
 	export AGENTLANG_BUILD_DIR='$(abspath $(BUILD))' AGENTLANG_HOST='$(abspath $(host))'; \
+	export AGENTLANG_HOST_QUALIFIED='$(if $(wildcard $(profile)),1,0)'; \
+	echo "production host profile: $(if $(wildcard $(profile)),qualified ($(profile)),NOT qualified: the production host refuses cells)"; \
 	for test in $(tests); do echo "$$test"; "$$test"; done
 	@set -e; \
 	actual=$$(mktemp); \
 	trap 'rm -f "$$actual"' EXIT; \
 	"$(BUILD)/tools/print_platform" > "$$actual"; \
 	cmp platform/base.alplatform.json "$$actual"
+	@if command -v python3 >/dev/null 2>&1; then cd qualification && python3 -m unittest -q test_check; fi
 
 asan:
 	$(MAKE) BUILD=build/asan SANITIZE='$(san_flags)' test
@@ -56,14 +69,26 @@ $(archive): $(rt_objects) $(wildcard src) Makefile
 	$(AR) rcs $@ $(rt_objects)
 
 # Cell-reachable providers: sqrt must compile to an instruction, not a libm call.
-$(BUILD)/src/platform.o: provider_cflags := -fno-math-errno
+$(BUILD)/src/platform.o: object_cflags := -fno-math-errno
 $(BUILD)/%.o: %.c Makefile
 	@mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) -Iinclude $(CFLAGS) $(strict_cflags) $(provider_cflags) -pthread $(SANITIZE) -MMD -MP -c $< -o $@
+	$(CC) $(CPPFLAGS) -Iinclude $(CFLAGS) $(strict_cflags) -pthread $(SANITIZE) $(object_cflags) -MMD -MP -c $< -o $@
 
 ifneq ($(host),)
-$(host): $(BUILD)/src/main.o $(archive) $(BUILD)/qualification/profile.o
-	$(CC) $(LDFLAGS) $(SANITIZE) -Wl,-z,now -o $@ $^ $(LDLIBS) $(runtime_libs)
+$(host): $(BUILD)/src/main.o $(archive) $(BUILD)/qualification/profile.o $(host_services) qualification/exports.list
+	$(CC) $(LDFLAGS) $(SANITIZE) -Wl,-z,now -Wl,--build-id=sha1 $(host_exports) -o $@ $(filter %.o %.a,$^) $(LDLIBS) $(runtime_libs)
+
+# The record pins the qualified bounds to this executable and the objects it
+# loads. Without one (check.py found no finite bound within H, or python3 or
+# binutils are missing) the host refuses every cell; the build itself succeeds.
+ifneq ($(profile),)
+$(profile): $(host) qualification/check.py
+	@if python3 qualification/check.py --host $(host) --record $@ > $(BUILD)/agentlang-host.evidence.json; then \
+		echo "qualified $(host): $(BUILD)/agentlang-host.evidence.json"; \
+	else \
+		echo "warning: $(host) is NOT qualified; see $(BUILD)/agentlang-host.evidence.json" >&2; \
+	fi
+endif
 
 # Native fixture integration tests are not evidence for a shipped profile.
 $(BUILD)/tests/fixture-main.o: src/main.c Makefile

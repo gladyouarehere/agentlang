@@ -1106,13 +1106,14 @@ static void schedule_failure(const char *dir, bool migration)
     host_t h;
     paused41(&h, dir);
     const char *fixture = migration ? "rpc_counter_migspin" : "rpc_counter_p999";
-    const char *a_ir = migration ? IR_MIGSPIN : IR_P999, *marker = migration ? "rpc-migspin" : "rpc-p999";
+    const char *a_ir = migration ? IR_MIGSPIN : IR_P999;
     char a[2048], b[2048];
     patch_req(a, sizeof(a), "A", fixture, a_ir, IR_C1, migration ? 0 : 1, 60000, NULL);
     patch_req(b, sizeof(b), "B", "cell_counter_v2", IR_C2, IR_C1, 0, 200, NULL);
     client_t ca = cl_open(h.socket), cr = cl_open(h.socket), cb = cl_open(h.socket);
     cl_sends(&ca, a);
-    CHECK(wait_marker(&h, marker, 1));
+    /* Logs reach stderr after the activation; ping shows the patch's code running. */
+    wait_ping(&h, 0, 1);
     cl_sends(&cr, "{\"v\":1,\"id\":\"R\",\"method\":\"state\"}\n");
     wait_ping(&h, 1, 0);
     cl_sends(&cb, b);
@@ -1121,6 +1122,8 @@ static void schedule_failure(const char *dir, bool migration)
 
     reply_t ra = cl_reply(&ca);
     EXPECT(ra, is_str(&ra, "id", "A") && jget(&ra, "error.details.fault"));
+    /* The interrupted activation's log record is delivered after it ends. */
+    CHECK(wait_marker(&h, migration ? "rpc-migspin" : "rpc-p999", 1));
     if (migration)
         EXPECT(ra, err_is(&ra, "E_MIGRATION_TRAP") && is_bool(&ra, "error.details.rolled_back", false) &&
                        is_str(&ra, "error.details.fault.trap", "TRAP_INTERRUPT") &&
@@ -1315,7 +1318,6 @@ static void test_busy(void)
     patch_req(req, sizeof(req), "claimed", "rpc_counter_p999", IR_P999, IR_C1, 1, 60000, ",\"timeout_ms\":1000");
     client_t c1 = cl_open(h.socket);
     cl_sends(&c1, req);
-    CHECK(wait_marker(&h, "rpc-p999", 1));
     wait_ping(&h, 0, 1100); /* running longer than its timeout */
     interrupt_hit(&h);
     r = cl_reply(&c1);
@@ -1328,7 +1330,7 @@ static void test_busy(void)
     patch_req(req, sizeof(req), "orphan", "rpc_counter_p999", IR_P999, IR_C1, 1, 60000, NULL);
     c1 = cl_open(h.socket);
     cl_sends(&c1, req);
-    CHECK(wait_marker(&h, "rpc-p999", 2));
+    wait_ping(&h, 0, 1);
     cl_close(&c1);
     interrupt_hit(&h);
     wait_ping(&h, 0, 0);
@@ -1445,14 +1447,152 @@ static void start_fails(const spawn_opts_t *o, int status, const char *code, con
     host_free(&h);
 }
 
+static bool host_qualified;
+static const char *production_host;
+
+static size_t exe_len;
+
+static char *read_all_binary(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    CHECK(f);
+    CHECK(fseek(f, 0, SEEK_END) == 0);
+    long n = ftell(f);
+    CHECK(n > 0 && fseek(f, 0, SEEK_SET) == 0);
+    char *buf = malloc((size_t)n);
+    CHECK(buf && fread(buf, 1, (size_t)n, f) == (size_t)n);
+    fclose(f);
+    exe_len = (size_t)n;
+    return buf;
+}
+
+/* Flip a byte of the build ID note whose hex text follows "host ". */
+static void change_build_id(char *exe, size_t len, const char *record)
+{
+    const char *hex = strstr(record, "\nhost ");
+    CHECK(hex);
+    hex += 6;
+    unsigned char id[64];
+    size_t n = 0;
+    while (n < sizeof(id) && sscanf(hex + 2 * n, "%2hhx", &id[n]) == 1) n++;
+    CHECK(n >= 8);
+    for (size_t i = 0; i + n <= len; i++) {
+        if (memcmp(exe + i, id, n) == 0) {
+            exe[i] ^= 1;
+            return;
+        }
+    }
+    FAIL("build ID not found in the host executable");
+}
+
+static char *read_all(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    CHECK(f);
+    static char buf[1 << 16];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    CHECK(!ferror(f) && n < sizeof(buf) - 1);
+    fclose(f);
+    buf[n] = '\0';
+    return strdup(buf);
+}
+
+static void write_all(const char *path, const char *bytes, size_t n, mode_t mode)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    CHECK(fd >= 0);
+    CHECK(write(fd, bytes, n) == (ssize_t)n);
+    CHECK(close(fd) == 0);
+}
+
+/* The record with the first line starting with `prefix` replaced (NULL:
+ * dropped), or with `line` appended when prefix is NULL. */
+static void write_record(const char *path, const char *record, const char *prefix, const char *line)
+{
+    char out[1 << 16];
+    size_t n = 0;
+    bool done = false;
+    for (const char *p = record; *p;) {
+        const char *end = strchr(p, '\n');
+        size_t len = end ? (size_t)(end - p) + 1 : strlen(p);
+        if (!done && prefix && strncmp(p, prefix, strlen(prefix)) == 0) {
+            done = true;
+            if (line) n += (size_t)snprintf(out + n, sizeof(out) - n, "%s\n", line);
+        } else {
+            CHECK(n + len < sizeof(out));
+            memcpy(out + n, p, len);
+            n += len;
+        }
+        p += len;
+    }
+    CHECK(done || !prefix);
+    if (!prefix) n += (size_t)snprintf(out + n, sizeof(out) - n, "%s\n", line);
+    write_all(path, out, n, 0600);
+}
+
+/* The admission check of the production host, on a copy next to an edited
+ * record: everything it refuses is refused before a cell is loaded or a
+ * socket created. */
 static void test_qualification(void)
 {
     char *dir = new_dir("unqualified");
     spawn_opts_t o = {.cell = "cell_counter_v1", .dir = dir};
+    if (!host_qualified) {
+        /* Instrumented or unqualified builds have no record. */
+        start_fails(&o, 1, "E_TARGET_UNSUPPORTED", "native_stack_unqualified");
+        CHECK(dir_entries(dir) == 0);
+        rmdir(dir);
+        free(dir);
+        return;
+    }
+    char record_path[1100], copy[1100], copy_record[1200];
+    snprintf(record_path, sizeof(record_path), "%s.profile", production_host);
+    char *record = read_all(record_path), *exe = read_all_binary(production_host);
+    char *bin = new_dir("admission");
+    snprintf(copy, sizeof(copy), "%s/agentlang-host", bin);
+    snprintf(copy_record, sizeof(copy_record), "%s.profile", copy);
+    write_all(copy, exe, exe_len, 0700);
+    host_bin = copy;
+
+    /* The unchanged copy is admitted: the identity is the build, not the path. */
+    write_all(copy_record, record, strlen(record), 0600);
+    host_t h;
+    start(&h, &o);
+    shutdown_host(&h);
+
+    CHECK(unlink(copy_record) == 0);
     start_fails(&o, 1, "E_TARGET_UNSUPPORTED", "native_stack_unqualified");
+    static const struct { const char *prefix, *line, *reason; } cases[] = {
+        {"host ", "host 0000000000000000000000000000000000000000", "profile_mismatch"},
+        {"object libc.so.6 ", "object libc.so.6 0000000000000000000000000000000000000000", "profile_mismatch"},
+        {"object libm.so.6 ", NULL, "profile_mismatch"},
+        {"service trap ", "service trap 262145", "profile_over_budget"},
+        {"service dispatch ", "service dispatch 262145", "profile_over_budget"},
+        {"service al_log_str ", NULL, "profile_incomplete"},
+        {NULL, "service al_unknown_service 8", "profile_incomplete"},
+        {"limit ", "limit 1048576", "profile_over_budget"},
+        {"agentlang-host-profile ", "agentlang-host-profile 2", "profile_malformed"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        write_record(copy_record, record, cases[i].prefix, cases[i].line);
+        start_fails(&o, 1, "E_TARGET_UNSUPPORTED", cases[i].reason);
+        CHECK(dir_entries(dir) == 0);
+    }
+    /* Another host build next to the same record. */
+    write_all(copy_record, record, strlen(record), 0600);
+    change_build_id(exe, exe_len, record);
+    write_all(copy, exe, exe_len, 0700);
+    start_fails(&o, 1, "E_TARGET_UNSUPPORTED", "profile_mismatch");
     CHECK(dir_entries(dir) == 0);
+
+    host_bin = production_host;
+    CHECK(unlink(copy_record) == 0 && unlink(copy) == 0);
+    rmdir(bin);
     rmdir(dir);
+    free(bin);
     free(dir);
+    free(record);
+    free(exe);
 }
 
 static void test_startup(void)
@@ -1640,7 +1780,9 @@ int main(void)
         snprintf(host_path, sizeof(host_path), "%s/agentlang-host", build_dir);
         host_bin = host_path;
     }
-    const char *production_host = host_bin;
+    production_host = host_bin;
+    const char *qualified = getenv("AGENTLANG_HOST_QUALIFIED");
+    host_qualified = qualified && strcmp(qualified, "1") == 0;
     char fixture_host[1024];
     snprintf(fixture_host, sizeof(fixture_host), "%s/tests/fixture-host", build_dir);
     const char *tmp = getenv("TMPDIR");
@@ -1656,7 +1798,9 @@ int main(void)
     const char *only = getenv("AL_TEST_RPC_ONLY");
     for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
         if (only && strcmp(only, tests[i].name) != 0) continue;
-        host_bin = tests[i].fn == test_qualification || tests[i].fn == test_platform
+        /* An admitted production host runs every integration test; the native
+         * test harness stands in only where no profile is admitted. */
+        host_bin = host_qualified || tests[i].fn == test_qualification || tests[i].fn == test_platform
                    ? production_host : fixture_host;
         tests[i].fn();
         fprintf(stderr, "  rpc: %s ok\n", tests[i].name);
