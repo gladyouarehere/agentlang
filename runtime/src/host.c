@@ -896,8 +896,17 @@ void al_host_stop_service(al_host_t *host)
     atomic_store(&host->exit_requested, true);
 }
 
+bool al_host_history_prepare_exec(al_host_t *host, al_host_history_entry_t *e,
+                                  al_json_t *record, al_host_error_t *err)
+{
+    const al_host_store_t *s = &host->cfg.store;
+    if (!s->prepare_exec) return true;
+    e->timestamp_ms = wall_ms();
+    return s->prepare_exec(s->user, host, e, record, err);
+}
+
 al_host_store_outcome_t al_host_history_publish(al_host_t *host, const al_host_history_entry_t *e,
-                                                al_host_error_t *err)
+                                                const al_json_t *record, al_host_error_t *err)
 {
     uint64_t next_seq = host->next_seq;
     size_t i = history_push(host, e, false);
@@ -906,7 +915,7 @@ al_host_store_outcome_t al_host_history_publish(al_host_t *host, const al_host_h
         return AL_HOST_STORE_VETO;
     }
     al_host_event_t ev = {.kind = AL_HOST_EV_HISTORY, .entry = &host->hist[i], .gen = host->hist[i].gen,
-                          .publish = err};
+                          .publish = err, .journal_record = al_json_data(record) ? record : NULL};
     for (uint32_t k = 0; k < host->cfg.observer_count && !err->code && !host->stopped; k++)
         if (host->cfg.observers[k].on_event)
             host->cfg.observers[k].on_event(host->cfg.observers[k].user, host, &ev);
