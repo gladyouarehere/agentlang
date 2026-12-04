@@ -2637,6 +2637,105 @@ static void test_retention(void)
     stop(&l);
 }
 
+/* Replaces the live counter state by a copy with one i64 field changed. */
+static void set_counter_i64(al_host_t *h, const char *field, int64_t value)
+{
+    const al_cell_descriptor_t *d = al_host_active_descriptor(h);
+    const al_type_desc_t *t = &d->types[d->state_type];
+    al_domain_t *domain = al_domain_create(0);
+    void *state = domain ? al_domain_alloc(domain, t->size, t->align) : NULL;
+    CHECK(state && al_reflect_clone(d->types, d->state_type, al_host_live_state(h), state, domain));
+    uint32_t i = 0;
+    while (i < t->count && strcmp(t->fields[i].name, field) != 0) i++;
+    CHECK(i < t->count);
+    memcpy((unsigned char *)state + t->fields[i].offset, &value, sizeof(value));
+    al_host_error_t err;
+    al_host_error_init(&err);
+    CHECK(al_host_replace_state(h, state, domain, &err));
+}
+
+/* Gen 1 at tick 2 (count 2), a full commit to gen 2, tick 3 (count 4), a snapshot:none
+ * commit to gen 3, tick 4 (count 7). */
+static live_host_t start_snapshot_gap(al_host_config_t *cfg)
+{
+    live_host_t l = start(cfg, "cell_counter_v1");
+    ticks(l.h, 2);
+    patch_ok(l.h, "cell_counter_v2", IR_C2, IR_C1, "\"probation_ticks\":0");
+    ticks(l.h, 1);
+    patch_ok(l.h, "cell_counter_v3", IR_C3, IR_C2, "\"probation_ticks\":0,\"snapshot\":\"none\"");
+    ticks(l.h, 1);
+    CHECK(al_host_generation(l.h) == 3 && al_host_tick_count(l.h) == 4 && state_i64(l.h, "count") == 7);
+    return l;
+}
+
+/* history.retention (§7.6): --snapshots N counts retained snapshots, not commits. A commit
+ * without a snapshot leaves a gap and evicts nothing (tk-73aac6). */
+static void test_snapshot_gap(void)
+{
+    al_host_config_t cfg;
+    config(&cfg);
+    CHECK(cfg.snapshots == 1);
+    live_host_t l = start_snapshot_gap(&cfg);
+    al_host_t *h = l.h;
+    reply_t r = inspect(h);
+    EXPECT(r, count(&r, "result.memory.snapshots") == 1 && num(&r, "result.memory.snapshots[0].gen") == 1);
+    EXPECT(r, num(&r, "result.memory.snapshots[0].tick") == 2);
+    EXPECT(r, num(&r, "result.history.ring[0].gen") == 1 && flag(&r, "result.history.ring[0].snapshot"));
+    EXPECT(r, num(&r, "result.history.ring[1].gen") == 2 && !flag(&r, "result.history.ring[1].snapshot"));
+    drop(&r);
+    char *before = state_text(h);
+    /* The default target is gen 2, which has no snapshot: no skip to gen 1. */
+    r = call(h, "rollback", "{\"mode\":\"snapshot\",\"probation_ticks\":0}");
+    expect_error(&r, "E_ROLLBACK_UNAVAILABLE");
+    EXPECT(r, num(&r, "error.details.generation") == 2);
+    drop(&r);
+    expect_untouched(h, before, 3, 0);
+    CHECK(al_host_tick_count(h) == 4);
+    free(before);
+    /* The older snapshot across the gap is restored by name. */
+    r = call(h, "rollback", "{\"mode\":\"snapshot\",\"generation\":1,\"probation_ticks\":0}");
+    expect_ok(&r);
+    EXPECT(r, num(&r, "result.new_gen") == 4 && num(&r, "result.target_gen") == 1);
+    EXPECT(r, num(&r, "result.discarded_ticks") == 2);
+    drop(&r);
+    CHECK(state_i64(h, "count") == 2 && al_host_tick_count(h) == 2);
+    r = inspect(h);
+    EXPECT(r, is_str(&r, "result.ir_hash", IR_C1));
+    /* The rollback commit retains the parent's state; with N = 1 it replaces gen 1's. */
+    EXPECT(r, count(&r, "result.memory.snapshots") == 1 && num(&r, "result.memory.snapshots[0].gen") == 3);
+    EXPECT(r, num(&r, "result.memory.snapshots[0].tick") == 4);
+    drop(&r);
+    stop(&l);
+
+    /* On-fault restore uses the newest retained snapshot, across the gap. */
+    reset_recorder();
+    config(&cfg);
+    cfg.on_fault = AL_ON_FAULT_RESTORE;
+    al_host_config_add_observer(&cfg, &recorder);
+    l = start_snapshot_gap(&cfg);
+    h = l.h;
+    set_counter_i64(h, "step_size", INT64_MAX); /* v3's step_size * 3 overflows */
+    ticks(h, 1);
+    r = inspect(h);
+    EXPECT(r, is_str(&r, "result.status", "running") && num(&r, "result.generation") == 4);
+    EXPECT(r, is_str(&r, "result.ir_hash", IR_C1) && num(&r, "result.tick") == 2);
+    EXPECT(r, is_str(&r, "result.last_fault.trap", "TRAP_INT_OVERFLOW"));
+    /* A trapped step does not advance the tick. */
+    EXPECT(r, num(&r, "result.last_fault.gen") == 3 && num(&r, "result.last_fault.tick") == 4);
+    /* The faulted state is dropped, so gen 1's snapshot stays and a repeated fault can recover. */
+    EXPECT(r, count(&r, "result.memory.snapshots") == 1 && num(&r, "result.memory.snapshots[0].gen") == 1);
+    drop(&r);
+    CHECK(state_i64(h, "count") == 2);
+    EXPECT_LAST(h, "rollback:active:4:-");
+    r = call(h, "history", NULL);
+    EXPECT(r, is_str(&r, "result.entries[3].note", "on-fault restore"));
+    EXPECT(r, is_str(&r, "result.entries[3].mode", "snapshot") && num(&r, "result.entries[3].target_gen") == 1);
+    drop(&r);
+    ticks(h, 1);
+    CHECK(state_i64(h, "count") == 3 && al_host_tick_count(h) == 3);
+    stop(&l);
+}
+
 /* history.rollback-code / history.rollback-snapshot (§7.6) */
 static void test_rollback_trials(void)
 {
@@ -3413,7 +3512,8 @@ static void *cell_main(void *arg)
         {"snapshot_option", test_snapshot_option}, {"candidate_invariants", test_candidate_invariants},
         {"probation_checks", test_probation_checks},
         {"candidate_fault_tick", test_candidate_fault_tick}, {"terminal_participant", test_terminal_participant},
-        {"retention", test_retention}, {"rollback_trials", test_rollback_trials},
+        {"retention", test_retention}, {"snapshot_gap", test_snapshot_gap},
+        {"rollback_trials", test_rollback_trials},
         {"reclaim_domains", test_reclaim_domains},
         {"store_veto_untouched", test_store_veto_untouched},
         {"history_timestamps", test_history_timestamps}, {"history_reserve", test_history_reserve},

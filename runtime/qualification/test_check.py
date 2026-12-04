@@ -122,6 +122,33 @@ class InterpretationTest(unittest.TestCase):
         with self.assertRaises(Unbounded):
             bound({'entry': ['push   %rbp', 'lea    (%rsp,%rax,1),%rbp', 'leave', 'ret']})
 
+    def test_stack_address_copies_use_the_current_red_zone(self):
+        for copy in ('mov    %rsp,%rdi', 'lea    0x8(%rsp),%rdi'):
+            with self.subTest(copy):
+                with self.assertRaisesRegex(Unbounded, 'below the stack pointer'):
+                    bound({'entry': [copy, 'mov    %rdi,%r12', 'mov    -0x200(%r12),%rax', 'ret']})
+        body = ['mov    %rsp,%r10', 'sub    $0x20,%r10', 'mov    -0x60(%r10),%rax', 'ret']
+        self.assertEqual(bound({'entry': body}), RED_ZONE)
+        body[2] = 'mov    -0x61(%r10),%rax'
+        with self.assertRaisesRegex(Unbounded, 'below the stack pointer'):
+            bound({'entry': body})
+        for access in ('mov    (%r10,%rcx),%rax', 'addr32 mov (%r10d),%eax'):
+            with self.subTest(access):
+                with self.assertRaisesRegex(Unbounded, 'stack address that cannot be proven'):
+                    bound({'entry': [body[0], access, 'ret']})
+
+    def test_callee_sees_a_stack_local_passed_in_a_register(self):
+        fns = {'entry': ['sub    $0x18,%rsp', 'lea    0x8(%rsp),%rdi', 'call   <leaf>',
+                         'mov    (%rax),%rcx', 'add    $0x18,%rsp', 'ret'],
+               'leaf': ['mov    %rdi,%rax', 'mov    (%rdi),%rdx', 'ret']}
+        self.assertEqual(bound(fns), 0x18 + 8 + RED_ZONE)
+        fns['leaf'][1] = 'mov    -0x200(%rdi),%rdx'
+        with self.assertRaisesRegex(Unbounded, 'below the stack pointer'):
+            bound(fns)
+        fns['leaf'][1] = 'lea    -0x90(%rdi),%rax'
+        with self.assertRaisesRegex(Unbounded, 'below the stack pointer'):
+            bound(fns)  # Fits the callee's red zone, but not the caller's.
+
     def test_calls_add_return_address_and_callee(self):
         fns = {'entry': ['sub    $0x18,%rsp', 'call   <leaf>', 'add    $0x18,%rsp', 'ret'],
                'leaf': ['push   %rbx', 'pop    %rbx', 'ret']}
