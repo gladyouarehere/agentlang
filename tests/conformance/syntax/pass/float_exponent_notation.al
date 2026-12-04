@@ -1,2 +1,2 @@
-//! expect: UNSPECIFIED Are uppercase E and explicit plus signs permitted in exponents?
+//! expect: ok
 fn number() -> f64 { return 1E+3; }

@@ -1,4 +1,4 @@
-//! expect: UNSPECIFIED Is the initial handles() slot bound the arena high watermark or its allocated capacity?
+//! expect-state: {"seen":1}
 //! ticks: 1
 
 struct State {
