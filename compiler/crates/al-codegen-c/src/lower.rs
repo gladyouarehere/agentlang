@@ -13,7 +13,7 @@ use std::fmt::Write;
 use al_ir::DropPlan;
 use al_syntax::{
     Arg, AssignOp, BinaryOp, Block, Else, Expr, ExprKind, ForIter, IntegerLiteral, MatchArm, Mode, Pattern, Radix,
-    Span, Stmt, StmtKind, UnaryOp,
+    Span, Stmt, StmtKind, Type, UnaryOp,
 };
 
 use crate::names;
@@ -135,6 +135,8 @@ pub struct MigrationLowering {
     pub conversions: BTreeMap<usize, usize>,
     /// The fields a spread fills, in target declaration order, with their conversions.
     pub field_conversions: BTreeMap<usize, Vec<(String, usize)>>,
+    /// The C type key of each base-program type named `Name#<hash>` in the body's written types.
+    pub old_types: BTreeMap<String, String>,
 }
 
 /// Lowers one function-like body. Units and migrations reuse it with their own parameters.
@@ -342,6 +344,30 @@ impl<'p, 'a> FnLower<'p, 'a> {
         }
     }
 
+    /// The type key of a written type. In a `migrate` body, `Name#<hash>` names a base-program type by
+    /// a possibly abbreviated hash (DESIGN.md §3, §4.9); it is respelled to the key of that type.
+    fn written(&mut self, t: &Type) -> String {
+        let spelled = al_ir::type_name(t);
+        let Some(conv) = self.migration else { return spelled };
+        let mut unresolved = None;
+        let key = crate::migrate::respell(&spelled, |ident, hash| match hash {
+            None => ident.into(),
+            Some(_) => conv.old_types.get(ident).cloned().unwrap_or_else(|| {
+                unresolved.get_or_insert_with(|| ident.to_string());
+                ident.into()
+            }),
+        });
+        if let Some(ident) = unresolved {
+            self.prog.fail(format!("old type {ident} of {spelled} is unresolved in {}", self.func));
+            return "i64".into();
+        }
+        if key != "str" && names::primitive_c(&key).is_none() && self.ct().try_layout(&key).is_none() {
+            self.prog.fail(format!("type {key} of a local in {} has no layout", self.func));
+            return "i64".into();
+        }
+        key
+    }
+
     fn drop_names(&mut self, names: &[String]) {
         for name in names {
             let b = self.lookup(name);
@@ -368,7 +394,7 @@ impl<'p, 'a> FnLower<'p, 'a> {
     fn stmt(&mut self, s: &Stmt) {
         match &s.kind {
             StmtKind::Let { name, ty, value, .. } => {
-                let ty = match ty { Some(t) => al_ir::type_name(t), None => self.ty(value) };
+                let ty = match ty { Some(t) => self.written(t), None => self.ty(value) };
                 let local = names::local(name);
                 if self.ct().is_aggregate(&ty) {
                     let c = self.c_ty(&ty);

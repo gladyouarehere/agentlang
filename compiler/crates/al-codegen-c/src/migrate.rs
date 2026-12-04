@@ -62,7 +62,7 @@ pub(crate) struct TypeSpace {
 /// A handle is nominal: `Handle<T>` is identified by the spelling of `T` alone (its type hash does
 /// not depend on `T`'s definition), so the old and new programs share every handle type. Names
 /// inside `Handle<…>` are therefore never passed to `name`; their hashes are dropped.
-fn respell(spelling: &str, mut name: impl FnMut(&str, Option<&str>) -> String) -> String {
+pub(crate) fn respell(spelling: &str, mut name: impl FnMut(&str, Option<&str>) -> String) -> String {
     let bytes = spelling.as_bytes();
     let mut out = String::with_capacity(spelling.len());
     let mut i = 0;
@@ -103,14 +103,18 @@ fn respell(spelling: &str, mut name: impl FnMut(&str, Option<&str>) -> String) -
     out
 }
 
+fn named(t: &TypeLayout) -> bool { matches!(t.kind.as_str(), "struct" | "enum") }
+
+/// The C type key of the base-program named type `name` with full hash `hash`: the new program's
+/// type of that name if it has the same full hash, otherwise `Name#<full hash>`.
+fn base_type_key(new: &TypeTable, name: &str, hash: &str) -> String {
+    if new.get(name).is_some_and(|t| named(t) && t.type_hash == hash) { name.into() } else { format!("{name}#{hash}") }
+}
+
 impl TypeSpace {
     pub fn new(part: &PatchPart, new: &TypeTable) -> Result<Self, CodegenError> {
         let base = &part.base.types;
-        let named = |t: &TypeLayout| matches!(t.kind.as_str(), "struct" | "enum");
-        // The key of a base-program named type.
-        let old_name = |name: &str, hash: &str| -> String {
-            if new.get(name).is_some_and(|t| named(t) && t.type_hash == hash) { name.into() } else { format!("{name}#{hash}") }
-        };
+        let old_name = |name: &str, hash: &str| base_type_key(new, name, hash);
         // A spelling of the base program (no hashes) → key.
         let qualify = |s: &str| respell(s, |ident, _| match base.get(ident) {
             Some(t) if named(t) => old_name(ident, &t.type_hash),
@@ -434,7 +438,11 @@ impl<'s, 'p, 'a> Emitter<'s, 'p, 'a> {
         if slots.len() != types.len() { return Err(internal("a migrate body's expression types do not match its expressions")); }
         let callees: BTreeMap<String, Callee> = self.prog.callees.clone();
         let func = self.label(n);
-        let conv = MigrationLowering { conversions: checked.conversions.clone(), field_conversions: checked.field_conversions.clone() };
+        // Qualified mentions in written types (a `let` annotation) carry the hash as written, possibly
+        // abbreviated; the checker resolved each to the base type's full identity.
+        let old_types = checked.old_types.iter().map(|(name, hash)| (name.clone(), base_type_key(self.prog.ct.table, name, hash))).collect();
+        let conv = MigrationLowering { conversions: checked.conversions.clone(), field_conversions: checked.field_conversions.clone(),
+            old_types };
         let (old_key, _) = self.space.steps[n].clone();
         let (old_c, new_c) = self.c_pair(n);
         let mut sub = Program { ct: self.prog.ct, source: self.part.patch_source, slots, expr_types: types, callees,

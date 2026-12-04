@@ -771,3 +771,158 @@ fn derived_arena_conversion_and_its_trap_sites() {
     }
     assert!(seen, "no quota separated the old state from the converted one");
 }
+
+// ----- annotated migration locals (ticket tk-4ad2a8) -------------------------------------------------
+
+const MODES: &str = "\
+enum Mode {
+    Idle,
+    Run,
+}
+
+struct S {
+    mode: Mode,
+    n: i64,
+}
+
+cell modes {
+    state: S;
+    caps: [];
+}
+
+fn modes.init() -> S {
+    return S { mode: Mode::Run, n: 0 };
+}
+
+fn modes.step(inout s: S, dt: f64) -> void {
+    s.n = s.n + 1;
+}
+";
+
+/// The old `Mode` gains a variant: its layout key differs from the new `Mode`'s.
+const MODES_CHANGED: &str = "\
+patch modes base #{{ir_hash}} {
+    enum Mode {
+        Idle,
+        Run,
+        Halt,
+    }
+
+    struct S {
+        mode: Mode,
+        n: i64,
+        runs: i64,
+    }
+
+    migrate S#{{type_hash:S}} -> S (old) {
+        let m: Mode#{{h8:Mode}} = old.mode;
+        let pair: [Mode#{{h8:Mode}}; 2] = [m; 2];
+        let o: Option<Mode#{{h8:Mode}}> = Some(pair[1]);
+        let mut runs: i64 = 0;
+        match pair[0] {
+            Mode#{{h8:Mode}}::Run => {
+                runs = runs + 1;
+            },
+            _ => {
+            },
+        }
+        match o {
+            Some(x) => {
+                match x {
+                    Mode#{{h8:Mode}}::Run => {
+                        runs = runs + 10;
+                    },
+                    _ => {
+                    },
+                }
+            },
+            None => {
+            },
+        }
+        return S { mode: migrate(in m), runs: runs, ..old };
+    }
+
+    fn modes.init() -> S {
+        return S { mode: Mode::Halt, n: 0, runs: 0 };
+    }
+}
+";
+
+/// `Mode` is unchanged: the old type named by the annotation is the new type.
+const MODES_SHARED: &str = "\
+patch modes base #{{ir_hash}} {
+    struct S {
+        mode: Mode,
+        n: i64,
+        runs: i64,
+    }
+
+    migrate S#{{type_hash:S}} -> S (old) {
+        let m: Mode#{{h8:Mode}} = old.mode;
+        let o: Option<Mode#{{h8:Mode}}> = Some(m);
+        let mut runs: i64 = 0;
+        match o {
+            Some(x) => {
+                match x {
+                    Mode#{{h8:Mode}}::Run => {
+                        runs = 7;
+                    },
+                    _ => {
+                    },
+                }
+            },
+            None => {
+            },
+        }
+        return S { mode: m, runs: runs, ..old };
+    }
+
+    fn modes.init() -> S {
+        return S { mode: Mode::Idle, n: 0, runs: 0 };
+    }
+}
+";
+
+/// Substitutes `{{h8:Name}}` with the eight-digit abbreviation of the base type's hash.
+fn abbreviated(live: &Live, template: &str) -> String {
+    let mut source = template.to_string();
+    while let Some((_, rest)) = source.split_once("{{h8:") {
+        let (name, _) = rest.split_once("}}").expect("unclosed abbreviated hash template");
+        source = source.replace(&format!("{{{{h8:{name}}}}}"), &live.ir.types[name].type_hash[..8]);
+    }
+    source
+}
+
+#[test]
+fn migration_locals_annotated_with_an_abbreviated_old_hash_build_and_run() {
+    let live = live(MODES);
+    let mode_hash = live.ir.types["Mode"].type_hash.clone();
+
+    let built = patch(&live, &abbreviated(&live, MODES_CHANGED));
+    let c = &built.report.generated.c_source;
+    let old_mode = format!("al_o_Mode_{}", &mode_hash[..8]);
+    assert!(c.contains(&format!("{old_mode} v_m")), "the local has the old C type\n{c}");
+    for sanitize in [false, true] {
+        let out = apply(&live, 3, &[(with_request(&built.params, json!({"probation_ticks": 1})), 0)], sanitize);
+        let p = &out["patches"][0];
+        assert_eq!(p["reply"]["ok"], true, "{p}");
+        assert_eq!(p["state"]["result"]["value"], json!({"mode": "Run", "n": 4, "runs": 11}), "{p}");
+        assert_eq!(p["old_digest_before"], p["old_digest_after"]);
+    }
+
+    let built = patch(&live, &abbreviated(&live, MODES_SHARED));
+    let c = &built.report.generated.c_source;
+    assert!(!c.contains("al_o_Mode_"), "an unchanged old type shares the new C type\n{c}");
+    assert!(c.contains("al_t_Mode v_m"), "{c}");
+    let out = apply(&live, 2, &[(with_request(&built.params, json!({"probation_ticks": 0})), 0)], true);
+    let p = &out["patches"][0];
+    assert_eq!(p["reply"]["ok"], true, "{p}");
+    assert_eq!(p["state"]["result"]["value"], json!({"mode": "Run", "n": 2, "runs": 7}), "{p}");
+
+    // A prefix that does not match the base type remains a verifier error.
+    let wrong = if mode_hash.starts_with("deadbeef") { "deadbeee" } else { "deadbeef" };
+    let source = live.template(&MODES_CHANGED.replace("let m: Mode#{{h8:Mode}}", &format!("let m: Mode#{wrong}")));
+    let source = abbreviated(&live, &source);
+    let outcome = live.verify(&source, &[]);
+    assert!(outcome.diagnostics.iter().any(|d| d.code == "E_PATCH_HASH_MISMATCH"), "{:?}", outcome.diagnostics);
+}
