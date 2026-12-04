@@ -77,7 +77,6 @@ struct Ctx {
 
 const STORE: Ctx = Ctx { in_place: true, consume: true };
 const OPERAND: Ctx = Ctx { in_place: false, consume: false };
-const BORROWED: Ctx = Ctx { in_place: false, consume: true };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
@@ -1380,7 +1379,9 @@ impl<'a> Body<'a> {
                 }
                 Mode::In => {
                     self.in_str = wanted == Some(Ty::Str);
-                    let ty = self.value(&arg.value, wanted.as_ref(), BORROWED);
+                    // Even a literal needs an addressable slot for a non-place borrow.
+                    let ty = self.value(&arg.value, wanted.as_ref(), STORE);
+                    self.temp(&ty);
                     self.in_str = false;
                     ty
                 }

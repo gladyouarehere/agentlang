@@ -235,6 +235,20 @@ fn at_limit(left: [u8; 16384], right: [u8; 16384]) -> u8 {{
 }
 
 #[test]
+fn borrowed_literal_needs_frame_storage_but_a_place_does_not() {
+    let diagnostics = check(r#"
+fn read(in x: u8) -> u8 { return x; }
+fn fits(_pad: [u8; 65535]) -> u8 { return read(in 0u8); }
+fn existing(pad: [u8; 65536]) -> u8 { return read(in pad[0]); }
+fn exceeds(_pad: [u8; 65536]) -> u8 { return read(in 0u8); }
+"#);
+    let errs = errors(&diagnostics);
+    let [error] = errs.as_slice() else { panic!("{diagnostics:?}") };
+    assert_eq!(error.code, "E_FRAME_TOO_LARGE");
+    assert_eq!(error.details, serde_json::json!({"function":"exceeds", "size":65537, "limit":65536}));
+}
+
+#[test]
 fn fix_texts_are_the_expected_edits() {
     let fixed = |snippet: &str| apply(snippet, errors(&check(snippet))[0]);
     assert!(fixed(NEGATIVE[0].0).contains("x + cast<u8>(y)"));
