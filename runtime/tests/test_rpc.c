@@ -1445,6 +1445,16 @@ static void start_fails(const spawn_opts_t *o, int status, const char *code, con
     host_free(&h);
 }
 
+static void test_qualification(void)
+{
+    char *dir = new_dir("unqualified");
+    spawn_opts_t o = {.cell = "cell_counter_v1", .dir = dir};
+    start_fails(&o, 1, "E_TARGET_UNSUPPORTED", "native_stack_unqualified");
+    CHECK(dir_entries(dir) == 0);
+    rmdir(dir);
+    free(dir);
+}
+
 static void test_startup(void)
 {
     char *real = new_dir("real"), link_path[600];
@@ -1630,11 +1640,15 @@ int main(void)
         snprintf(host_path, sizeof(host_path), "%s/agentlang-host", build_dir);
         host_bin = host_path;
     }
+    const char *production_host = host_bin;
+    char fixture_host[1024];
+    snprintf(fixture_host, sizeof(fixture_host), "%s/tests/fixture-host", build_dir);
     const char *tmp = getenv("TMPDIR");
     snprintf(tmp_root, sizeof(tmp_root), "%s/al-rpc-XXXXXX", tmp && *tmp ? tmp : "/tmp");
     CHECK(mkdtemp(tmp_root));
 
     static const struct { const char *name; void (*fn)(void); } tests[] = {
+        {"qualification", test_qualification},
         {"units", test_units}, {"platform", test_platform}, {"end_to_end", test_end_to_end},
         {"wire", test_wire}, {"schedules", test_schedules}, {"wake", test_wake},
         {"busy", test_busy}, {"exits", test_exits}, {"startup", test_startup}, {"flags", test_flags},
@@ -1642,6 +1656,8 @@ int main(void)
     const char *only = getenv("AL_TEST_RPC_ONLY");
     for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
         if (only && strcmp(only, tests[i].name) != 0) continue;
+        host_bin = tests[i].fn == test_qualification || tests[i].fn == test_platform
+                   ? production_host : fixture_host;
         tests[i].fn();
         fprintf(stderr, "  rpc: %s ok\n", tests[i].name);
     }

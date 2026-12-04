@@ -5,7 +5,7 @@ status: open
 priority: high
 title: [P6] al-cli: unified agentlang CLI - JSON envelope, live control plane, source, verify & patch
 created_at: 2026-12-02T23:24:27Z
-updated_at: 2026-12-03T16:35:49Z
+updated_at: 2026-12-04T00:00:09Z
 created_by: architect
 tags: cli, rpc, ux, phase-6
 ---
@@ -71,3 +71,4 @@ New commands (`source`, `explain`, `resume`, `interrupt`), a fixed JSON envelope
 - 2026-12-03T05:30:23Z [design-review] updated
 - 2026-12-03T05:30:23Z [design-review] note: Updated after the ticket-vs-design audit: dependencies, file ownership and cross-ticket interfaces made explicit (see DESIGN.md section 11, A23).
 - 2026-12-03T16:35:49Z [codex] updated
+- 2026-12-04T00:00:09Z [codex-stack] note: Production launch and live CLI acceptance require an admitted native-service H profile (tk-53b022). Until then the production host correctly reports E_TARGET_UNSUPPORTED before loading any cell. Do not select build/tests/fixture-host as the CLI host.
