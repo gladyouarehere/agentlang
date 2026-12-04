@@ -1737,8 +1737,9 @@ static void m_inspect(al_host_t *host, const al_host_req_t *req, al_host_reply_t
          write_strings(j, (const char *const *)host->grants, host->grant_count) && al_json_object_end(j);
     ok = ok && al_json_key(j, "invariants") && write_strings(j, d->invariants, d->invariant_count) &&
          al_json_key(j, "last_fault") && al_host_fault_write(j, &host->last_fault) &&
-         kv_bool(j, "tainted", host->tainted) && kv_bool(j, "dirty", host->dirty) &&
-         kv_str(j, "on_fault", policies[host->cfg.on_fault]) &&
+         kv_bool(j, "tainted", host->tainted) &&
+         kv_str(j, "restart_advice", host->tainted ? "A native signal tainted this process; restart the host." : NULL) &&
+         kv_bool(j, "dirty", host->dirty) && kv_str(j, "on_fault", policies[host->cfg.on_fault]) &&
          kv_u64(j, "check_invariants", host->cfg.check_invariants) &&
          kv_u64(j, "images_loaded", host->images_loaded);
     ok = ok && al_json_key(j, "history") && al_json_object_begin(j) &&

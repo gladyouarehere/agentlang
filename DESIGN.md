@@ -1004,7 +1004,7 @@ Requests are limited to 1 MiB. All methods except `ping` and `interrupt` are exe
 | Method | Purpose |
 |--------|---------|
 | `ping` | Liveness; answered by the RPC thread, reports how long the current step has been running. |
-| `inspect` | Status (`running` / `paused` / `parked`), generation, `ir_hash`, `state_type_hash`, tick count, tick timing, memory per domain, declared and granted caps, last fault, `tainted`, history summary; the full manifest unless `brief`. |
+| `inspect` | Status (`running` / `paused` / `parked`), generation, `ir_hash`, `state_type_hash`, tick count, tick timing, memory per domain, declared and granted caps, last fault, `tainted`, `restart_advice` (a restart recommendation while the process is tainted, otherwise `null`), history summary; the full manifest unless `brief`. |
 | `source` | The canonical `.al` (`format: "al"`) or `ir.json` (`format: "ir"`) of the running generation, with its `ir_hash`. |
 | `state` | Typed JSON of the live state or of the sub-value at `path` (`count`, `parts`, `parts[3].pos`), with `offset` / `limit` for arrays and arenas (default limit 64) and optional `depth`. Never unbounded by default. |
 | `patch` | §7.3. Blocks until commit or rollback. |
