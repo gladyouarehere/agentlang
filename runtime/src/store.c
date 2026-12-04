@@ -733,8 +733,18 @@ static void writer_stopped(al_host_error_t *err)
     if (err) al_host_error_bool(err, "writer_stopped", true);
 }
 
+/* The record may survive: stop the writer and, once attached, the service
+ * (DESIGN.md §7.8). Before attach the host decides itself (a failed start). */
+static jresult_t uncertain(al_store_t *s)
+{
+    s->broken = true;
+    if (s->host) al_host_stop_service(s->host);
+    return J_UNCERTAIN;
+}
+
 /* Appends one record and syncs (DESIGN.md §7.8 "Publication"). J_VETO: the
- * record is definitely absent. J_UNCERTAIN: it may survive; the writer stops. */
+ * record is definitely absent. J_UNCERTAIN: it may survive; the writer and the
+ * service stop. */
 static jresult_t journal_append(al_store_t *s, al_json_t *rec, al_host_error_t *err)
 {
     if (s->broken) {
@@ -772,17 +782,15 @@ static jresult_t journal_append(al_store_t *s, al_json_t *rec, al_host_error_t *
         return J_VETO;
     }
     if (mode == AL_STORE_FAIL_AFTER) {
-        s->broken = true;
         failf(err, "E_STORE_WRITE", "the journal append reported a failure after writing the record");
         if (err) al_host_error_bool(err, "indeterminate", true);
-        return J_UNCERTAIN;
+        return uncertain(s);
     }
     int sm = fault(s, "journal.sync");
     if (sm == AL_STORE_FAIL || fsync(s->journal_fd) != 0 || sm == AL_STORE_FAIL_AFTER) {
-        s->broken = true;
         failf(err, "E_STORE_WRITE", "the journal sync failed; whether the record is durable is unknown");
         if (err) al_host_error_bool(err, "indeterminate", true);
-        return J_UNCERTAIN;
+        return uncertain(s);
     }
     s->journal_size += len + 1;
     return J_OK;
@@ -1864,15 +1872,19 @@ static bool store_fault_restore(void *user, al_host_t *host)
 
 /* ==== Observer: history records ============================================ */
 
-static void append_event(al_store_t *s, al_json_t *j)
+/* publish: the event's success reply waits for this record; report a failure
+ * there instead of only warning. */
+static void append_event(al_store_t *s, al_json_t *j, al_host_error_t *publish)
 {
     al_host_error_t err;
     al_host_error_init(&err);
-    if (journal_append(s, j, &err) == J_OK) remember(s, al_json_data(j), al_json_size(j));
-    else warn_stderr("history record", &err);
+    al_host_error_t *e = publish ? publish : &err;
+    if (journal_append(s, j, e) == J_OK) remember(s, al_json_data(j), al_json_size(j));
+    else if (!publish) warn_stderr("history record", &err);
 }
 
-static void journal_entry(al_store_t *s, al_host_t *host, const char *type, const al_host_history_entry_t *e)
+static void journal_entry(al_store_t *s, al_host_t *host, const char *type, const al_host_history_entry_t *e,
+                          al_host_error_t *publish)
 {
     al_json_t j = {0};
     bool ok = rec_begin(&j, s->next_seq, type, e->timestamp_ms ? e->timestamp_ms : wall_ms()) &&
@@ -1901,7 +1913,8 @@ static void journal_entry(al_store_t *s, al_host_t *host, const char *type, cons
     if (ok && e->error) ok = kv_str(&j, "error", e->error);
     if (ok && e->fault.present) ok = al_json_key(&j, "fault") && al_host_fault_write(&j, &e->fault);
     ok = ok && kv_u64(&j, "tick", al_host_tick_count(host)) && al_json_object_end(&j);
-    if (ok) append_event(s, &j);
+    if (ok) append_event(s, &j, publish);
+    else if (publish) failf(publish, "E_OOM", "cannot encode the %s record", type);
     al_json_destroy(&j);
 }
 
@@ -1919,14 +1932,14 @@ static void store_on_event(void *user, al_host_t *host, const al_host_event_t *e
             s->mutated = true;
         }
         /* Commits are written once, by the terminal participant; supersession is derived. */
-        if (exec || attempt) journal_entry(s, host, exec ? "exec" : "attempt", e);
+        if (exec || attempt) journal_entry(s, host, exec ? "exec" : "attempt", e, ev->publish);
     } else if (ev->kind == AL_HOST_EV_STATUS && ev->status == AL_HOST_PARKED && ev->fault) {
         s->mutated = true;
         al_json_t j = {0};
         if (rec_begin(&j, s->next_seq, "fault", wall_ms()) && kv_u64(&j, "gen", al_host_generation(host)) &&
             kv_u64(&j, "tick", al_host_tick_count(host)) && al_json_key(&j, "fault") &&
             al_host_fault_write(&j, ev->fault) && al_json_object_end(&j))
-            append_event(s, &j);
+            append_event(s, &j, NULL);
         al_json_destroy(&j);
     }
 }

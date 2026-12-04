@@ -983,6 +983,94 @@ static void uncertain_commit(const char *point, int mode, bool survives)
     close_session(&se);
 }
 
+/* The exec record gates the exec reply like a commit record gates a patch reply
+ * (DESIGN.md §7.8: no reply before the journal sync; the same rule for other events). */
+static void exec_vetoed(const char *point, const char *also, bool writer_stops)
+{
+    path_t store = new_dir("exec-veto");
+    session_t se;
+    open_ok(&se, store.p, &(launch_t){.cell = "unit_cell_next", .unit = true});
+    ticks(se.h, 4);
+    disarm();
+    arm(point, AL_STORE_FAIL, 0);
+    if (also) arm(also, AL_STORE_FAIL, 0);
+    reply_t r = exec_unit(se.h, "unit_exec");
+    if (ok(&r) || !is_str(&r, "error.code", "E_STORE_WRITE") || !flag(&r, "error.details.restored") ||
+        at(&r, "error.details.indeterminate") != NULL)
+        FAIL("exec.veto(%s): %s", point, r.text);
+    drop(&r);
+    CHECK(!armed_left());
+    disarm();
+    /* The known failure vetoes the exec: the old state survives and the host serves on. */
+    CHECK(!al_host_should_exit(se.h, NULL) && state_i64(se.h, "amount") == 8);
+    CHECK(journal_count(store.p) == 2 && records_where(store.p, "exec", NULL, 0) == 0);
+    r = call(se.h, "history", NULL);
+    EXPECT(r, count(&r, "result.entries") == 1);
+    drop(&r);
+    r = exec_unit(se.h, "unit_exec");
+    if (writer_stops) {
+        /* A failed repair stopped the writer: an exec is still never ok without its record. */
+        EXPECT(r, !ok(&r) && flag(&r, "error.details.writer_stopped") && flag(&r, "error.details.restored"));
+        drop(&r);
+        CHECK(state_i64(se.h, "amount") == 8 && journal_count(store.p) == 2);
+    } else {
+        expect_ok(&r);
+        drop(&r);
+        CHECK(state_i64(se.h, "amount") == 12);
+        r = journal_rec(store.p, -1);
+        EXPECT(r, is_str(&r, "type", "exec") && num(&r, "seq") == 3);
+        drop(&r);
+    }
+    close_session(&se);
+}
+
+static void exec_uncertain(const char *point, int mode, bool survives)
+{
+    path_t store = new_dir("exec-uncertain");
+    session_t se;
+    open_ok(&se, store.p, &(launch_t){.cell = "unit_cell_next", .unit = true});
+    ticks(se.h, 4);
+    disarm();
+    arm(point, mode, 0);
+    reply_t r = exec_unit(se.h, "unit_exec");
+    /* No success and no definite rollback reply. */
+    if (ok(&r) || !is_str(&r, "error.code", "E_STORE_WRITE") || !flag(&r, "error.details.indeterminate") ||
+        at(&r, "error.details.restored") != NULL)
+        FAIL("exec.uncertain(%s, %d): %s", point, mode, r.text);
+    drop(&r);
+    CHECK(!armed_left());
+    disarm();
+    /* The writer and the service stop: no further request, tick or shutdown checkpoint. */
+    int status = -1;
+    CHECK(al_host_should_exit(se.h, &status) && status == AL_HOST_EXIT_FAULT);
+    r = call(se.h, "inspect", NULL);
+    expect_error(&r, "E_SHUTTING_DOWN");
+    drop(&r);
+    ticks(se.h, 2);
+    CHECK(al_host_tick_count(se.h) == 4);
+    close_session(&se);
+    CHECK(journal_count(store.p) == 3);
+    if (!survives) drop_last_line(store.p);
+
+    /* Reopen: the exec happened iff its complete line survived. */
+    open_ok(&se, store.p, &(launch_t){.restore = true, .unit = true});
+    r = report(&se);
+    EXPECT(r, count(&r, "store.skipped_exec") == (survives ? 1u : 0u));
+    drop(&r);
+    close_session(&se);
+}
+
+static void test_exec_publication(void)
+{
+    exec_vetoed("journal.append", NULL, false);
+    exec_vetoed("journal.torn", NULL, false);
+    exec_vetoed("journal.torn", "journal.repair", true);
+    exec_uncertain("journal.append", AL_STORE_FAIL_AFTER, true);
+    exec_uncertain("journal.append", AL_STORE_FAIL_AFTER, false);
+    exec_uncertain("journal.sync", AL_STORE_FAIL, true);
+    exec_uncertain("journal.sync", AL_STORE_FAIL_AFTER, false);
+}
+
 static void test_publication_faults(void)
 {
     static const char *const before_append[] = {
@@ -1064,19 +1152,22 @@ static void test_publication_faults(void)
     uncertain_commit("journal.sync", AL_STORE_FAIL, false);
     uncertain_commit("journal.sync", AL_STORE_FAIL_AFTER, true);
 
-    /* An uncertain reservation: the attempt is refused and the writer stops. */
+    /* An uncertain reservation: the attempt is refused, and the writer and the service
+     * stop like after any uncertain record (DESIGN.md §7.8). */
     path_t s2 = new_dir("uncertain-reserve");
     open_ok(&se, s2.p, &(launch_t){.cell = "cell_counter_v1"});
     disarm();
     arm("journal.append", AL_STORE_FAIL_AFTER, 0);
     r = patch(se.h, "cell_counter_v2", IR_C2, IR_C1, 0);
-    expect_error(&r, "E_STORE_WRITE");
+    EXPECT(r, !ok(&r) && is_str(&r, "error.code", "E_STORE_WRITE") && flag(&r, "error.details.indeterminate"));
     drop(&r);
+    int status = -1;
+    CHECK(al_host_should_exit(se.h, &status) && status == AL_HOST_EXIT_FAULT);
     r = patch(se.h, "cell_counter_v2", IR_C2, IR_C1, 0);
-    EXPECT(r, !ok(&r) && is_str(&r, "error.code", "E_STORE_WRITE") && flag(&r, "error.details.writer_stopped"));
+    expect_error(&r, "E_SHUTTING_DOWN");
     drop(&r);
     r = call(se.h, "checkpoint", NULL);
-    expect_error(&r, "E_STORE_WRITE");
+    expect_error(&r, "E_SHUTTING_DOWN");
     drop(&r);
     CHECK(al_host_generation(se.h) == 1);
     close_session(&se);
@@ -1645,7 +1736,8 @@ static void *cell_main(void *arg)
     } tests[] = {
         {"create_and_reopen", test_create_and_reopen}, {"result_anchors", test_result_anchors},
         {"replay", test_replay}, {"rollbacks", test_rollbacks}, {"snapshot_rollback", test_snapshot_rollback},
-        {"exec", test_exec}, {"publication_faults", test_publication_faults},
+        {"exec", test_exec}, {"exec_publication", test_exec_publication},
+        {"publication_faults", test_publication_faults},
         {"root_commit_fault", test_root_commit_fault},
         {"corrupt_journal", test_corrupt_journal}, {"open_errors", test_open_errors},
         {"lineage_broken", test_lineage_broken}, {"checkpoint_fallback", test_checkpoint_fallback},
