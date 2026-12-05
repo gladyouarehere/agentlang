@@ -1,11 +1,11 @@
 ---
 id: tk-c208da
 type: task
-status: open
+status: done
 priority: high
 title: Boot two real principals with a persistent ext4 store on a disposable Linux guest
 created_at: 2026-12-05T07:25:27Z
-updated_at: 2026-12-05T07:25:27Z
+updated_at: 2026-12-05T09:30:53Z
 created_by: codex
 model: openai-codex/gpt-6.2-astra
 tags: v0.6
@@ -27,3 +27,6 @@ Implement and run `python3 -B tests/reboot/vm.py --smoke`: two different boot ID
 
 ## Log
 - 2026-12-05T07:25:27Z [codex] created
+- 2026-12-05T08:34:15Z [omp] claimed (ttl=2h)
+- 2026-12-05T09:30:41Z [omp] heartbeat (ttl=30m)
+- 2026-12-05T09:30:53Z [omp] done: Integrated in ac96699 (tests/reboot/vm.py, tests/reboot/guest/boot.py, tests/reboot/README.md). make build-compiler; python3 -B tests/reboot/vm.py --smoke passed 18/18 checks over three boots (orderly poweroff, live external SIGKILL, recovery), guest kernel 7.3.6-arch1-2, glibc 2.44+r50+g1848099f063e-1, prepared image 69a53d0a0e8b. Missing-image and same-UID preflights both exit 2 with JSON. No fixture output in Git.
