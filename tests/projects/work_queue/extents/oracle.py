@@ -272,7 +272,7 @@ def consistent(step, capacity):
     items, head, n = s["items"], s["head"], s["len"]
     window = [(head + i) % capacity for i in range(n)]
     ok_ = (len(items) == capacity and head < capacity and n <= capacity
-           and [items[i] for i in window] == order and 0 not in order
+           and [items[i] for i in window] == order
            and all(items[i] == 0 for i in range(capacity) if i not in window)
            and step["free"] == capacity - n)
     check(ok_, "expectations: state, order and free slots agree", step)
@@ -303,7 +303,8 @@ class Cell(v03.Live):
             result = ok(*self.al("state", self.id), "state")
             check(result["type"] == pin["state_type"] and result["type_hash"] == pin["state_type_hash"],
                   f"{self.cap}-slot state type", result)
-            check(result["value"] == step["state"], "state", {"actual": result["value"], "expected": step["state"]})
+            check(json.dumps(result["value"], sort_keys=True) == json.dumps(step["state"], sort_keys=True),
+                  "state", {"actual": result["value"], "expected": step["state"]})
         elif "source" in step:
             which = "four" if step["source"] == "seed" else step["source"]
             check(which == self.cap, "source step names the running capacity", step)

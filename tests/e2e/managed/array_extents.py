@@ -81,6 +81,12 @@ def logical(value):
     return [value['items'][(value['head'] + i) % cap] for i in range(value['len'])], cap - value['len']
 
 
+def matches_reflected_items(items, expected):
+    cap = len(expected)
+    return (items['type'] == f'[i64; {cap}]' and items['total'] == cap
+            and json.dumps(items['value']) == json.dumps(expected))
+
+
 def published_commit_id(head, base_commit):
     # The host publishes HEAD only after syncing the commit's journal record.
     commit_id = int(head.read_text())
@@ -145,15 +151,16 @@ def run(g):
 
     def observed(label, expected, facts):
         """Live state, logical order, free slots and reflected extent against the oracle."""
-        value = state()
+        root = g.agent('state')['result']
+        value = root['value']
         items = g.agent('state', {'path': 'items'})['result']
         cap = len(expected['state']['items'])
         check(label + f': state, FIFO order {expected["order"]}, {expected["free"]} free of {cap} slots',
-              value == expected['state'] and logical(value) == (expected['order'], expected['free'])
+              json.dumps(value, sort_keys=True) == json.dumps(expected['state'], sort_keys=True)
+              and logical(value) == (expected['order'], expected['free'])
               and g.facts() == facts)
-        check(label + f': reflected extent [i64; {cap}] under the live state type',
-              items['type'] == f'[i64; {cap}]' and items['total'] == cap and len(items['value']) == cap
-              and g.agent('state')['result']['type_hash'] == facts[3])
+        check(label + f': reflected [i64; {cap}] values under the live state type',
+              matches_reflected_items(items, expected['state']['items']) and root['type_hash'] == facts[3])
 
     def commit(label, saved, text, ir_hash, layout):
         params = request(saved, text)

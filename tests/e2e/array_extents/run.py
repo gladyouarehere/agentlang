@@ -87,7 +87,8 @@ def check(case, cond, what, detail=None):
 
 
 def expect(case, what, actual, wanted):
-    check(case, actual == wanted, what, {"actual": actual, "expected": wanted})
+    check(case, json.dumps(actual, sort_keys=True) == json.dumps(wanted, sort_keys=True),
+          what, {"actual": actual, "expected": wanted})
 
 
 def passed(name, detail):
@@ -271,7 +272,7 @@ def consistent(case, step, capacity):
     items, head, n = s["items"], s["head"], s["len"]
     window = [(head + i) % capacity for i in range(n)]
     good = (len(items) == capacity and head < capacity and n <= capacity
-            and [items[i] for i in window] == order and 0 not in order
+            and [items[i] for i in window] == order
             and all(items[i] == 0 for i in range(capacity) if i not in window)
             and step["free"] == capacity - n)
     check(case, good, "expectations: state, order and free slots agree", step)

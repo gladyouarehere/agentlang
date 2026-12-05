@@ -71,7 +71,8 @@ def check(case, cond, what, detail=None):
 
 
 def expect(case, what, actual, pinned):
-    check(case, actual == pinned, what, {"actual": actual, "pinned": pinned})
+    check(case, json.dumps(actual, sort_keys=True) == json.dumps(pinned, sort_keys=True),
+          what, {"actual": actual, "pinned": pinned})
 
 
 def passed(name, detail):
