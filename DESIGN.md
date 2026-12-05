@@ -1,6 +1,6 @@
 # `agentlang` — Architecture, Language Design & Constitution
 
-> **Status:** Authoritative design canon, revision 2. v0.1 qualified the trusted standalone prototype; v0.2.0 qualified one supervised cell on x86-64 Linux/glibc (§8.5.1). [Tested revisions, platform and limits](tests/verification/README.md). **v0.3 is admitted for implementation, not released:** reproducible multi-file programs and offline patch authoring (§10.1). Qualification of a recorded revision does not automatically cover later changes.
+> **Status:** Authoritative design canon, revision 2. v0.1 qualified the trusted standalone prototype; v0.2.0 qualified one supervised cell on x86-64 Linux/glibc (§8.5.1); v0.3.0 qualified reproducible multi-file programs and offline patch authoring on the same profile (§10.1). [Tested revisions, platform and limits](tests/verification/README.md). No later release is assigned (§10.2). Qualification of a recorded revision does not automatically cover later changes.
 > **Role of this document:** Single Source of Truth. Every language feature, compiler pass, runtime mechanism, ABI field, and future proposal MUST be evaluated against the principles and admission rubric in this document before implementation.
 > **Revision 2** is the result of a full design review. Section 11 lists every amendment, why it was made, and which ones were checked by experiment.
 
@@ -1111,7 +1111,7 @@ agentlang checkpoint <target>
 agentlang stop <target>
 ```
 
-The commands above are the qualified standalone surface. The **planned v0.3** local `pack` and `diff` commands and the additional full-program input form are specified in §10.1; they add no managed method.
+The commands above are the qualified standalone surface. The v0.3 local `pack` and `diff` commands and the additional full-program input form are specified in §10.1; they add no managed method.
 
 A `<target>` is a cell name, `<name>-<pid>`, a pid, or a socket path. An explicit socket path is resolved without scanning the runtime directory. A name that matches several processes is `E_TARGET_AMBIGUOUS` with the candidates listed; no match is `E_TARGET_NOT_FOUND`.
 
@@ -1340,7 +1340,7 @@ agentlang/
 |-----------|-------|------------|
 | **v0.1 — User-Space Living Prototype** *(qualified baseline)* | One cell; verifier, C17 codegen and host; live inspection, edits, migration, probation, rollback and durable restart. [Qualification and limits](tests/verification/README.md#integrated-v01-handoff-to-v02). | Proves the live path with a **trusted** native client. |
 | **v0.2 — One supervised cell** *(qualified baseline)* | Source-only single-cell updates, separate operator approval, qualified builds and crash recovery. [Release evidence and limits](tests/verification/README.md#v020-release--qualified); [completed queue](README.md#v02-implementation-queue). | Proves an agent with **less OS authority** can change the running program without gaining the operator's authority. |
-| **v0.3 — Reproducible multi-file programs** *(admitted, not yet qualified)* | Local project composition, member-level diagnostics, and offline derivation of an ordinary patch against an exact base. [Implementation queue](README.md#v03-implementation-queue). | An author can organize a stateful application across files and deliver a live edit without handing the supervisor a filesystem path. |
+| **v0.3 — Reproducible multi-file programs** *(qualified baseline)* | Local project composition, member-level diagnostics, and offline derivation of an ordinary patch against an exact base. [Release evidence and limits](tests/verification/README.md#v030-release--qualified); [completed queue](README.md#v03-implementation-queue). | An author can organize a stateful application across files and deliver a live edit without handing the supervisor a filesystem path. |
 | **After v0.3 — language growth or a faster backend** *(decision after qualification)* | Data-carrying variants and a measured alternate backend are distinct candidates, with different admission tests (§10.2). | Choose the next constraint demonstrated by a real program or benchmark; do not make a release number stand in for evidence. |
 | **Long-term research — proof-carrying patches and a freestanding runtime** *(no release assigned)* | Verifiable patch certificates, a small verifier, and an isolated runtime/driver experiment on QEMU. | Investigate an agent-evolvable kernel without making it a prerequisite for using the language in user space. |
 

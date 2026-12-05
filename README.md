@@ -8,7 +8,7 @@ The long-term goal is an **agentic operating system**: one in which the composit
 
 > **Status:** v0.2.0 was qualified for **one supervised cell** on the [recorded x86-64 Linux/glibc revision and profile](tests/verification/README.md). A separate agent UID can read and submit source; only the operator can grant capabilities. Start with the [managed counter](examples/managed-counter/).
 > The standalone interface still accepts **trusted native clients**. It is not a fallback for a managed agent.
-> **Next, not shipped:** [v0.3 implementation queue](#v03-implementation-queue) — author one cell across files and derive a source-only live patch offline. The product version remains **0.2.0** pending qualification.
+> **v0.3.0** adds [multi-file projects](examples/work-queue/) for one cell: `pack` reproduces the single-file program and `diff` derives an ordinary source patch offline, qualified on the [same profile](tests/verification/README.md#v030-release--qualified). No later release is assigned yet.
 
 ---
 
@@ -179,12 +179,7 @@ and the operator's is `agentlang --json operator --socket "$RUNTIME/operator.soc
 | [Prove source-only editing and approval under two real UIDs](.tickets/tk-d25122.md) | Offline diff + FIFO oracle |
 | [Decide v0.3.0 qualification on the integrated revision](.tickets/tk-923848.md) | Both live proofs |
 
-Start each implementation worktree from current `origin/main`, not an old v0.2 worker branch. Claim from the shared tracker; close only after the tested change is integrated. The dependency columns above describe the graph, not current leases:
-
-```sh
-agenticket list --available --type task --tag v0.3 --json
-agenticket claim --next --type task --tag v0.3 --by "${AGENT_NAME:?}" --ttl 45m --json
-```
+All 8 release tasks above are complete. The [qualification record](tests/verification/README.md#v030-release--qualified) names the tested revision, both host profiles, the project/single-file identities and the limits.
 
 After the gate, compare the need for data-carrying enum variants with the measured case for a faster backend. Neither is assigned a version yet. [What would justify either choice](DESIGN.md#102-choosing-what-follows).
 

@@ -1,5 +1,40 @@
 # Release verification
 
+## v0.3.0 release — qualified
+
+**Decision: v0.3.0 is release-qualified on the x86-64 Linux/glibc profile below, for the one-cell multi-file authoring contract of [`DESIGN.md` §10.1](../../DESIGN.md#101-v03-reproducible-multi-file-programs) only.** Every check ran on candidate `fa021db2da866c12898079836ba100ee7e507989` in a clean linked worktree. The later commit that adds this record changes only documentation. Product version 0.3.0 (`compiler/Cargo.toml`, set on the candidate before testing); runtime ABI remains 1; managed wire remains 2. No new target, latency or language claim.
+
+**Prerequisites.** All 7 predecessors of this decision are `done`, and every integration commit named in their closing notes is an ancestor of the candidate: project reader `4b95a82` (tk-32da62), composition `98217b7` (tk-d2c6db), FIFO oracle `4f96a58` (tk-9a6034), project CLI `91e75e5` (tk-6e1188), offline `diff` `e628cdb` (tk-c04512), standalone proof `589ff03`/`fb21b83` (tk-db3d4f), two-UID proof `bf7a4b3`/`3d425a3` (tk-d25122). Release base: `main` at `54f56fb2cce4`.
+
+**Platform.** Unchanged from v0.2.0: Linux 7.2.15 x86-64, Intel Core Ultra 7 255H (16 logical CPUs), glibc 2.44, GCC 16.2.1, Clang 23.1.3, Rust/Cargo 1.100.1, Python 3.14.8, bubblewrap 0.13.1, util-linux 2.42.4. **Principals:** operator UID 1000, agent UID 100000 (first subordinate UID, logged by the launcher), mapped through the setcap `newuidmap`/`newgidmap` helpers from a session with `NoNewPrivs: 0`.
+
+| Check on the candidate | Observed result |
+|---|---|
+| `make test-projects` (default production host) | 9 of 9 `PASS` lines, no skip: `oracle_hashes` (`pack` of `examples/work-queue/queue.alproj` equals `tests/projects/work_queue/expected.al`, 3,103 bytes, `ir_hash 6cfe4fec…`); `artifact_parity` (canonical IR, hashes, generated C, source, the six bundle files and `bundle_hash 2b9f4eeb…` equal for project and single file); `entry_parity` (FIFO order, capacity boundary, full rejection, drain); `live_edit` (member edit applied in the same process, gen 1 → 2, queued jobs kept, stale base refused); `trap_site` (canonical-source site, identical for both); `migration_restart` (capacity 4 → 8 with `--migrate`, then checkpoint, `kill -9`, `--restore`: queue `[0, 4, 5, 6, 8, 9, 10, 11]`); `stale_base`; `malformed_member` (`E_UNKNOWN_NAME` at `queue/operations.al:25:38`, bytes 863..875, no packed text, cell untouched); inputs unchanged. |
+| `AGENTLANG_HOST=runtime/build/asan/agentlang-host make test-projects` | Same 9 of 9 with the ASan/UBSan host. |
+| `make test-managed` (default production host) | `ok: true`, **211 checks passed**, 0 skipped. Adds the project scenario to the v0.2 gate: the operator packs and bootstraps the oracle, the agent edits members in its own workspace and derives patches offline from one saved `source` reply, stale pairs (including after a same-hash repair) are refused, a capability is denied and then approved exactly, a manifest or path sent as patch text is refused, and the result survives reopen. |
+| `AGENTLANG_HOST=runtime/build/asan/agentlang-host make test-managed` | `ok: true`, **211 checks passed**, 0 skipped. |
+| `examples/managed-counter/run.sh` | Exit 0, `Demo complete`; operator host UID 1000, agent host UID 100000. |
+| `make test` | 410 Cargo tests passed, 0 failed, 0 ignored, no `skipped:` note; standalone E2E `8 passed, 0 failed, 0 skipped` (`apply`, `conformance`, `counter`, `live_sim`, `projects`, `proofs`, `repl`, `store`). |
+| `make asan` | Passed; sanitizer host profile qualified; standalone E2E with that host 8/8, 0 skipped. |
+| `make -C runtime check-compilers` | Passed; GCC and Clang production host profiles qualified. |
+| Standalone foreign-UID case | `rpc: foreign_uid ok` without a `SKIP` line for `build`, `build/asan`, `build/gcc` and `build/clang`, run in the user namespace shown in the [v0.2.0 record](#v020-release--qualified). |
+| `python3 tests/model/managed_control.py` | 240,078 / 7,208 / 21,735 states (all / repair / grant); 9 of 9 mutants caught; 11 replay traces match. Bounded model, unchanged by v0.3. |
+| `python3 tests/verification/check_evidence.py` | 576 references checked, 0 unresolved; 99 planned keys, 0 mismatches; 139 `E_`, 4 `W_`, 15 `TRAP_` names, none without a test mention. |
+
+The normal run (`make test`, `make test-projects`, `make test-managed`) and the sanitized run (`make asan` and both `AGENTLANG_HOST=runtime/build/asan/agentlang-host` gates) are recorded separately above. No timings were taken for this release, and none of the v0.2 figures are reused as v0.3 evidence.
+
+### Limits of the v0.3.0 qualification
+
+- **One cell, one namespace.** A project is an ordered list of members that composes into one program. There are no modules, imports, separate compilation or packages. Repartitioning preserves identity only while declaration and attached-comment order is unchanged.
+- **No snapshot of a workspace.** Members are read once per invocation, but another process editing several files at the same time can produce a mix (§10.1).
+- **Artifact identity on one target and profile.** Equal generated C and `bundle_hash` were shown for one toolchain on one machine. No claim about identical native binaries across compilers.
+- **Unchanged managed boundary.** `pack` and `diff` are local tools. The supervisor still receives only patch text and a saved `(commit_id, ir_hash)` pair; local verification grants nothing. The §7.8 fault-injection, hardware, sandboxing and standalone limits of the [v0.2.0 record](#limits-of-this-qualification) still apply.
+
+### Next question, from this evidence
+
+The work queue's one logical change, capacity 4 → 8, took five code edits in three members (`[i64; 4]`, `queue_capacity()`, two invariants, the `init` repeat literal; `CAPACITY_EDIT` in `tests/e2e/projects/projects.py`). Its migration repeats the old length as `% 4usize`, because neither the array type nor the old state exposes its length. The language has no named compile-time constant usable in an array length or invariant. The next language decision should therefore ask whether such a constant, or an array-length expression, can be admitted under §2.3 without changing hashing, layout or migration semantics. The FIFO carries `i64` jobs through `Option`, so it gives no evidence for data-carrying variants. No new build measurements were taken, so the [§10.2](../../DESIGN.md#102-choosing-what-follows) backend question stays open. This is a question, not a scheduled 0.4.
+
 ## v0.2 post-release audit
 
 The audit covered the integrated range `7396601..9897d03` (43 commits including merges). The corrected code and regression tests are at `e1f416b64a7ffb0eb7c819426c62b0974a8b72ab`. This record is separate from the original v0.2.0 qualification below; it does not change the product version or the supported platform.
