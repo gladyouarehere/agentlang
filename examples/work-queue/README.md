@@ -179,6 +179,68 @@ For this edit, `added_caps` is `[]`, the receipt is `committed`, and the empty q
 
 The managed gate also checks a stale pair after an intervening same-hash commit, a denied capability and an exact approval, and reopening the durable store. See [`tests/e2e/managed/projects.py`](../../tests/e2e/managed/projects.py).
 
+### Prepared handoff: `agentlang prepare` (unreleased)
+
+> **Not released yet.** This runbook belongs to the [v0.5 queue](../../README.md#v05-implementation-queue) ([DESIGN.md §10.4](../../DESIGN.md#104-v05-exact-base-managed-handoff)). v0.4.0 is still the last qualified release. The manual procedure above stays valid.
+
+`agentlang prepare` does the agent's offline steps from above in one command. It reads the saved `source` reply, the unedited copy of your project that the edit started from and your edited project. It checks the copy against the reply and derives the ordinary patch. Its output is exactly the `verify` params, or with `--nonce` the `submit` params. It has no socket and no target, writes no files and generates no nonce. It grants nothing. The operator's side is unchanged.
+
+**Save the base and freeze the unedited copy, before editing.** `$AGENT_PROJECT` is your project directory in your private home, `$AGENT_FD` is the inherited agent end of the connected stream:
+
+<!-- guide: prepared-save -->
+```sh
+set -eu
+umask 077
+work=$(mktemp -d "$HOME/al-handoff.XXXXXX")
+printf '%s\n' '{}' | agentlang --json managed --fd "$AGENT_FD" source > "$work/reply.json"
+cp -R "$AGENT_PROJECT" "$work/pristine"
+chmod -R a-w "$work/pristine"
+```
+
+Now edit `$AGENT_PROJECT`, for example the `step` change above. **Verify.** `prepare` prints the params object alone, so its output goes straight to `managed verify`:
+
+<!-- guide: prepared-verify -->
+```sh
+agentlang prepare "$work/reply.json" "$work/pristine/queue.alproj" "$AGENT_PROJECT/queue.alproj" \
+    > "$work/verify.json"
+agentlang --json managed --fd "$AGENT_FD" verify < "$work/verify.json" > "$work/verified.json"
+cat "$work/verified.json"
+```
+
+`verify.json` is `{"base_commit":…,"base_ir_hash":…,"source":…}`. `base_commit` is copied from the reply as an exact 64-bit integer. `source` is the canonical ordinary patch, not your edited program. It contains no path. `verified.json` reports the candidate `ir_hash` and `added_caps`. Verification changes nothing on the service.
+
+**Submit.** Choose a fresh nonce once and keep `submit.json` until the receipt is terminal:
+
+<!-- guide: prepared-submit -->
+```sh
+nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+agentlang prepare "$work/reply.json" "$work/pristine/queue.alproj" "$AGENT_PROJECT/queue.alproj" \
+    --nonce "$nonce" > "$work/submit.json"
+agentlang --json managed --fd "$AGENT_FD" submit < "$work/submit.json" > "$work/receipt.json"
+cat "$work/receipt.json"
+```
+
+Place an added declaration, such as an `extern`, where the merge puts it: at the end of the last member. Otherwise the committed program orders its declarations differently from your project, and your next `prepare` from that project stops with a stale base. `agentlang --json diff "$work/pristine/queue.alproj" "$AGENT_PROJECT/queue.alproj"` shows this as `result.reordered`. `prepare` prints only the params.
+
+Without added capabilities the receipt is `committed` with the new `commit_id` and `generation`. With added capabilities it is `pending`. Nothing is installed until the operator [reviews and approves that exact `proposal_id`](../managed-counter/README.md#operator-runbook). Poll with `proposal` or resend the same file, as below. Start the next edit with a new `prepared-save`. When everything is settled, remove the directory with `chmod -R u+w "$work" && rm -rf "$work"`.
+
+**Lost reply (exit 3, or no reply at all).** Do not prepare again with a new nonce. That would be a second, independent proposal. Resend the **retained** file once you have a working stream. It has the same proposal ID. You get the recorded receipt, or the service dispatches the proposal for the first time. It never commits twice:
+
+<!-- guide: prepared-reconcile -->
+```sh
+agentlang --json managed --fd "$AGENT_FD" submit < "$work/submit.json" > "$work/receipt.json"
+cat "$work/receipt.json"
+```
+
+`prepare` is deterministic. With the same three inputs and the same nonce it reproduces `submit.json` byte for byte. It never creates a nonce of its own.
+
+**Stale base.** There are two cases, and neither one sends or changes anything:
+
+- **`prepare` exits 1 with `E_PATCH_STALE_BASE`.** The unedited copy's canonical IR hash (`details.actual`) is not the saved live hash (`details.expected`). Someone else's change is live. `prepare` stops before it reads your edit. Bring your unedited project up to the saved `source` text, reapply your edit and run `prepared-save` and `prepared-verify` again. Do not edit the reply, the hash or the commit.
+- **`verify` or `submit` exits 4 with `E_PATCH_STALE_BASE`.** The live head moved after you saved the reply. This also happens when the live program returned to the same hash, because the commit differs. The old `verify.json` and `submit.json` cannot be renewed. Run `prepared-save` again and prepare again from the new reply.
+
+`prepare` succeeding locally does not mean the base is current. Only the service decides that. The managed gate runs these blocks exactly as written, as the real agent UID: [`tests/e2e/managed/prepared.py`](../../tests/e2e/managed/prepared.py).
+
 ## One capacity literal: `with-extents/`
 
 Growing the queue above from four to eight slots takes five edits in three members: the array type, `queue_capacity`, both invariants and the initializer. Its migration also repeats the old modulus. [`with-extents/queue.alproj`](with-extents/queue.alproj) has the same three members, entries and behavior, but states the capacity only in `items: [i64; 4]`:

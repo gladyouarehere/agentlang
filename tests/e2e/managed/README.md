@@ -36,6 +36,20 @@ Expected states, FIFO orders and hashes come from the independent oracle in `tes
 - the receipt from a fresh delegation, the wrapped jobs in order in eight slots (reflected as `[i64; 8]`), and the eight-slot canonical source;
 - a durable reopen.
 
+`prepared` covers the unreleased v0.5 handoff ([DESIGN.md §10.4](../../../DESIGN.md#104-v05-exact-base-managed-handoff), [`prepared.py`](prepared.py)). The operator bootstraps the frozen v0.3 program. The agent runs the [`prepared-*` runbook blocks](../../../examples/work-queue/README.md#prepared-handoff-agentlang-prepare-unreleased) verbatim, as its own UID, with only its kit's `agentlang` on `PATH`. Each block saves one `source` reply and a read-only copy of the unedited project, or turns an edit into exact params with offline `agentlang prepare` and sends that file unchanged. The scenario checks:
+
+- the distinct operator and agent UIDs and the selected host binary;
+- the prepared `verify` and `submit` objects: exact keys, the saved commit and hash, the ordinary offline patch and no path. `--json` wraps the same object, and identical inputs give identical bytes;
+- `verify` alone leaves head, grants, state and journals unchanged;
+- a FIFO change: the receipt against the independently read journal commit and its parent, the live program hash and source, the actual queue (`[22, 33]`), and the operator's review of the exact source;
+- a stale pristine copy refused by `prepare` with `E_PATCH_STALE_BASE` (exit 1), without the agent stream and without printing params, also through the verify block;
+- after the head has returned to the same hash, the old verify params refused, and old params prepared again locally refused by `submit` without a receipt;
+- a `log` capability pending until the operator approves that exact proposal: identical params return the same pending receipt, a different proposal ID cannot be approved, and approval then commits the edit;
+- a submit reply lost on the real stream, followed by a `SIGKILL` of the daemon. The retained params reconcile to exactly one durable commit, resending them commits nothing more, and the same inputs and nonce reproduce them byte for byte;
+- a durable reopen, and no workspace path anywhere in the store.
+
+`projects` and `array_extents` remain independent controls with hand-written params.
+
 The JSON report lists each completed scenario under `scenarios`.
 
 Each invocation emits one JSON report with `ok`, `host`, the names and count of passed checks, and an error on failure. Missing isolation or an unqualified host fails the gate; nothing is counted as skipped. Standalone `make test-e2e` does not run this gate.
