@@ -10,6 +10,8 @@ One capability-free cell, `work_queue`, keeps a bounded FIFO of job ids. Its sou
 
 The program has one namespace, without imports. Moving complete declarations between members does not change the program as long as their order and comments stay the same.
 
+The same queue with its capacity stated only once is in [`with-extents/`](#one-capacity-literal-with-extents). It needs the planned v0.4 language forms `.len` and `[e; _]` (DESIGN.md §10.3), which this checkout's compiler accepts.
+
 ## Behavior
 
 The queue has a **capacity of 4 jobs**, fixed by `items: [i64; 4]`. `step` does nothing: only the entries change the queue.
@@ -168,6 +170,63 @@ For this edit, `added_caps` is `[]`, the receipt is `committed`, and the empty q
 - The service has no `pack`, `diff` or `apply`, and no entry calls. The agent observes a change through `state`, for example by editing `step`.
 
 The managed gate also checks a stale pair after an intervening same-hash commit, a denied capability and an exact approval, and reopening the durable store. See [`tests/e2e/managed/projects.py`](../../tests/e2e/managed/projects.py).
+
+## One capacity literal: `with-extents/`
+
+Growing the queue above from four to eight slots takes five edits in three members: the array type, `queue_capacity`, both invariants and the initializer. Its migration also repeats the old modulus. [`with-extents/queue.alproj`](with-extents/queue.alproj) has the same three members, entries and behavior, but states the capacity only in `items: [i64; 4]`:
+
+- the operations and both invariants read the declared extent, `q.items.len` and `state.items.len`, never the number of queued jobs;
+- `init` writes `items: [0; _]`, which takes its count from the field type;
+- there is no `queue_capacity` helper.
+
+The four-slot state type hash equals the v0.3 queue's (`8fe98006…`), so either v0.3 program adopts this spelling without a migration. To resize the queue, change one line in `with-extents/types.al` and nothing else:
+
+```diff
+-    items: [i64; 4],
++    items: [i64; 8],
+```
+
+This changes the state layout, so the patch needs [`with-extents/migrate_capacity.al`](with-extents/migrate_capacity.al). It contains no capacity literal either. It reads the old capacity as `old.items.len`, copies the queued jobs oldest first into a `QueueState { items: [0; _], head: 0usize, ..old }` and returns it. A wrapped ring therefore keeps its FIFO order. The file is anchored to the four-slot program hash, `3631565…`, so the same file serves every cell running that program.
+
+To try it, run the `with-extents/` copy instead of the v0.3 members. Do this in the walkthrough under [Run it now](#run-it-now): replace the two `install` lines with these.
+
+```sh
+install -m 600 examples/work-queue/with-extents/queue.alproj examples/work-queue/with-extents/types.al \
+    examples/work-queue/with-extents/cell.al examples/work-queue/with-extents/migrate_capacity.al "$tmp/project/"
+install -m 600 examples/work-queue/with-extents/queue/operations.al "$tmp/project/queue/"
+```
+
+Then add these commands before the subshell exits. They wrap the ring, refuse a job and resize the running cell:
+
+```sh
+"$al" call "$id" enqueue 303 --json | jq -e '.result.value == true'
+"$al" call "$id" enqueue 404 --json | jq -e '.result.value == true'
+"$al" call "$id" enqueue 505 --json | jq -e '.result.value == true'
+"$al" call "$id" enqueue 606 --json | jq -e '.result.value == false'
+"$al" state "$id" --json | jq -e '.result.value == {"items":[505,202,303,404],"head":1,"len":4,"rejected":1}'
+base=$("$al" source "$id" --json | jq -er '.result.ir_hash')
+sed -i 's/items: \[i64; 4\]/items: [i64; 8]/' "$tmp/project/types.al"
+"$al" apply "$id" "$project" --base "$base" --migrate "$tmp/project/migrate_capacity.al" --json > "$tmp/resized.json"
+jq -e '.result.migrated == true' "$tmp/resized.json"
+"$al" state "$id" --json | jq -e '.result.value == {"items":[202,303,404,505,0,0,0,0],"head":0,"len":4,"rejected":1}'
+"$al" call "$id" enqueue 707 --json | jq -e '.result.value == true'
+"$al" source "$id" --json | jq -e '.result.text | contains("items: [0; _]") and contains("q.items.len")'
+```
+
+Without `--migrate`, `apply` refuses the edit with `E_MIGRATE_UNDERIVABLE` and leaves the cell unchanged. An agent without a live target derives the same ordinary patch offline: `agentlang diff <four-slot base> <edited project> --migrate migrate_capacity.al`. The patch adds no capability.
+
+[`tests/projects/work_queue/extents/oracle.py`](../../tests/projects/work_queue/extents/oracle.py) checks this project against the hand-written single-file programs [`four.al`](../../tests/projects/work_queue/extents/four.al) and [`eight.al`](../../tests/projects/work_queue/extents/eight.al), and against the independent expectations in [`expectations.json`](../../tests/projects/work_queue/extents/expectations.json):
+
+- pinned IR hashes, state type hashes and layouts for both capacities; the only literal besides 0 and 1 is the capacity;
+- the members pack to `four.al`, and one edited line packs to `eight.al`, with equal IR;
+- explicit `[0; N]` and `[0; _]` have the same layout but are distinct programs;
+- offline `diff` refuses the resize without a migration and derives the exact-base patch with it;
+- live: the v0.3 behavioral cases at four slots, then a wrapped four-slot ring resized by the derived patch, refilled, refused and drained, and a fresh eight-slot cell;
+- a self-check with wrong inputs: a duplicated `4usize` bound, and a migration that keeps the old slots and so gives the wrong FIFO order.
+
+```sh
+make build-compiler && python3 -B tests/projects/work_queue/extents/oracle.py
+```
 
 ## Oracle
 
