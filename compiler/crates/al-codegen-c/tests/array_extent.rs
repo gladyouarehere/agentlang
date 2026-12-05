@@ -303,7 +303,7 @@ const GROW: &str = "\
 patch q base #{{ir_hash}} {
     struct Queue { items: [u64; 8], head: usize, len: usize, next: u64 }
     migrate Queue#{{type_hash:Queue}} -> Queue (old) {
-        let mut next = Queue { items: [0u64; 8], head: 0usize, ..old };
+        let mut next = Queue { items: [0u64; _], head: 0usize, ..old };
         for i in 0..old.len {
             next.items[i] = old.items[(old.head + i) % old.items.len];
         }
