@@ -271,8 +271,16 @@ impl<'a> Lexer<'a> {
                     let line = &rest[..end];
                     line.strip_suffix('\r').unwrap_or(line)
                 });
-                self.at.byte += body.len();
-                self.at.col += body.chars().count();
+                // ABI 1 carries canonical source as a C string. Comments are emitted verbatim.
+                for (i, part) in body.split('\0').enumerate() {
+                    if i != 0 {
+                        let at = self.at;
+                        self.bump();
+                        self.report("E_LEX_UNEXPECTED_CHAR", "A comment cannot contain U+0000", at);
+                    }
+                    self.at.byte += part.len();
+                    self.at.col += part.chars().count();
+                }
                 Comment(if doc {
                     crate::ast::Comment::Doc(body.into())
                 } else {

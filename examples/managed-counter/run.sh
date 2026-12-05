@@ -53,11 +53,10 @@ for tool in newuidmap newgidmap; do
 done
 python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 9))' ||
     fail "python3 3.9 or newer is required"
-unshare --help 2>&1 | grep -q -- '--map-users' ||
-    fail "unshare does not support --map-users" "util-linux 2.38 or newer is required"
 
 # The first subordinate UID/GID of this account becomes the agent.
 subid() { # FILE -> START of the first range for this user (by name or numeric UID)
+    [ -r "$1" ] || return 0
     awk -F: -v u="$user" -v n="$uid" '($1 == u || $1 == n) && $3 > 0 { print $2; exit }' "$1" 2> /dev/null
 }
 agent_uid=$(subid /etc/subuid)
@@ -68,6 +67,8 @@ agent_gid=$(subid /etc/subgid)
         "the agent runs as the first subordinate ID; it owns no files outside this demo"
 [ "$agent_uid" -ne "$uid" ] && [ "$agent_uid" -ne 0 ] ||
     fail "the subordinate UID range of $user overlaps the operator or root"
+[ "$agent_gid" -ne "$gid" ] && [ "$agent_gid" -ne 0 ] ||
+    fail "the subordinate GID range of $user overlaps the operator or root"
 
 # The agent's UID can read whatever "other" may read; the operator's home must be closed.
 home=${HOME:-}
@@ -85,15 +86,22 @@ done
 
 maps="--map-users=$uid:$uid:1 --map-users=$agent_uid:$agent_uid:1 --map-groups=$gid:$gid:1 --map-groups=$agent_gid:$agent_gid:1"
 # shellcheck disable=SC2086 # $maps is a list of flags
-err=$(unshare --user --mount --keep-caps $maps /usr/bin/true 2>&1) ||
+if ! err=$(unshare --user --mount --keep-caps $maps /usr/bin/true 2>&1); then
+    if grep -Eq '^NoNewPrivs:[[:space:]]*1$' /proc/self/status; then
+        fail "cannot map the subordinate UID/GID: this launcher has NoNewPrivs: 1 ($err)" \
+            "run the gate from the normal unprivileged operator session; do not relax the agent's restrictions"
+    fi
     fail "cannot create a user namespace with the agent's subordinate UID: $err" \
+        "util-linux 2.39 or newer is required for colon-separated UID/GID maps" \
         "unprivileged user namespaces must be enabled (sysctl kernel.unprivileged_userns_clone=1; user.max_user_namespaces > 0)" \
         "on Ubuntu 23.10+, AppArmor may restrict them: kernel.apparmor_restrict_unprivileged_userns" \
         "newuidmap/newgidmap must be setuid root or carry cap_setuid/cap_setgid"
+fi
 
 # --- run ------------------------------------------------------------------------------
 # A short path keeps operator.sock below UNIX_PATH_MAX (108 bytes).
 work=$(mktemp -d /tmp/al-managed.XXXXXX)
+printf 'managed-counter: temporary workspace: %s\n' "$work" >&2
 cleanup() {
     # Files of the agent's UID can only be removed from inside such a namespace.
     # shellcheck disable=SC2086

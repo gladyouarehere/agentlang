@@ -167,7 +167,7 @@ fn bootstraps_an_empty_private_root_and_reopens_without_the_seed_bundle() {
     assert_eq!(inspect.ir_hash, Some(source.ir_hash.clone()));
     assert_eq!(inspect.commit_id, Some(source.commit_id));
     assert!(source.text.contains("fn counter.step"));
-    let saved = h.checkpoint().unwrap();
+    let saved = h.checkpoint().unwrap().unwrap();
     assert!(Path::new(&saved.path).starts_with(root.join("cell/checkpoints")));
     assert_eq!(fs::metadata(&saved.path).unwrap().len(), saved.bytes);
     assert!(saved.bytes > 0);
@@ -183,6 +183,7 @@ fn bootstraps_an_empty_private_root_and_reopens_without_the_seed_bundle() {
     assert!(locked(ManagedHost::open(&f.host, &root, &f.path("run"), CELL, None, || now)), "a second writer acquired the managed root");
     drop(h);
     reaped(pid);
+    assert!(!f.path(&format!("run/host-{pid}.d")).exists(), "the reaped writer left its native copies");
     fs::remove_dir_all(f.path("seed")).unwrap();
 
     let mut reopened = f.open("store", None, now);
@@ -270,6 +271,66 @@ fn refuses_unmarked_wrong_seed_and_replaced_stores_before_host_exec() {
 }
 
 #[test]
+fn refuses_stale_and_forked_host_stores_with_the_same_root() {
+    use al_cli::managed_wire::{Receipt, StateParams, SubmitParams, VerifyResult};
+
+    let f = Fixture::new();
+    let source = COUNTER.replace("s.count = s.count + s.step_size;", "s.count = s.count + 0;");
+    let seed = f.seed("seed", &source, &[]);
+    let now = Instant::now();
+    drop(f.open("stale", Some(seed.clone()), now));
+
+    let apply = |store: &str, build: &str, delta: u32| {
+        let mut h = f.open(store, Some(seed.clone()), now);
+        let base = h.source().unwrap();
+        let ty = h.inspect().unwrap().state_type_hash.unwrap();
+        let repair = format!(
+            "patch counter base #{} {{ migrate CounterState#{ty} -> CounterState (old) {{
+                return CounterState {{ count: old.count + {delta}, ..old }};
+            }} }}", base.ir_hash);
+        let (built, bundle) = f.worker(build, json!({
+            "kind":"patch", "base_source":base.text, "base_ir_hash":base.ir_hash,
+            "granted":[], "source":repair, "build":true,
+        }));
+        let submit = SubmitParams { base_commit: base.commit_id, base_ir_hash: base.ir_hash.clone(),
+            source: repair, nonce: "a".repeat(32).parse().unwrap() };
+        let id = submit.proposal_id(CELL);
+        let checked = VerifyResult { ir_hash: built["ir_hash"].as_str().unwrap().parse().unwrap(), added_caps: vec![] };
+        assert_eq!(checked.ir_hash, base.ir_hash, "the migration must leave the program hash unchanged");
+        h.ledger().submit(&submit, checked.clone()).unwrap();
+        let manifest: Value = serde_json::from_slice(&fs::read(bundle.join("manifest.json")).unwrap()).unwrap();
+        let binary = bundle.join(manifest["binary"].as_str().unwrap());
+        h.patch(&binary, &checked.ir_hash, &base.ir_hash, &format!("managed:{id}"), &[]).unwrap().unwrap();
+        let commit = h.commits().unwrap().pop().unwrap();
+        assert_eq!(commit.parent, Some(base.commit_id));
+        h.ledger().finish(Receipt::Committed { proposal_id: id, commit_id: commit.commit_id,
+            generation: commit.generation }).unwrap();
+        let count = h.state(&StateParams { path: Some("count".into()), ..Default::default() })
+            .unwrap().unwrap();
+        assert_eq!(count.value.get(), delta.to_string());
+        commit
+    };
+    let current = apply("store", "repair", 1);
+    let fork = apply("fork", "repair-fork", 2);
+    assert_eq!((current.commit_id, current.generation, current.candidate_ir_hash),
+        (fork.commit_id, fork.generation, fork.candidate_ir_hash));
+    assert_ne!(current.note, fork.note);
+    let mut genuine = f.open("store", None, now);
+    assert_eq!(genuine.source().unwrap().commit_id, current.commit_id);
+    drop(genuine);
+
+    fs::rename(f.path("store/cell"), f.path("current-cell")).unwrap();
+    for replacement in ["stale", "fork"] {
+        let replacement = f.path(replacement).join("cell");
+        fs::rename(&replacement, f.path("store/cell")).unwrap();
+        let result = settled(|| ManagedHost::open(&f.host, &f.path("store"), &f.path("run"), CELL, None, || now));
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::InvalidData &&
+            e.to_string().contains("head disagrees with the control ledger")));
+        fs::rename(f.path("store/cell"), replacement).unwrap();
+    }
+}
+
+#[test]
 fn deadline_parks_without_losing_repair_access_and_crash_restores_the_checkpoint() {
     let f = Fixture::new();
     let spinning = COUNTER.replace("s.count = s.count + s.step_size;", "s.count = s.count + s.step_size;\n    if s.count == 4 || s.count == 8 { while true { continue; } }");
@@ -296,7 +357,7 @@ fn deadline_parks_without_losing_repair_access_and_crash_restores_the_checkpoint
     assert_ne!(built["ir_hash"].as_str().unwrap(), base.ir_hash.as_str());
     assert_eq!(built["added_caps"], json!([]));
 
-    let checkpoint = h.checkpoint().unwrap();
+    let checkpoint = h.checkpoint().unwrap().unwrap();
     assert_eq!(checkpoint.tick, fault.tick);
     let now = now + 2 * HEALTHY;
     crash(&mut h, now);

@@ -1,17 +1,69 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::{fs::OpenOptionsExt, net::UnixStream};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::{Value, json, value::RawValue};
 
 use crate::managed_ledger::Identity;
 use crate::managed_wire::{
-    CheckpointResult, Fault, Hash, HostStatus, InspectResult, ResumeResult, RpcError, SOURCE_LIMIT,
-    ServiceStatus, SourceResult, StateParams, StateResult, WireError, read_response_line,
+    CheckpointResult, Fault, Hash, HostStatus, InspectResult, REQUEST_LINE_LIMIT,
+    RESPONSE_FRAME_LIMIT, ResumeResult, RpcError, SOURCE_LIMIT, ServiceStatus, SourceResult,
+    StateParams, StateResult, WireError, read_line,
 };
+
+const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+// The v1 numeric ID and v2 string ID have different envelope overheads.
+const HOST_FRAME_LIMIT: usize = RESPONSE_FRAME_LIMIT + 32;
+
+pub(super) struct DeadlineStream {
+    stream: UnixStream,
+    expires: Instant,
+}
+
+impl DeadlineStream {
+    pub(super) fn new(stream: UnixStream, timeout: Duration) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        Ok(Self { stream, expires: Instant::now() + timeout })
+    }
+
+    fn transfer<T>(&self, events: libc::c_short, mut op: impl FnMut(&UnixStream) -> io::Result<T>) -> io::Result<T> {
+        let mut fd = libc::pollfd { fd: self.stream.as_raw_fd(), events, revents: 0 };
+        loop {
+            let left = self.expires.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            match op(&self.stream) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {},
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                result => return result,
+            }
+            let ms = left.as_millis().clamp(1, libc::c_int::MAX as u128) as libc::c_int;
+            if unsafe { libc::poll(&mut fd, 1, ms) } < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() != io::ErrorKind::Interrupted { return Err(e); }
+            }
+        }
+    }
+}
+
+impl Read for DeadlineStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.transfer(libc::POLLIN, |mut stream| stream.read(buf))
+    }
+}
+
+impl Write for DeadlineStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.transfer(libc::POLLOUT, |mut stream| stream.write(buf))
+    }
+
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
 
 /// One commit in the exclusive managed host's recovered journal, in journal order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,7 +77,7 @@ pub struct CommitFact {
 }
 
 pub(super) struct Rpc {
-    stream: Option<BufReader<UnixStream>>,
+    stream: Option<BufReader<DeadlineStream>>,
     next_id: u64,
     journal: Option<Journal>,
 }
@@ -38,7 +90,7 @@ fn data_error(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io:
     io::Error::new(io::ErrorKind::InvalidData, error)
 }
 
-fn object<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> io::Result<T> {
+pub(super) fn object<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> io::Result<T> {
     if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Err(invalid("expected a JSON object"));
     }
@@ -95,14 +147,15 @@ struct HostSource {
 
 impl Rpc {
     pub(super) fn new(stream: UnixStream) -> io::Result<Self> {
-        let timeout = Some(Duration::from_secs(5));
-        stream.set_read_timeout(timeout)?;
-        stream.set_write_timeout(timeout)?;
         Ok(Self {
-            stream: Some(BufReader::new(stream)),
+            stream: Some(BufReader::new(DeadlineStream::new(stream, CALL_TIMEOUT)?)),
             next_id: 1,
             journal: None,
         })
+    }
+
+    pub(super) fn connected(&self) -> bool {
+        self.stream.is_some()
     }
 
     fn call<T: DeserializeOwned>(&mut self, method: &str, params: Value) -> io::Result<T> {
@@ -117,23 +170,20 @@ impl Rpc {
         method: &str,
         params: Value,
     ) -> io::Result<Result<T, RpcError>> {
-        self.call_bounded(method, params, false)
-    }
-
-    // With `skip_oversized`, a complete reply line over the response limit is consumed and
-    // reported as `result_limit`, keeping the stream in step instead of losing the host.
-    fn call_bounded<T: DeserializeOwned>(
-        &mut self,
-        method: &str,
-        params: Value,
-        skip_oversized: bool,
-    ) -> io::Result<Result<T, RpcError>> {
         let stream = self.stream.as_mut().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotConnected, "the private host stream was lost")
         })?;
         let id = self.next_id;
+        let mut line = json!({"v": 1, "id": id, "method": method, "params": params}).to_string();
+        if line.len() > REQUEST_LINE_LIMIT {
+            return Ok(Err(RpcError::with_reason(
+                "E_BAD_REQUEST", "the request exceeds the private host's line limit", "invalid_line",
+            )));
+        }
+        line.push('\n');
         self.next_id += 1;
-        let result = Self::exchange(stream, id, method, params, skip_oversized);
+        stream.get_mut().expires = Instant::now() + CALL_TIMEOUT;
+        let result = Self::exchange(stream, id, line.as_bytes());
         if result.is_err() {
             self.stream = None;
         }
@@ -141,27 +191,12 @@ impl Rpc {
     }
 
     fn exchange<T: DeserializeOwned>(
-        stream: &mut BufReader<UnixStream>,
+        stream: &mut BufReader<DeadlineStream>,
         id: u64,
-        method: &str,
-        params: Value,
-        skip_oversized: bool,
+        line: &[u8],
     ) -> io::Result<Result<T, RpcError>> {
-        let mut line = json!({"v": 1, "id": id, "method": method, "params": params}).to_string();
-        line.push('\n');
-        stream.get_mut().write_all(line.as_bytes())?;
-        let bytes = match read_response_line(stream) {
-            Err(WireError::Limit) if skip_oversized => {
-                skip_line(stream)?;
-                return Ok(Err(RpcError::with_reason(
-                    "E_BAD_REQUEST",
-                    "managed result exceeds the response byte limit; request a narrower projection",
-                    "result_limit",
-                )));
-            }
-            other => other,
-        };
-        let bytes = bytes
+        stream.get_mut().write_all(line)?;
+        let bytes = read_line(stream, HOST_FRAME_LIMIT - 1)
             .map_err(|error| match error {
                 WireError::Io(error) => error,
                 _ => data_error(error),
@@ -222,6 +257,21 @@ impl Rpc {
         Ok((host, journal))
     }
 
+    pub(super) fn confirm_ready(
+        &mut self,
+        store: &Path,
+        identity: &Identity,
+        expected: (u64, u64),
+    ) -> io::Result<&Journal> {
+        let cell = &identity.cell;
+        let (host, journal) = self.verified(cell, store, identity)?;
+        let head = &journal.head()?.fact;
+        if host.tainted || (head.commit_id, head.generation) != expected {
+            return Err(invalid("unhealthy or inconsistent host"));
+        }
+        Ok(journal)
+    }
+
     pub(super) fn inspect(
         &mut self,
         cell: &str,
@@ -270,13 +320,20 @@ impl Rpc {
         })
     }
 
-    pub(super) fn checkpoint(&mut self) -> io::Result<CheckpointResult> {
-        self.call("checkpoint", json!({}))
+    pub(super) fn checkpoint(&mut self) -> io::Result<Result<CheckpointResult, RpcError>> {
+        self.call_checked("checkpoint", json!({}))
     }
 
     /// §8.2 `state` with only the parameters the caller set; the host applies its defaults.
     pub(super) fn state(&mut self, params: &StateParams) -> io::Result<Result<StateResult, RpcError>> {
-        self.call_bounded("state", serde_json::to_value(params).map_err(data_error)?, true)
+        // The native v1 path resolver takes a C string; do not silently project
+        // the prefix of a different path requested on the managed channel.
+        if params.path.as_ref().is_some_and(|path| path.contains('\0')) {
+            return Ok(Err(RpcError::with_reason(
+                "E_PATH_INVALID", "the state path contains a NUL character", "invalid_path",
+            )));
+        }
+        self.call_checked("state", serde_json::to_value(params).map_err(data_error)?)
     }
 
     pub(super) fn resume(&mut self) -> io::Result<Result<ResumeResult, RpcError>> {
@@ -332,25 +389,6 @@ pub struct PatchOutcome {
     pub probation_ticks: u64,
 }
 
-/// Consume the rest of an oversized line through its LF.
-fn skip_line(stream: &mut BufReader<UnixStream>) -> io::Result<()> {
-    loop {
-        let chunk = match stream.fill_buf() {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            other => other?,
-        };
-        if chunk.is_empty() {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the host closed its stream"));
-        }
-        if let Some(end) = chunk.iter().position(|&b| b == b'\n') {
-            stream.consume(end + 1);
-            return Ok(());
-        }
-        let n = chunk.len();
-        stream.consume(n);
-    }
-}
-
 // A v0.1 journal record including LF cannot exceed AL_JSON_MAX_INPUT.
 const JOURNAL_LINE_LIMIT: u64 = 1 << 20;
 const MANIFEST_LIMIT: u64 = 64 << 20;
@@ -401,6 +439,7 @@ struct CommitRecord {
     state_type_hash: Hash,
     #[serde(deserialize_with = "Option::deserialize")]
     checkpoint: Option<CommitCheckpoint>,
+    probation_ticks: u64,
     grants: Vec<String>,
     note: String,
 }
@@ -418,12 +457,16 @@ struct Commit {
 }
 
 #[derive(Default)]
-struct Journal {
+pub(super) struct Journal {
     commits: Vec<Commit>,
     history: History,
 }
 
 impl Journal {
+    pub(super) fn facts(&self) -> impl DoubleEndedIterator<Item = &CommitFact> + Clone {
+        self.commits.iter().map(|commit| &commit.fact)
+    }
+
     fn head(&self) -> io::Result<&Commit> {
         self.commits.last().ok_or_else(|| invalid("the recovered journal has no root"))
     }
@@ -472,7 +515,11 @@ fn check_manifest(store: &Path, cell: &str, commit: &Commit) -> io::Result<()> {
     if file.metadata()?.len() > MANIFEST_LIMIT {
         return Err(invalid("host artifact manifest is too large"));
     }
-    let manifest: Manifest = serde_json::from_reader(BufReader::new(file)).map_err(data_error)?;
+    let mut reader = BufReader::new(file.take(MANIFEST_LIMIT + 1));
+    let manifest: Manifest = serde_json::from_reader(&mut reader).map_err(data_error)?;
+    if reader.get_ref().limit() == 0 {
+        return Err(invalid("host artifact manifest is too large"));
+    }
     if manifest.cell_name != cell
         || manifest.ir_hash != commit.fact.candidate_ir_hash
         || manifest.state_type_hash != commit.state_type_hash
@@ -513,8 +560,17 @@ fn scan(reader: &mut impl BufRead, preflight: bool) -> io::Result<Journal> {
         }
         if line.pop() != Some(b'\n') {
             // Launch may ask the host to repair a torn tail; reconciliation may not ignore one.
-            if preflight && (n as u64) < JOURNAL_LINE_LIMIT {
-                return Ok(journal);
+            if preflight {
+                if (n as u64) < JOURNAL_LINE_LIMIT { return Ok(journal); }
+                // A long unterminated tail is still a torn write, but a long
+                // complete record is corrupt. Check for LF without buffering it.
+                loop {
+                    let chunk = reader.fill_buf()?;
+                    if chunk.is_empty() { return Ok(journal); }
+                    if chunk.contains(&b'\n') { break; }
+                    let size = chunk.len();
+                    reader.consume(size);
+                }
             }
             return Err(invalid("incomplete or oversized host journal record"));
         }
@@ -568,10 +624,13 @@ fn commit_fact(seq: u64, mut row: CommitRecord, head: Option<&Commit>) -> io::Re
     let valid = match head {
         None => row.transition == Transition::Start
             && row.parent.is_none()
+            && row.probation_ticks == 0
             && row.base_ir_hash.is_none()
             && row.checkpoint.is_some()
             && row.note.is_empty(),
         Some(head) => row.transition == Transition::Patch
+            && row.probation_ticks == 1
+            && row.checkpoint.is_some()
             && row.parent == Some(head.fact.commit_id)
             && row.base_ir_hash.as_ref() == Some(&head.fact.candidate_ir_hash)
             && head.fact.grants.iter().all(|grant| row.grants.binary_search(grant).is_ok())
@@ -595,21 +654,13 @@ fn commit_fact(seq: u64, mut row: CommitRecord, head: Option<&Commit>) -> io::Re
 }
 
 /// Read-only launch preflight. The host still acquires the store lock and recovers the journal.
-pub(super) fn preflight(
-    cell: &str,
-    store: &Path,
-    identity: &Identity,
-) -> io::Result<Option<(u64, CommitFact)>> {
-    if cell != identity.cell {
-        return Err(invalid("the requested cell does not match the bootstrap identity"));
-    }
-    let mut journal = read_journal(store, true)?;
+pub(super) fn preflight(store: &Path, identity: &Identity) -> io::Result<Option<Journal>> {
+    let journal = read_journal(store, true)?;
     if journal.commits.is_empty() {
         return Ok(None);
     }
-    journal.validate(cell, store, identity)?;
-    let root = journal.commits[0].fact.commit_id;
-    Ok(journal.commits.pop().map(|head| (root, head.fact)))
+    journal.validate(&identity.cell, store, identity)?;
+    Ok(Some(journal))
 }
 
 #[cfg(test)]
@@ -621,6 +672,10 @@ mod tests {
         let journal = b"{\"seq\":1,\"time\":0,\"type\":\"reserve\",\"gen\":1}\n{\"seq\":2,\"type\":\"commit\"";
         assert!(scan(&mut &journal[..], true).unwrap().commits.is_empty());
         assert!(scan(&mut &journal[..], false).is_err());
+        let mut tail = vec![b' '; JOURNAL_LINE_LIMIT as usize + 1];
+        assert!(scan(&mut &tail[..], true).unwrap().commits.is_empty());
+        tail.push(b'\n');
+        assert!(scan(&mut &tail[..], true).is_err());
     }
 
     #[test]
@@ -631,5 +686,27 @@ mod tests {
         let mut rpc = Rpc::new(client).unwrap();
         assert_eq!(rpc.tainted().unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(rpc.checkpoint().unwrap_err().kind(), io::ErrorKind::NotConnected);
+    }
+
+    #[test]
+    fn available_data_does_not_extend_the_exchange_deadline() {
+        let (client, mut host) = UnixStream::pair().unwrap();
+        host.write_all(b"partial frame").unwrap();
+        let mut stream = DeadlineStream::new(client, Duration::ZERO).unwrap();
+        assert_eq!(stream.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn invalid_private_requests_never_reach_the_host() {
+        let (client, mut host) = UnixStream::pair().unwrap();
+        let mut rpc = Rpc::new(client).unwrap();
+        let params = StateParams { path: Some("x".repeat(REQUEST_LINE_LIMIT)), ..Default::default() };
+        assert_eq!(rpc.state(&params).unwrap().unwrap_err().details["reason"], "invalid_line");
+        let nul = StateParams { path: Some("count\0.invalid".into()), ..Default::default() };
+        assert_eq!(rpc.state(&nul).unwrap().unwrap_err().code, "E_PATH_INVALID");
+
+        host.write_all(b"{\"v\":1,\"id\":1,\"ok\":true,\"result\":{\"tainted\":false}}\n")
+            .unwrap();
+        assert!(!rpc.tainted().unwrap(), "a rejected request closed or advanced the host stream");
     }
 }

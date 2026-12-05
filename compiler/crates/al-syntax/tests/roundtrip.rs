@@ -199,3 +199,18 @@ fn comments_before_separators_and_terminal_content_cr_are_preserved() {
         "struct S {\n    n: i64, // after field\n}\n// end\r\r\n",
     );
 }
+
+#[test]
+fn nul_is_rejected_in_verbatim_comments_but_preserved_in_string_values() {
+    for prefix in ["// ", "/// "] {
+        let source = format!("fn f() -> void {{}}\n{prefix}é\0tail\n");
+        let (program, diagnostics) = parse_program(&source, "nul.al");
+        assert!(program.is_none());
+        let [d] = diagnostics.as_slice() else { panic!("{diagnostics:?}") };
+        assert_eq!(d.code, "E_LEX_UNEXPECTED_CHAR");
+        assert_eq!(&source[d.span.start..d.span.end], "\0");
+        assert_eq!((d.span.line, d.span.col), (2, prefix.len() + 2));
+    }
+    assert_eq!(roundtrip("fn f() -> void { log(in \"a\0b\"); }"),
+               "fn f() -> void {\n    log(in \"a\\0b\");\n}\n");
+}

@@ -151,9 +151,9 @@ def lost_response(g):
     # Discard the response on the actual delegated stream from an agent-UID process.
     frame = json.dumps({"v": 2, "id": "lost-repair", "method": "submit", "params": params}) + "\n"
     demo.run("agent", ["/usr/bin/python3", "-I", "-c",
-             "import socket, sys; s = socket.socket(fileno=3); s.shutdown(socket.SHUT_RD); "
+             "import os, socket, sys; s = socket.socket(fileno=int(os.environ['AGENT_FD'])); s.shutdown(socket.SHUT_RD); "
              "s.sendall(sys.argv[1].encode()); s.shutdown(socket.SHUT_WR)", frame],
-             fd3=demo.daemon["agent_end"].fileno(), env=demo.agent_env(), cwd=demo.home)
+             pass_fd=demo.daemon["agent_end"].fileno(), env=demo.agent_env(), cwd=demo.home)
     ledger, _ = paths(g)
     wait_for(g, "lost response terminal publication", lambda: terminals(ledger, q["proposal_id"]))
     published = g.operator_call("approve", q)["result"]  # Nonpending ID; never dispatches.
@@ -337,13 +337,13 @@ def live_cuts(g):
     start(g, **extra)
     ready(g)
     ledger, journal = paths(g)
-    for event, action, error, status in (
-        ("agent_submit", "fail", "E_STORE_WRITE", "not_committed"),
-        ("agent_submit", "after", "E_TRANSPORT", "not_committed"),
-        ("host", "before", "E_CELL_BUSY", "committed"),
-        ("host", "after", "E_CELL_BUSY", "committed"),
-        ("supervisor_finish", "before", "E_TRANSPORT", "committed"),
-        ("supervisor_finish", "after", "E_TRANSPORT", "committed"),
+    for event, action, status in (
+        ("agent_submit", "fail", "not_committed"),
+        ("agent_submit", "after", "not_committed"),
+        ("host", "before", "committed"),
+        ("host", "after", "committed"),
+        ("supervisor_finish", "before", "committed"),
+        ("supervisor_finish", "after", "committed"),
     ):
         label = f"{event}/{action} sync cut"
         base, size, params = g.facts(), step(g), proposal(g, REPAIR)
@@ -354,10 +354,13 @@ def live_cuts(g):
             parent_state = checkpoint.read_bytes()
         target, tag = (journal, f"managed:{proposal_id}") if host_cut else (ledger, f'"op":"{event}"')
         arm(marker, target, tag, action)
-        reply = g.agent("submit", params, rc=3 if error == "E_TRANSPORT" else 4)["error"]
+        reply = g.agent("submit", params, rc=3)["error"]
         g.check(f"{label}: reached journal boundary without success",
-                not marker.exists() and reply["code"] == error and reply["details"]["proposal_id"] == proposal_id)
-        if error == "E_TRANSPORT":
+                not marker.exists() and reply["code"] == "E_TRANSPORT" and reply["details"]["proposal_id"] == proposal_id)
+        if host_cut or action == "fail":
+            reason = "dispatch_unresolved" if host_cut else "control_ledger_uncertain"
+            g.check(f"{label}: unknown outcome, not a refusal", reply["details"]["reason"] == reason)
+        else:
             g.check(f"{label}: cut terminated the isolated daemon", demo.daemon["proc"].wait(timeout=10) == 86)
             demo.stop_daemon()
             if event == "supervisor_finish" and action == "before":

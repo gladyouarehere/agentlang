@@ -11,7 +11,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -256,8 +256,14 @@ fn same_ir_repair_is_reconciled_at_each_surviving_sync_prefix() {
     corrupt_ledger[check_digit] = if corrupt_ledger[check_digit] == b'0' { b'1' } else { b'0' };
     after.install(&f, &corrupt_ledger, &after.journal);
     let (error, code) = launch(&f, CELL, STORE, RUN, &[]).err().expect("corrupt control ledger must refuse startup");
-    assert_eq!((error["error"]["code"].as_str(), code), (Some("E_STORE_MISMATCH"), 4), "{error}");
+    assert_eq!((error["error"]["code"].as_str(), code), (Some("E_STORE_CORRUPT"), 4), "{error}");
     assert_eq!(f.ledger(STORE), corrupt_ledger);
+
+    after.install(&f, &after.ledger, &after.journal);
+    let object = fs::read_dir(f.path(&format!("{STORE}/control/objects"))).unwrap().next().unwrap().unwrap().path();
+    fs::remove_file(object).unwrap();
+    let (error, code) = launch(&f, CELL, STORE, RUN, &[]).err().expect("a referenced source is missing");
+    assert_eq!((error["error"]["code"].as_str(), code), (Some("E_STORE_CORRUPT"), 4), "{error}");
 }
 
 #[test]
@@ -487,6 +493,80 @@ fn real_host_exits_latch_across_daemons_until_operator_restart() {
 }
 
 #[test]
+fn failed_seed_launch_can_retry_and_queries_continue_during_a_blocked_restart() {
+    const HOST_WRAPPER_DIR: &str = "AL_TEST_HOST_WRAPPER_DIR";
+    let Some(wrapper) = std::env::var_os(HOST_WRAPPER_DIR).map(PathBuf::from) else {
+        if !sandbox() { return; }
+        let f = Fixture::new();
+        let host = std::env::var_os("AGENTLANG_HOST").filter(|p| !p.is_empty()).map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../runtime/build/agentlang-host"));
+        symlink(host.canonicalize().unwrap(), f.path("real-host")).unwrap();
+        let script = f.write("host-wrapper", r#"#!/bin/sh
+dir=${0%/*}
+if [ ! -f "$dir/attempted" ]; then
+    : > "$dir/attempted"
+    exit 1
+fi
+if [ -f "$dir/block" ]; then
+    echo "$$" > "$dir/waiting"
+    kill -STOP "$$"
+fi
+exec "$dir/real-host" "$@"
+"#);
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "failed_seed_launch_can_retry_and_queries_continue_during_a_blocked_restart"])
+            .env("AGENTLANG_HOST", script).env(HOST_WRAPPER_DIR, &f.dir.0)
+            .status().unwrap().success());
+        return;
+    };
+
+    let mut f = Fixture::new();
+    let mut d = bootstrap(&f);
+    let root = ready(&mut d)["commit_id"].clone();
+    let grant = d.proposal(&mut f, GRANT);
+    let pending = d.ok("submit", grant);
+    assert_eq!(pending["status"], "pending");
+    let query = json!({"proposal_id": pending["proposal_id"]});
+
+    fs::write(wrapper.join("block"), b"").unwrap();
+    let mut restart = d.operator_stream();
+    restart.get_mut().write_all(&frame("restart", "restart", &json!({}))).unwrap();
+    let pid = eventually("the suspended replacement writer", || {
+        let pid: libc::pid_t = fs::read_to_string(wrapper.join("waiting")).ok()?.trim().parse().ok()?;
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit_once(") ")?.1.starts_with("T ").then_some(pid)
+    });
+    struct Paused(libc::pid_t);
+    impl Drop for Paused {
+        fn drop(&mut self) { unsafe { libc::kill(self.0, libc::SIGCONT) }; }
+    }
+    let paused = Paused(pid);
+    fs::remove_file(wrapper.join("block")).unwrap();
+
+    d.agent.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    assert_eq!(d.inspect()["status"], "recovering");
+    assert_eq!(d.ok("proposal", query.clone()), pending);
+    let mut op = d.operator_stream();
+    op.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let review = exchange(&mut op, "review", &frame("review", "review", &query));
+    assert_eq!(review["result"]["decision"], "pending", "{review}");
+    let checkpoint = exchange(&mut op, "ckpt", &frame("ckpt", "checkpoint", &json!({})));
+    assert_eq!((error_code(&checkpoint), &checkpoint["error"]["details"]["status"]),
+        ("E_CELL_BUSY", &json!("recovering")));
+    assert_eq!(error_code(&d.agent("source", json!({}))), "E_CELL_BUSY");
+
+    drop(paused);
+    let mut line = String::new();
+    restart.read_line(&mut line).unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["result"]["status"], "ready", "{reply}");
+    assert_eq!(d.inspect()["commit_id"], root);
+    assert_eq!(d.ok("proposal", query), pending, "restart is not approval");
+    d.stop();
+}
+
+#[test]
 fn live_journal_sync_cuts() {
     const MARKER: &str = "AL_TEST_SYNC_MARKER";
     let Some(marker) = std::env::var_os(MARKER).map(PathBuf::from) else {
@@ -514,27 +594,40 @@ fn live_journal_sync_cuts() {
         return;
     };
 
-    for (row, action, reply, status, count) in [
-        ("agent_submit", "fail", Some("E_STORE_WRITE"), "not_committed", 41),
+    for (row, action, reason, status, count) in [
+        ("agent_submit", "fail", Some("control_ledger_uncertain"), "not_committed", 41),
         ("agent_submit", "after", None, "not_committed", 41),
-        ("host", "before", Some("E_CELL_BUSY"), "committed", 42),
-        ("host", "after", Some("E_CELL_BUSY"), "committed", 42),
-        ("supervisor_finish", "fail", Some("E_CELL_BUSY"), "committed", 42),
+        ("operator_approve", "fail", Some("control_ledger_uncertain"), "not_committed", 41),
+        ("host", "before", Some("dispatch_unresolved"), "committed", 42),
+        ("host", "after", Some("dispatch_unresolved"), "committed", 42),
+        ("supervisor_finish", "fail", Some("dispatch_unresolved"), "committed", 42),
         ("supervisor_finish", "after", None, "committed", 42),
     ] {
         let mut f = Fixture::new();
         let mut d = bootstrap(&f);
-        let p = d.proposal(&mut f, REPAIR);
+        let p = d.proposal(&mut f, if row == "operator_approve" { GRANT } else { REPAIR });
         let id = proposal_id(&p, CELL);
         let (file, tag) = if row == "host" { ("cell/journal.ndjson", format!("managed:{id}")) }
             else { ("control/ledger.ndjson", format!("\"op\":\"{row}\"")) };
         fs::write(&marker, format!("{}\n{tag}\n{action}", f.path(STORE).join(file).display())).unwrap();
-        d.agent.get_mut().write_all(&frame("cut", "submit", &p)).unwrap();
+        let mut operator_stream;
+        let (stream, method, params) = if row == "operator_approve" {
+            assert_eq!(d.ok("submit", p.clone())["status"], "pending");
+            operator_stream = d.operator_stream();
+            (&mut operator_stream, "approve", json!({"proposal_id": id}))
+        } else {
+            (&mut d.agent, "submit", p.clone())
+        };
+        stream.get_mut().write_all(&frame("cut", method, &params)).unwrap();
         let mut line = String::new();
-        d.agent.read_line(&mut line).unwrap();
+        stream.read_line(&mut line).unwrap();
         assert!(!marker.exists(), "{row}/{action} never reached the requested sync: {line}");
-        if let Some(code) = reply {
-            assert_eq!(error_code(&serde_json::from_str(&line).unwrap()), code, "{row}/{action}: {line}");
+        if let Some(reason) = reason {
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(error_code(&reply), "E_TRANSPORT", "{row}/{action}: {line}");
+            assert_eq!(reply["error"]["details"], json!({
+                "status": "recovering", "reason": reason, "proposal_id": id,
+            }));
             ready(&mut d); // the monitor must recover without a fresh daemon
         } else {
             assert!(line.is_empty(), "acknowledged before {row} sync: {line}");
@@ -545,6 +638,10 @@ fn live_journal_sync_cuts() {
         let receipt = d.ok("proposal", json!({"proposal_id": id}));
         assert_eq!(receipt["status"], status, "{row}/{action}: {receipt}");
         assert_eq!(d.ok("submit", p), receipt);
+        if row == "operator_approve" {
+            assert_eq!(d.operator("approve", json!({"proposal_id": id}))["result"], receipt);
+            assert_eq!(d.inspect()["granted"], json!([]));
+        }
         assert_eq!(d.count(), count);
         d.stop();
     }

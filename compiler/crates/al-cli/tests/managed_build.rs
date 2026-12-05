@@ -12,6 +12,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use al_cli::managed_build::{Job, Limits, Profile, run};
+use al_cli::managed_wire::RESPONSE_FRAME_LIMIT;
 use al_cli::output::Ctx;
 use al_cli::pipeline::{self, Scratch};
 use al_syntax::FileKind;
@@ -21,13 +22,19 @@ const SEED: &str = include_str!("fixtures/counter.al");
 const MIGRATE: &str = include_str!("fixtures/patch_v2.al");
 const BWRAP: &str = "/usr/bin/bwrap";
 
+fn release_profile() -> Profile {
+    Profile::system(BWRAP, env!("CARGO_BIN_EXE_agentlang-build-job"), env!("CARGO_BIN_EXE_agentlang-build-worker"))
+}
+
 /// The release profile, or `None` after printing why the deployment prerequisite is unavailable
 /// on this host (only when explicitly acknowledged).
 fn profile() -> Option<Profile> {
-    let p = Profile::system(BWRAP, env!("CARGO_BIN_EXE_agentlang-build-job"), env!("CARGO_BIN_EXE_agentlang-build-worker"));
-    let probe = Command::new(BWRAP).args(["--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent",
-        "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
-        "--size", "65536", "--tmpfs", "/job", "/usr/bin/true"]).output();
+    let p = release_profile();
+    let mut probe = Command::new(BWRAP);
+    probe.args(["--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent"]);
+    for root in &p.roots { probe.arg("--ro-bind").arg(root).arg(root); }
+    for (link, target) in &p.links { probe.arg("--symlink").arg(target).arg(link); }
+    let probe = probe.args(["--size", "65536", "--tmpfs", "/job", "/usr/bin/true"]).output();
     let problem = match (&probe, p.validate(&[])) {
         (Ok(out), Ok(())) if out.status.success() => return Some(p),
         (Err(e), _) => format!("cannot run {BWRAP}: {e}"),
@@ -163,6 +170,7 @@ fn a_probe_under_the_same_launcher_sees_no_store_descriptors_or_network() {
     fs::create_dir(&store).unwrap();
     fs::write(store.join("journal"), "secret").unwrap();
     let home = std::env::var("HOME").unwrap_or_else(|_| "/home".into());
+    let (_, base) = standalone(SEED);
 
     // An inherited agent channel: a connected socket without FD_CLOEXEC, as `--agent-fd` is.
     let (agent, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -186,9 +194,10 @@ writable=""
 for d in / /usr /usr/bin /dev /dev/shm /run /run/agentlang /proc/self /job /job/work /job/tmp; do
   touch "$d/.w" 2>/dev/null && writable="$writable $d"
 done
-printf '{{"ok":true,"result":{{"fds":"%s","env":"%s","seen":"%s","tcp":"%s","ifaces":"%s","abstract":"%s","writable":"%s","as":"%s","fsize":"%s","uidmap":"%s"}},"diagnostics":[]}}' \
-  "$fds" "$env" "$seen" "$tcp" "$ifaces" "$abstract" "$writable" "$(ulimit -v)" "$(ulimit -f)" "$(head -c 200 /proc/self/uid_map | tr -s ' ' | tr -d '\n')"
-"#, store = store.display(), home = home, root = t.0.display());
+proc=$(awk '$2 == "/proc" {{ split($4, opts, ","); print opts[1] }}' /proc/mounts)
+printf '{{"ok":true,"result":{{"cell":"counter","ir_hash":"{ir_hash}","state_type_hash":"{state_hash}","added_caps":[],"fds":"%s","env":"%s","seen":"%s","tcp":"%s","ifaces":"%s","abstract":"%s","writable":"%s","as":"%s","fsize":"%s","uidmap":"%s","proc":"%s"}},"diagnostics":[]}}' \
+  "$fds" "$env" "$seen" "$tcp" "$ifaces" "$abstract" "$writable" "$(ulimit -v)" "$(ulimit -f)" "$(head -c 200 /proc/self/uid_map | tr -s ' ' | tr -d '\n')" "$proc"
+"#, store = store.display(), home = home, root = t.0.display(), ir_hash = base.ir_hash, state_hash = base.manifest.state_type_hash);
     p.worker = script(&t.0, "probe", &body);
     let built = run(&p, &seed(), None, &[&store]).unwrap();
     let f = &built.facts;
@@ -200,6 +209,7 @@ printf '{{"ok":true,"result":{{"fds":"%s","env":"%s","seen":"%s","tcp":"%s","ifa
     assert_eq!(f["ifaces"], "lo ", "{f}");
     assert_eq!(f["abstract"], "0", "{f}");
     assert_eq!(f["writable"], " /job /job/work /job/tmp", "{f}");
+    assert_eq!(f["proc"], "ro", "{f}");
     assert_eq!(f["as"], ((1u64 << 30) / 1024).to_string(), "{f}");
     assert_eq!(f["fsize"], ((64u64 << 20) / 1024).to_string(), "{f}");
     assert!(listener.set_nonblocking(true).is_ok() && listener.accept().is_err(), "the probe reached the host network");
@@ -260,6 +270,18 @@ fn scratch_ceiling_fails_a_real_build_without_publishing() {
 }
 
 #[test]
+fn oversized_encoded_job_is_rejected_before_launch() {
+    let p = release_profile();
+    // The test exercises the private encoded limit, not the public input or canonical-source cap.
+    let job = Job::Seed { source: "\x01".repeat(RESPONSE_FRAME_LIMIT / 6 + 1), granted: vec![] };
+    let t = Scratch::new("mb-request").unwrap();
+    let dest = t.0.join("out.albundle");
+    let r = run(&p, &job, Some(&dest), &[]).unwrap_err();
+    assert_eq!(reason(&r), ("E_CC_FAILED", "build_limit", "request"), "{:?}", r.failure);
+    nothing_published(&dest);
+}
+
+#[test]
 fn missing_or_failing_isolation_refuses_to_build() {
     let Some(p) = profile() else { return };
     let t = Scratch::new("mb-iso").unwrap();
@@ -290,6 +312,19 @@ fn missing_or_failing_isolation_refuses_to_build() {
     unavailable(&store_visible);
     let loose = Profile { limits: Limits { wall: Duration::from_secs(11), ..Limits::default() }, ..p.clone() };
     unavailable(&loose);
+}
+
+#[test]
+fn invalid_toolchain_path_is_refused_before_launch() {
+    let t = Scratch::new("mb-path").unwrap();
+    let dir = t.0.join("tool:dir");
+    fs::create_dir(&dir).unwrap();
+    let mut p = release_profile();
+    p.roots.push(dir.clone());
+    p.path.push(dir);
+    let r = run(&p, &seed(), None, &[]).unwrap_err();
+    assert_eq!(reason(&r), ("E_CC_FAILED", "isolation_unavailable", ""));
+    assert!(r.failure.message.contains("invalid PATH entry"), "{:?}", r.failure);
 }
 
 #[test]

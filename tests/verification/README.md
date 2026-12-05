@@ -48,7 +48,7 @@ All 21 samples committed generation 2. After the commit and again after a daemon
 
 ### Operator handoff
 
-1. Use the qualified profile above: x86-64 Linux/glibc, user and mount namespaces, a subordinate UID/GID range for the operator account, setcap `newuidmap`/`newgidmap`, bubblewrap, util-linux ≥ 2.38, and a home directory that other users cannot read. Launch from a session with `NoNewPrivs: 0`. See [prerequisites](../../examples/managed-counter/README.md#prerequisites).
+1. Use the qualified profile above: x86-64 Linux/glibc, user and mount namespaces, a subordinate UID/GID range for the operator account, setcap `newuidmap`/`newgidmap`, bubblewrap, util-linux ≥ 2.39 (colon-separated ID maps), and a home directory that other users cannot read. Launch from a session with `NoNewPrivs: 0`. See [prerequisites](../../examples/managed-counter/README.md#prerequisites).
 2. Before deploying, run both `make test-managed` profiles and `examples/managed-counter/run.sh` on the target machine. Any failure or preflight stop means that machine is not qualified. There is no single-UID or standalone fallback.
 3. Run one `agentlangd` per cell and store. Give the agent only its end of a connected stream (`--agent-fd`), never `operator.sock`, the store, a standalone socket or runtime directory. Start with `--initial` only on an empty store. Grants default to empty.
 4. Put the store on durable storage with a filesystem quota, in an operator-owned `0700` directory. Keep the runtime directory short (`operator.sock` within 108 bytes) and `0700`. Follow the [operator runbook](../../examples/managed-counter/README.md#operator-runbook) for review, approve/deny, checkpoint, resume, restart, fresh channels and the service-limit table.

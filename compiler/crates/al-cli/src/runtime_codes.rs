@@ -98,14 +98,15 @@ pub const RUNTIME_CODES: &[RuntimeCode] = &[
     ),
     error(
         "E_CELL_BUSY",
-        "Cell did not reach an update point in time",
+        "Request not dispatched",
         "All methods except `ping` and `interrupt` run on the cell thread at an update point. \
          The cell did not reach one within the request timeout (`--request-timeout-ms`, default \
          5000, or the request's `timeout_ms`), typically because a step is running very long or \
-         is stuck. The request was skipped: E_CELL_BUSY guarantees it made no change.",
+         is stuck. In managed mode the supervisor can also be recovering or waiting for \
+         another approval. E_CELL_BUSY guarantees this request made no change.",
         "agentlang state counter   # while a step loops for a long time",
         "Run `agentlang interrupt <target>` to stop the running entry (it parks the cell), or \
-         retry with a larger timeout; check `agentlang inspect <target>` for `step_running_ms`.",
+         retry with a larger timeout. In managed mode inspect service status and pending receipts.",
     ),
     error(
         "E_SHUTTING_DOWN",
@@ -394,10 +395,11 @@ pub const RUNTIME_CODES: &[RuntimeCode] = &[
     error(
         "E_NO_STORE",
         "No durable store configured",
-        "`checkpoint` needs a durable generation store, but the host was started without \
-         `--store`. Nothing was changed.",
+        "`checkpoint` needs a durable store, or the managed daemon was asked to reopen a \
+         directory without a bootstrapped store. No new store was initialized.",
         "agentlang checkpoint counter   # host started without --store",
-        "Restart the cell with `agentlang run <file> --store [DIR]` to enable checkpoints.",
+        "For standalone checkpoints, start with `agentlang run <file> --store [DIR]`. For a \
+         managed cell, select its original store or bootstrap an empty one with `--initial`.",
     ),
     error(
         "E_STORE_WRITE",
@@ -406,27 +408,27 @@ pub const RUNTIME_CODES: &[RuntimeCode] = &[
          record was appended, so the operation (`patch`, `rollback`, `checkpoint`) was vetoed. \
          The previous commit, state and grants survive unchanged.",
         "agentlang patch counter patch.al   # store disk full",
-        "Free space or fix permissions on the store directory, then resend the request.",
+        "Free space or fix permissions. For a managed proposal, query the existing ID first. \
+         A `not_committed` receipt is final; replaying it will not dispatch anything.",
     ),
     error(
         "E_STORE_LOCKED",
-        "Store is locked by another host",
-        "The store directory's `lock` is held exclusively by another live host for its whole \
-         lifetime, so this host cannot open it. Start-up fails; the other process is \
-         unaffected.",
+        "Store or managed runtime directory is already in use",
+        "A running host owns the store, or a supervisor owns the managed store or runtime \
+         directory. The competing process cannot take over; the existing owner is unaffected.",
         "agentlang run counter.al --store   # a second time, while the first still runs",
-        "Talk to the running process (`agentlang list`, `agentlang inspect counter`), or stop \
-         it with `agentlang stop <target>` before starting another host on the same store.",
+        "Use the existing host (standalone) or the existing agent/operator endpoint (managed). \
+         Stop its owner cleanly before restarting; do not delete locks or sockets.",
     ),
     error(
         "E_STORE_CORRUPT",
-        "Store journal is corrupt",
-        "The journal contains a complete (newline-terminated) record that is invalid, a \
-         non-increasing sequence number, or broken parentage. Unlike a torn last line, this is \
-         never repaired automatically. The host refuses to start from the store.",
+        "Store records or referenced data are corrupt",
+        "A complete record is invalid, a referenced managed source is missing, or the \
+         host's recovered lineage disagrees with the control ledger. This is not a torn \
+         final line or evidence that a proposal never existed.",
         "agentlang run counter --store   # journal.ndjson edited by hand",
-        "Restore the store directory from a backup, or start with a fresh `--store DIR`; do not \
-         edit `journal.ndjson` by hand.",
+        "Restore a consistent backup. For a managed store, restore `control/` and `cell/` \
+         together. Do not edit the journals or discard a receipt to force a retry.",
     ),
     error(
         "E_STORE_MISMATCH",
@@ -515,13 +517,13 @@ pub const RUNTIME_CODES: &[RuntimeCode] = &[
     ),
     error(
         "E_TRANSPORT",
-        "Connection to the host failed",
-        "The CLI could not connect to the host's socket, or the connection was closed before a \
-         complete reply arrived. If the request was sent, it may or may not have taken effect \
-         (it was not necessarily reverted). Exit code 3.",
-        "agentlang patch counter patch.al   # host killed while patching",
-        "Check `agentlang list` and `agentlang inspect <target>` / `agentlang history \
-         <target>` to see whether the request took effect before resending it.",
+        "Request outcome could not be confirmed",
+        "The connection failed, the reply was incomplete or untrustworthy, or the managed \
+         supervisor could not confirm a durable decision. A sent request may already have \
+         taken effect. Exit code 3.",
+        "agentlang patch counter patch.al   # host stopped while patching",
+        "In managed mode query the same proposal_id, on a fresh stream if necessary; never \
+         retry with a new nonce. In standalone mode inspect the host and its history.",
     ),
     error(
         "E_HOST_NOT_FOUND",

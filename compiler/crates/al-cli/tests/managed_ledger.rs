@@ -1,8 +1,10 @@
 use al_cli::managed_ledger::*;
-use al_cli::managed_wire::{Decision, Hash, Receipt, RpcError, SubmitParams, VerifyResult};
+use al_cli::managed_wire::{
+    Decision, Hash, RESPONSE_FRAME_LIMIT, Receipt, RpcError, SubmitParams, VerifyResult,
+};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -153,6 +155,79 @@ fn exact_review_idempotence_and_denial_never_touch_the_host_store() {
     );
 }
 
+#[test]
+fn committed_base_cannot_be_replaced_by_a_stale_intent_or_approval() {
+    let s = Store::new();
+    let mut l = s.init();
+    let pending = params(1);
+    let pending_id = pending.proposal_id("counter");
+    l.submit(&pending, checked(true)).unwrap();
+    let direct = params(2);
+    l.submit(&direct, checked(false)).unwrap();
+    l.finish(Receipt::Committed {
+        proposal_id: direct.proposal_id("counter"),
+        commit_id: 7,
+        generation: 2,
+    })
+    .unwrap();
+    drop(l);
+    let mut l = s.open().unwrap();
+    let prefix = fs::read(s.journal()).unwrap();
+
+    // Same program hash after a repair is not the same base commit.
+    assert!(l.submit(&params(3), checked(false)).is_err());
+    assert!(l.approve(&pending_id).is_err());
+    let mut next = params(4);
+    next.base_commit = 7;
+    next.base_ir_hash = hash(2);
+    assert!(l.submit(&next, checked(false)).is_err());
+    assert_eq!(fs::read(s.journal()).unwrap(), prefix);
+    assert_eq!(l.pending().unwrap(), Some(&pending_id));
+    assert_eq!(l.dispatching().unwrap(), None);
+
+    next.base_ir_hash = hash(1);
+    l.submit(&next, checked(false)).unwrap();
+    let next_id = next.proposal_id("counter");
+    assert!(
+        l.finish(Receipt::Committed {
+            proposal_id: next_id.clone(),
+            commit_id: 9,
+            generation: 2,
+        })
+        .is_err()
+    );
+    let commit = Receipt::Committed {
+        proposal_id: next_id.clone(),
+        commit_id: 9,
+        generation: 3,
+    };
+    l.finish(commit.clone()).unwrap();
+    drop(l);
+    assert_eq!(s.open().unwrap().proposal(&next_id).unwrap(), &commit);
+}
+
+#[test]
+fn oversized_intent_does_not_publish_its_source() {
+    let s = Store::new();
+    let mut l = s.init();
+    let p = params(1);
+    let checked = VerifyResult {
+        ir_hash: hash(1),
+        added_caps: vec!["x".repeat(RESPONSE_FRAME_LIMIT + 4096)],
+    };
+    assert!(l.submit(&p, checked).is_err());
+    drop(l);
+    assert_eq!(
+        s.open()
+            .unwrap()
+            .proposal(&p.proposal_id("counter"))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    assert!(fs::read_dir(s.objects()).unwrap().next().is_none());
+}
+
 fn no_space(_: Boundary) -> io::Result<()> {
     Err(io::Error::from_raw_os_error(libc::ENOSPC))
 }
@@ -185,6 +260,9 @@ fn known_failures_before_object_rename_or_append_publish_no_receipt() {
             l.submit(&p, checked(true)).unwrap_err().raw_os_error(),
             Some(libc::ENOSPC)
         );
+        if boundary == Boundary::BeforeObjectRename {
+            assert!(fs::read_dir(store.objects()).unwrap().next().is_none());
+        }
         assert_eq!(l.proposal(&id).unwrap_err().kind(), io::ErrorKind::NotFound);
         drop(l);
         let mut l = store.open().unwrap();
@@ -248,6 +326,15 @@ fn approval_and_dispatch_survive_as_one_record_or_neither() {
                 })
                 .is_err()
             );
+            let mut indefinite = error("E_STORE_WRITE");
+            indefinite.details.insert("indeterminate".into(), true.into());
+            assert!(
+                l.finish(Receipt::Failed {
+                    proposal_id: id.clone(),
+                    error: indefinite,
+                })
+                .is_err()
+            );
             l.finish(Receipt::NotCommitted {
                 proposal_id: id.clone(),
                 error: error("E_STORE_WRITE"),
@@ -257,6 +344,8 @@ fn approval_and_dispatch_survive_as_one_record_or_neither() {
             assert_eq!(fs::metadata(store.journal()).unwrap().len(), pending_len);
             assert_eq!(l.pending().unwrap(), Some(&id));
             assert_eq!(l.review(&id).unwrap().decision, Decision::Pending);
+            assert!(l.reject_recheck(&id, error("E_CELL_BUSY")).is_err());
+            assert_eq!(l.pending().unwrap(), Some(&id));
             l.reject_recheck(&id, error("E_PATCH_STALE_BASE")).unwrap();
         }
         drop(l);
@@ -281,6 +370,10 @@ fn bootstrap_is_private_exclusive_and_bound_to_cell_seed_and_grants() {
     let l = store.init();
     assert!(matches!(store.open(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
     drop(l);
+    let prefix = fs::read(store.journal()).unwrap();
+    store.append(b"torn");
+    let staged = store.objects().join(".writing");
+    fs::write(&staged, b"unpublished").unwrap();
     for wrong in [
         Identity {
             cell: "other".into(),
@@ -296,9 +389,13 @@ fn bootstrap_is_private_exclusive_and_bound_to_cell_seed_and_grants() {
         },
     ] {
         assert!(Ledger::bootstrap(&store.0, wrong).is_err());
+        assert!(fs::read(store.journal()).unwrap().ends_with(b"torn"));
+        assert!(staged.exists());
     }
     assert!(Ledger::reopen(&store.0, "other").is_err());
     drop(store.init());
+    assert_eq!(fs::read(store.journal()).unwrap(), prefix);
+    assert!(!staged.exists());
     let alias = Store::new();
     symlink(&store.0, alias.0.join("alias")).unwrap();
     assert!(Ledger::reopen(&alias.0.join("alias"), "counter").is_err());
@@ -371,6 +468,40 @@ fn corrupted_complete_lines_and_conflicting_objects_fail_closed() {
     fs::remove_file(&path).unwrap();
     symlink(s.journal(), path).unwrap();
     assert!(s.open().is_err());
+}
+
+#[test]
+fn missing_review_source_is_not_an_unknown_proposal_or_a_publishable_decision() {
+    let s = Store::new();
+    let mut l = s.init();
+    let p = params(1);
+    let id = p.proposal_id("counter");
+    l.submit(&p, checked(true)).unwrap();
+    let prefix = fs::read(s.journal()).unwrap();
+    let object = fs::read_dir(s.objects())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_file(&object).unwrap();
+    assert_eq!(l.review(&id).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    assert!(l.deny(&id).is_err());
+    drop(l);
+    assert!(s.open().is_err());
+    assert_eq!(fs::read(s.journal()).unwrap(), prefix);
+
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(object)
+        .unwrap()
+        .write_all(p.source.as_bytes())
+        .unwrap();
+    let l = s.open().unwrap();
+    assert_eq!(l.review(&id).unwrap().source, p.source);
+    assert_eq!(l.pending().unwrap(), Some(&id));
 }
 
 #[test]

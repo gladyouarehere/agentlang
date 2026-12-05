@@ -2,14 +2,15 @@
 # The agent's side of the managed-counter demo.
 #
 # It runs under the agent's own Unix UID. Its only authority is the connected stream on
-# fd 3 that the operator's launcher delegated; every request goes through the release client
-# (`agentlang managed --fd 3`). It cannot reach the operator socket, the store or the daemon.
+# AGENT_FD that the operator's launcher delegated; every request goes through the release
+# client. It cannot reach the operator socket, the store or the daemon.
 #
 # Usage: agent.sh STEP [ARGS]   (the launcher runs one step at a time; see README.md)
 #   AL   the release client, KIT the read-only directory with the patch templates.
 set -eu
 al=${AL:?AL names the agentlang client}
 kit=${KIT:?KIT names the demo kit directory}
+fd=${AGENT_FD:?AGENT_FD names the delegated stream}
 cd "$HOME"
 
 say() { printf '%s\n' "$*"; }
@@ -31,18 +32,18 @@ print(v if isinstance(v, str) else json.dumps(v, sort_keys=True))
 call() {
     method=$1 out=$2 rc=0
     if [ -n "${3-}" ]; then
-        say "agent\$ agentlang --json managed --fd 3 $method < $3"
-        "$al" --json managed --fd 3 "$method" < "$3" > "$out" || rc=$?
+        say "agent\$ agentlang --json managed --fd $fd $method < $3"
+        "$al" --json managed --fd "$fd" "$method" < "$3" > "$out" || rc=$?
     else
-        say "agent\$ printf '{}' | agentlang --json managed --fd 3 $method"
-        printf '{}' | "$al" --json managed --fd 3 "$method" > "$out" || rc=$?
+        say "agent\$ printf '{}' | agentlang --json managed --fd $fd $method"
+        printf '{}' | "$al" --json managed --fd "$fd" "$method" > "$out" || rc=$?
     fi
     python3 -I -c '
 import json, sys
 env = json.load(open(sys.argv[1]))
 res = env.get("result")
 if isinstance(res, dict) and isinstance(res.get("text"), str):
-    res["text"] = res["text"][:120] + "...(%d bytes)" % len(res["text"])
+    res["text"] = res["text"][:120] + "...(%d bytes)" % len(res["text"].encode())
 print("  exit %s: %s" % (sys.argv[2], json.dumps(env, sort_keys=True)))
 ' "$out" "$rc"
     return "$rc"
@@ -83,7 +84,7 @@ step=${1:?step}
 shift
 case $step in
 whoami)
-    say "agent runs as uid $(id -u), gid $(id -g), groups $(id -G); fd 3: $(readlink /proc/self/fd/3 || echo none)"
+    say "agent runs as uid $(id -u), gid $(id -g), groups $(id -G); fd $fd: $(readlink "/proc/self/fd/$fd" || echo none)"
     ;;
 isolation)
     # The launcher passes the operator's paths so the agent can try them; knowing a path must
@@ -147,12 +148,11 @@ count)
     say "agent: count is $(get state.json result.value.count) and still ticking"
     ;;
 restarted)
-    # A restart resumes at the last durable commit from its newest checkpoint: ticks that ran
-    # after that checkpoint are gone. The service reports where it resumed.
+    # Read the restored tick; later uncheckpointed ticks need not survive.
     call inspect inspect.json
     expect inspect.json result.status ready
     call state state.json
-    say "agent: resumed from the checkpoint at tick $(get inspect.json result.restored_tick) (skipped exec: $(get inspect.json result.skipped_exec)); count is $(get state.json result.value.count) again, not the last value it reached"
+    say "agent: restored tick $(get inspect.json result.restored_tick) (skipped exec: $(get inspect.json result.skipped_exec)); current count $(get state.json result.value.count)"
     ;;
 uncertain)
     # Submit and keep the exact params: if the reply is lost, the ID in error.details is the
@@ -160,13 +160,16 @@ uncertain)
     params patch_speed.al speed.json nonce
     rc=0
     call submit uncertain.json speed.json || rc=$?
-    if [ "$rc" -eq 3 ]; then
-        say "agent: outcome unknown; receipt ID $(get uncertain.json error.details.proposal_id) saved"
+    case $rc in
+    3)  expect uncertain.json error.code E_TRANSPORT
         get uncertain.json error.details.proposal_id > lost-id
-    else
-        say "agent: the reply arrived before the daemon stopped (exit $rc)"
+        say "agent: outcome unknown; receipt ID $(cat lost-id) saved" ;;
+    0)  expect uncertain.json result.status committed
         get uncertain.json result.proposal_id > lost-id
-    fi
+        say "agent: the commit reply arrived before the daemon stopped" ;;
+    *)  exit "$rc" ;;
+    esac
+    grep -Eq '^[0-9a-f]{64}$' lost-id || { say "agent: no valid proposal ID" >&2; exit 1; }
     ;;
 reconcile)
     # On a fresh channel: look up the saved ID before doing anything else.
@@ -174,9 +177,16 @@ reconcile)
     printf '{"proposal_id":"%s"}' "$id" > query.json
     rc=0
     call proposal found.json query.json || rc=$?
-    if [ "$(get found.json error.details.reason)" = unknown_proposal ]; then
+    if [ "$rc" -eq 4 ] && [ "$(get found.json error.details.reason)" = unknown_proposal ]; then
         say "agent: the supervisor never recorded it; resend the IDENTICAL params (same nonce)"
         call submit found.json speed.json
+    elif [ "$rc" -ne 0 ]; then
+        exit "$rc"
+    fi
+    if [ "$(get found.json result.status)" = not_committed ]; then
+        expect found.json result.proposal_id "$id"
+        say "agent: receipt $id proves no commit; the recorded intent will not be sent again"
+        exit 0
     fi
     expect found.json result.status committed
     expect found.json result.proposal_id "$id"

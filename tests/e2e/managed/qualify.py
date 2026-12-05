@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -47,14 +48,14 @@ class Client:
 
     def process(self, role, argv):
         agent = role == 'agent'
-        return self.spawn(role, argv, fd3=self.daemon['agent_end'].fileno() if agent else None,
+        return self.spawn(role, argv, pass_fd=self.daemon['agent_end'].fileno() if agent else None,
                           env=self.agent_env() if agent else self.operator_env(),
                           cwd=self.home if agent else self.op_dir, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def cli(self, role, method):
         if role == 'agent':
-            argv = [os.path.join(self.kit, 'agentlang'), '--json', 'managed', '--fd', '3']
+            argv = [os.path.join(self.kit, 'agentlang'), '--json', 'managed', '--fd', str(self.daemon['agent_end'].fileno())]
         else:
             argv = [os.path.join(self.bin, 'agentlang'), '--json', 'operator', '--socket',
                     os.path.join(self.runtime, 'operator.sock')]
@@ -81,7 +82,7 @@ class Client:
     def wire(self, method, params, v=2):
         # Exercise the endpoint itself, including methods the release CLI rejects locally.
         argv = ['/usr/bin/python3', '-I', '-c',
-                'import os,sys; f=os.fdopen(3,"r+b",buffering=0); '
+                'import os,sys; f=os.fdopen(int(os.environ["AGENT_FD"]),"r+b",buffering=0); '
                 'f.write(sys.stdin.buffer.read()+b"\\n"); sys.stdout.buffer.write(f.readline(1<<20))']
         reply = self.result(self.process('agent', argv), {'v': v, 'id': 'probe', 'method': method, 'params': params}, 0)
         if reply['id'] != 'probe' or reply['v'] != 2:
@@ -106,9 +107,18 @@ class Suite(Demo):
     def run_demo(self):
         import boundary, recovery, limits
         self.check_namespace()
+        g = Client(self)
+        # Failed admission must not clean up files the launcher did not create.
+        with tempfile.NamedTemporaryFile(dir=self.work) as keep:
+            try:
+                self.provision()
+            except DemoError:
+                self.cleanup()
+            else:
+                raise DemoError('accepted a nonempty workspace')
+            g.check('refused launch preserves existing workspace', Path(keep.name).is_file())
         self.provision()
         self.probe_sandbox()
-        g = Client(self)
         g.check('production host qualification record', Path(self.bin, 'agentlang-host.profile').stat().st_size > 0)
         for scenario in (boundary, limits, recovery):
             self.store = os.path.join(self.store_fs, scenario.__name__)

@@ -30,6 +30,18 @@ fn accepted_corpus_survives_the_source_projection() {
 }
 
 #[test]
+fn ir_cannot_import_comment_text_that_breaks_source_projection() {
+    for marker in ["//", "///"] {
+        let ir = ir(&format!("{marker}unique comment\nstruct S {{ n: u8 }}"));
+        let encoded = String::from_utf8(emit(&ir).unwrap()).unwrap();
+        assert_eq!(parse(encoded.as_bytes()).unwrap(), ir);
+        for bad in [r"split\u0000comment", r"split\ncomment"] {
+            assert!(parse(encoded.replace("unique comment", bad).as_bytes()).is_err());
+        }
+    }
+}
+
+#[test]
 fn hash_prefixes_are_unambiguous_or_report_candidates() {
     let a = format!("aabbccdd{}", "1".repeat(56));
     let b = format!("aabbccdd{}", "2".repeat(56));

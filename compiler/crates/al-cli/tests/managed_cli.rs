@@ -167,6 +167,7 @@ fn roles_and_explicit_addresses_never_fall_back_to_discovery() {
         (vec!["managed", "inspect"], "{}", 2),
         // Rejected before stdin is read: more input than a pipe buffer holds.
         (vec!["managed", "inspect"], &" ".repeat(2 * REQUEST_LINE_LIMIT), 2),
+        (vec!["managed", "--fd", "2", "inspect"], "{}", 2),
         (vec!["managed", "--fd", "999999", "inspect"], "{}", 3),
         (vec!["managed", "--fd", "999999", "approve"], "{}", 2),
         (vec!["operator", "--socket", socket, "submit"], "{}", 2),

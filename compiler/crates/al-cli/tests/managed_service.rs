@@ -194,6 +194,17 @@ fn seed_inspect_verify_and_commit_ordinary_and_layout_changing_patches() {
     assert_eq!((&review["result"]["source"], &review["result"]["decision"], &review["result"]["base_commit"]),
         (&step3["source"], &json!("not_required"), &json!(root)));
     assert_eq!(d.operator("approve", json!({"proposal_id": id}))["result"], receipt);
+
+    // A definite checkpoint I/O veto is not recovery and does not lose the private stream.
+    let checkpoints = f.path("store/cell/checkpoints");
+    let anchors = f.path("saved-checkpoints");
+    fs::rename(&checkpoints, &anchors).unwrap();
+    fs::write(&checkpoints, b"not a directory").unwrap();
+    let veto = d.operator("checkpoint", json!({}));
+    fs::remove_file(&checkpoints).unwrap();
+    fs::rename(&anchors, &checkpoints).unwrap();
+    assert_eq!(error_code(&veto), "E_STORE_WRITE", "{veto}");
+    assert_eq!(d.inspect()["status"], "ready");
     let checkpoint = d.operator("checkpoint", json!({}));
     assert_eq!(checkpoint["ok"], true, "{checkpoint}");
 
@@ -366,7 +377,7 @@ fn launch_refuses_unsafe_or_inconsistent_stores_and_flags() {
     DirBuilder::new().mode(0o700).create(f.path("foreign")).unwrap();
     fs::write(f.path("foreign/journal.ndjson"), b"").unwrap();
     let foreign = launch(&f, "counter", "foreign", "run", &["--initial", seed]).err().unwrap();
-    assert_eq!(foreign.1, 4, "{}", foreign.0);
+    assert_eq!((foreign.0["error"]["code"].as_str(), foreign.1), (Some("E_STORE_MISMATCH"), 4), "{}", foreign.0);
     assert_eq!(fs::read_dir(f.path("foreign")).unwrap().count(), 1, "the foreign store was modified");
 
     // Seed grants must cover the declared caps; the seed must define --cell.
@@ -376,12 +387,21 @@ fn launch_refuses_unsafe_or_inconsistent_stores_and_flags() {
     let wrong = launch(&f, "other", "other", "run", &["--initial", seed]).err().unwrap();
     assert_eq!(wrong.0["error"]["code"], "E_CELL_MISMATCH", "{}", wrong.0);
 
-    // A granted seed bootstraps; a retry with different grants is refused.
-    let mut d = start(&f, "logger", "logger", "run", &["--initial", logger.to_str().unwrap(), "--grant", "log"]);
+    // The limit concerns canonical source, not whitespace in the operator's seed file.
+    let padded = f.write("padded.al", &format!("{LOGGER}\n{}", " ".repeat(1 << 20)));
+    let mut d = start(&f, "logger", "logger", "run", &["--initial", padded.to_str().unwrap(), "--grant", "log"]);
+    assert!(d.ok("source", json!({}))["text"].as_str().unwrap().len() < 1 << 20);
     assert_eq!(d.inspect()["granted"], json!(["log"]));
+    // A competing daemon must not touch the live daemon's output or bootstrap another store.
+    let output = f.write("run/builds/in-flight", "first daemon's build");
+    let conflict = launch(&f, "counter", "competing", "run", &["--initial", seed]).err().unwrap();
+    assert_eq!((conflict.0["error"]["code"].as_str(), conflict.1), (Some("E_STORE_LOCKED"), 4));
+    assert_eq!(fs::read_to_string(output).unwrap(), "first daemon's build");
+    assert!(!f.path("competing").exists());
+    assert_eq!(d.inspect()["status"], "ready");
     d.stop();
     let regrant = launch(&f, "logger", "logger", "run", &["--initial", logger.to_str().unwrap(), "--grant", "clock,log"]).err().unwrap();
-    assert_eq!(regrant.1, 4, "{}", regrant.0);
+    assert_eq!((regrant.0["error"]["code"].as_str(), regrant.1), (Some("E_STORE_MISMATCH"), 4), "{}", regrant.0);
     let mut again = start(&f, "logger", "logger", "run", &[]);
     assert_eq!(again.inspect()["granted"], json!(["log"]));
     again.stop();

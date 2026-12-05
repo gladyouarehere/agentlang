@@ -83,8 +83,16 @@ impl Trivia {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Comment {
-    Line(String),
-    Doc(String),
+    Line(#[serde(deserialize_with = "comment_body")] String),
+    Doc(#[serde(deserialize_with = "comment_body")] String),
+}
+
+fn comment_body<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let body = String::deserialize(d)?;
+    if body.contains(['\0', '\n']) {
+        return Err(serde::de::Error::custom("comment contains a NUL or line feed"));
+    }
+    Ok(body)
 }
 
 pub type Item = Node<ItemKind>;

@@ -182,11 +182,13 @@ fn agent_stream(fd: RawFd) -> Result<UnixStream, Failure> {
         return Err(refuse(io::Error::last_os_error().to_string()));
     }
     if kind != libc::SOCK_STREAM { return Err(refuse("not a stream socket".into())); }
-    let stream = unsafe { UnixStream::from_raw_fd(fd) };
-    if let Err(e) = stream.peer_addr() {
-        std::mem::forget(stream); // not ours to close if it is not a Unix socket
-        return Err(refuse(format!("not a connected Unix stream ({e})")));
+    if unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_DOMAIN, (&raw mut kind).cast(), &mut size) } < 0 {
+        return Err(refuse(io::Error::last_os_error().to_string()));
     }
+    if kind != libc::AF_UNIX { return Err(refuse("not a Unix stream".into())); }
+    let stream = unsafe { UnixStream::from_raw_fd(fd) };
+    stream.peer_addr().map_err(|e| refuse(format!("not a connected Unix stream ({e})")))?;
+    stream.set_nonblocking(false).map_err(|e| refuse(e.to_string()))?;
     Ok(stream)
 }
 
@@ -194,8 +196,8 @@ fn store_failure(e: io::Error, action: &str) -> Failure {
     let code = match e.kind() {
         io::ErrorKind::WouldBlock => "E_STORE_LOCKED",
         io::ErrorKind::NotFound => "E_NO_STORE",
-        io::ErrorKind::InvalidData => "E_STORE_MISMATCH",
-        io::ErrorKind::PermissionDenied => "E_STORE_MISMATCH",
+        io::ErrorKind::InvalidData => "E_STORE_CORRUPT",
+        io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied => "E_STORE_MISMATCH",
         _ => "E_STORE_WRITE",
     };
     Failure::new(EXIT_REFUSED, code, format!("cannot {action} the managed store: {e}"), json!({}))
@@ -301,14 +303,14 @@ impl Daemon {
         e
     }
 
-    fn build(&self, job: &Job, publish: Option<&Path>) -> Result<Built, RpcError> {
+    fn build(&self, job: &Job, publish: Option<&Path>) -> Result<Built, (u8, RpcError)> {
         let excluded: Vec<&Path> = self.excluded.iter().map(PathBuf::as_path).collect();
         #[cfg(feature = "bench-managed")]
         let start = Instant::now();
         let result = managed_build::run(&self.profile, job, publish, &excluded);
         #[cfg(feature = "bench-managed")]
         eprintln!("bench build_ns {}", start.elapsed().as_nanos());
-        result.map_err(|r| self.scrub(rejected(r)))
+        result.map_err(|r| (r.failure.exit, self.scrub(rejected(r))))
     }
 
     fn bundle_path(&self) -> PathBuf {
@@ -321,6 +323,21 @@ impl Daemon {
     fn host_unavailable(host: &mut ManagedHost, e: &io::Error) -> RpcError {
         if e.kind() != io::ErrorKind::WouldBlock { eprintln!("agentlangd: private host unavailable: {e}"); }
         busy(degraded(host.status()), "host_unavailable")
+    }
+
+    fn operator_mutation<T>(&self, host: &mut ManagedHost, method: &str,
+        call: impl FnOnce(&mut ManagedHost) -> io::Result<Result<T, RpcError>>) -> Result<T, RpcError> {
+        if host.status() != ServiceStatus::Ready { return Err(busy(host.status(), "host_unavailable")); }
+        let unresolved = match call(host) {
+            Ok(Ok(value)) => return Ok(value),
+            Ok(Err(e)) if e.details.get("indeterminate") != Some(&Value::Bool(true)) => return Err(self.scrub(e)),
+            Ok(Err(e)) => e.message,
+            Err(e) => e.to_string(),
+        };
+        eprintln!("agentlangd: {method} needs exclusive recovery: {unresolved}");
+        host.interrupt_dispatch();
+        Err(rpc("E_TRANSPORT", format!("{method} outcome is not confirmed"),
+            details(json!({"status": host.status(), "reason": "host_mutation_unresolved"}))))
     }
 
     fn base(host: &mut ManagedHost) -> Result<Base, RpcError> {
@@ -369,7 +386,7 @@ impl Daemon {
             }
             AgentMethod::Verify(p) => {
                 let (_, job) = self.patch_job(p.base_commit, &p.base_ir_hash, p.source)?;
-                AgentResult::Verify(facts(&self.build(&job, None)?)?)
+                AgentResult::Verify(facts(&self.build(&job, None).map_err(|(_, e)| e)?)?)
             }
             AgentMethod::Submit(p) => AgentResult::Submit(self.submit(&p)?),
             AgentMethod::Proposal(p) => {
@@ -430,7 +447,7 @@ impl Daemon {
             Err(e) => {
                 eprintln!("agentlangd: dispatch of {id} needs exclusive recovery: {e}");
                 host.interrupt_dispatch();
-                Err(rpc("E_CELL_BUSY", "dispatch outcome is not confirmed; query this proposal after recovery",
+                Err(rpc("E_TRANSPORT", "dispatch outcome is not confirmed; query this proposal after recovery",
                     details(json!({"status": host.status(), "reason": "dispatch_unresolved", "proposal_id": id}))))
             }
         }
@@ -448,26 +465,38 @@ impl Daemon {
     }
 
     /// Main thread: supervision and requested restarts, the only places a host is launched.
-    fn supervise(&self) {
+    fn supervise(&self) -> ServiceStatus {
         let pending = {
             let r = self.restarts.lock().unwrap_or_else(|p| p.into_inner());
             (r.requested > r.completed).then_some(r.requested)
         };
         let mut guard = self.lock();
-        let Some(host) = guard.as_mut() else { return };
-        if let Some(ticket) = pending {
-            if let Err(e) = host.operator_restart(Instant::now) {
-                eprintln!("agentlangd: operator restart did not bring the host up: {e}");
+        let Some(host) = guard.as_mut() else { return ServiceStatus::Recovering };
+        let launch = if pending.is_some() {
+            host.begin_restart().map(Some)
+        } else {
+            host.begin_poll(Instant::now())
+        };
+        let result = match launch {
+            Ok(Some(launch)) => {
+                drop(guard);
+                let result = launch.run();
+                guard = self.lock();
+                guard.as_mut().expect("the supervisor owns the host").finish_launch(result, Instant::now())
             }
-            let status = host.status();
-            drop(guard);
+            Ok(None) => Ok(()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result { eprintln!("agentlangd: host supervision: {e}"); }
+        let status = guard.as_ref().expect("the supervisor owns the host").status();
+        drop(guard);
+        if let Some(ticket) = pending {
             let mut r = self.restarts.lock().unwrap_or_else(|p| p.into_inner());
             r.completed = ticket;
             r.status = status;
             self.restarted.notify_all();
-        } else if let Err(e) = host.poll(Instant::now) {
-            eprintln!("agentlangd: host supervision: {e}");
         }
+        status
     }
 
     pub fn operator(&self, method: OperatorMethod) -> Reply {
@@ -486,9 +515,9 @@ impl Daemon {
             }
             OperatorMethod::Deny(p) => OperatorResult::Deny(Self::deny(host, &p.proposal_id)?),
             OperatorMethod::Checkpoint(_) => OperatorResult::Checkpoint(
-                host.checkpoint().map_err(|e| Self::host_unavailable(host, &e))?),
+                self.operator_mutation(host, "checkpoint", ManagedHost::checkpoint)?),
             OperatorMethod::Resume(_) => OperatorResult::Resume(
-                host.resume().map_err(|e| Self::host_unavailable(host, &e))?.map_err(|e| self.scrub(e))?),
+                self.operator_mutation(host, "resume", ManagedHost::resume)?),
             OperatorMethod::Restart(_) => {
                 drop(guard);
                 return Ok(Success::Operator(OperatorResult::Restart(RestartResult { status: self.restart() })));
@@ -563,17 +592,17 @@ fn bundle_binary(bundle: &Path) -> io::Result<PathBuf> {
 fn seed(daemon: &Daemon, config: &Config, path: &Path) -> Result<(Seed, Bundle), Failure> {
     use std::io::Read;
     let file = fs::File::open(path).map_err(|e| Failure::io(path, "open", &e))?;
-    let mut source = String::new();
-    file.take(wire::SOURCE_LIMIT as u64 + 1).read_to_string(&mut source).map_err(|e| Failure::io(path, "read", &e))?;
-    if source.len() > wire::SOURCE_LIMIT {
-        return Err(Failure::new(EXIT_REFUSED, "E_BAD_REQUEST", "the seed source exceeds 1 MiB", json!({"reason": "source_limit"})));
+    let mut source = Vec::new();
+    file.take(wire::RESPONSE_FRAME_LIMIT as u64 + 1).read_to_end(&mut source).map_err(|e| Failure::io(path, "read", &e))?;
+    if source.len() > wire::RESPONSE_FRAME_LIMIT {
+        return Err(Failure::new(crate::output::EXIT_DIAGNOSTICS, "E_CC_FAILED",
+            "seed source exceeds the build job input limit", json!({"reason": "build_limit"})));
     }
+    let source = String::from_utf8(source).map_err(|e| Failure::io(path, "read", &io::Error::other(e.utf8_error())))?;
     let grants = config.grants.clone().unwrap_or_default();
     let bundle = Bundle(daemon.bundle_path());
-    let built = daemon.build(&Job::Seed { source, granted: grants.clone() }, Some(&bundle.0)).map_err(|e| {
-        let exit = if e.details.get("diagnostics").is_some() { crate::output::EXIT_DIAGNOSTICS } else { EXIT_REFUSED };
-        Failure::new(exit, e.code, e.message, Value::Object(e.details))
-    })?;
+    let built = daemon.build(&Job::Seed { source, granted: grants.clone() }, Some(&bundle.0))
+        .map_err(|(exit, e)| Failure::new(exit, e.code, e.message, Value::Object(e.details)))?;
     #[derive(Deserialize)]
     struct Facts { cell: String, ir_hash: Hash }
     let facts: Facts = serde_json::from_value(built.facts.clone())
@@ -587,24 +616,35 @@ fn seed(daemon: &Daemon, config: &Config, path: &Path) -> Result<(Seed, Bundle),
     Ok((Seed { identity, binary }, bundle))
 }
 
-fn bind_operator(path: &Path) -> Result<UnixListener, Failure> {
+struct SocketPath<'a>(&'a Path);
+
+impl Drop for SocketPath<'_> {
+    fn drop(&mut self) { let _ = fs::remove_file(self.0); }
+}
+
+fn bind_operator(path: &Path) -> Result<(UnixListener, SocketPath<'_>), Failure> {
     let refuse = |code: &str, message: String| Failure::new(EXIT_REFUSED, code, message, json!({}));
     if path.as_os_str().len() > SOCKET_PATH_MAX {
         return Err(Failure::new(EXIT_USAGE, "E_USAGE",
             "the operator socket path must be shorter than 108 bytes (UNIX_PATH_MAX); use a shorter --runtime-dir", json!({})));
     }
-    if let Ok(m) = fs::symlink_metadata(path) {
-        if !m.file_type().is_socket() {
+    match fs::symlink_metadata(path) {
+        Ok(m) if !m.file_type().is_socket() => {
             return Err(refuse("E_IO", "the runtime directory holds a non-socket operator.sock".into()));
         }
-        if UnixStream::connect(path).is_ok() {
-            return Err(refuse("E_STORE_LOCKED", "another daemon serves this runtime directory".into()));
-        }
-        fs::remove_file(path).map_err(|e| Failure::io(path, "remove", &e))?;
+        Ok(_) => match UnixStream::connect(path) {
+            Ok(_) => return Err(refuse("E_STORE_LOCKED", "another daemon serves this runtime directory".into())),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused =>
+                fs::remove_file(path).map_err(|e| Failure::io(path, "remove", &e))?,
+            Err(e) => return Err(Failure::io(path, "connect", &e)),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(Failure::io(path, "inspect", &e)),
     }
     let listener = UnixListener::bind(path).map_err(|e| Failure::io(path, "bind", &e))?;
+    let socket = SocketPath(path);
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| Failure::io(path, "chmod", &e))?;
-    Ok(listener)
+    Ok((listener, socket))
 }
 
 fn peer_uid(stream: &UnixStream) -> Option<libc::uid_t> {
@@ -622,13 +662,38 @@ pub fn run(config: Config, tools: Tools) -> Result<(), Failure> {
     }
     private_dir(&config.runtime).map_err(|e| Failure::io(&config.runtime, "create", &e))?;
     let runtime = fs::canonicalize(&config.runtime).map_err(|e| Failure::io(&config.runtime, "resolve", &e))?;
+    let runtime_lock = fs::File::open(&runtime).map_err(|e| Failure::io(&runtime, "open", &e))?;
+    runtime_lock.try_lock().map_err(|e| {
+        let e = io::Error::from(e);
+        if e.kind() == io::ErrorKind::WouldBlock {
+            Failure::new(EXIT_REFUSED, "E_STORE_LOCKED", "another daemon owns this runtime directory", json!({}))
+        } else {
+            Failure::io(&runtime, "lock", &e)
+        }
+    })?;
+    let socket = runtime.join(OPERATOR_SOCKET);
+    let (listener, _socket) = bind_operator(&socket)?;
     let builds = runtime.join(BUILDS);
-    let _ = fs::remove_dir_all(&builds); // unreferenced outputs of a previous daemon
-    private_dir(&builds).map_err(|e| Failure::io(&builds, "create", &e))?;
     if config.initial.is_some() {
         private_dir(&config.store).map_err(|e| Failure::io(&config.store, "create", &e))?;
     }
     let store = fs::canonicalize(&config.store).map_err(|e| store_failure(e, "open"))?;
+    if store == runtime || store.starts_with(&builds) {
+        return Err(Failure::usage("the store must be outside the daemon's runtime scratch", USAGE));
+    }
+    let initial = config.initial.as_ref().map(|path| {
+        fs::canonicalize(path).map_err(|e| Failure::io(path, "resolve", &e))
+    }).transpose()?;
+    if initial.as_ref().is_some_and(|path| path.starts_with(&builds)) {
+        return Err(Failure::usage("the seed must be outside the daemon's runtime scratch", USAGE));
+    }
+    // Only the runtime owner may reclaim builds left by a previous daemon.
+    match fs::remove_dir_all(&builds) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(Failure::io(&builds, "remove", &e)),
+    }
+    private_dir(&builds).map_err(|e| Failure::io(&builds, "create", &e))?;
     let private = vec![runtime.display().to_string(), store.display().to_string()];
     let mut excluded = vec![store.clone(), runtime.clone()];
     if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) { excluded.push(PathBuf::from(home)); }
@@ -642,18 +707,17 @@ pub fn run(config: Config, tools: Tools) -> Result<(), Failure> {
         restarts: Mutex::new(Restarts { requested: 0, completed: 0, status: ServiceStatus::Starting }),
         restarted: Condvar::new(),
     });
-    let seed = match &config.initial {
+    let seed = match &initial {
         Some(path) => Some(seed(&daemon, &config, path)?),
         None => None,
     };
-    let (seed, seed_bundle) = match seed { Some((s, b)) => (Some(s), Some(b)), None => (None, None) };
+    let (seed, mut seed_bundle) = match seed { Some((s, b)) => (Some(s), Some(b)), None => (None, None) };
     let host = ManagedHost::open(&tools.host, &store, &runtime, &config.cell, seed, Instant::now)
         .map_err(|e| store_failure(e, if config.initial.is_some() { "bootstrap" } else { "reopen" }))?;
-    drop(seed_bundle); // the host copied the seed into its private store
     let status = host.status();
+    // A recovering bootstrap still needs the file until the host publishes its root.
+    if status == ServiceStatus::Ready { drop(seed_bundle.take()); }
     *daemon.lock() = Some(host);
-    let socket = runtime.join(OPERATOR_SOCKET);
-    let listener = bind_operator(&socket)?;
     let ready = json!({"ready": true, "pid": std::process::id(), "cell": config.cell, "status": status,
         "operator_socket": socket});
     let mut out = io::stdout().lock();
@@ -688,11 +752,10 @@ pub fn run(config: Config, tools: Tools) -> Result<(), Failure> {
     }
     while !SHUTDOWN.load(Ordering::SeqCst) {
         std::thread::sleep(MONITOR);
-        daemon.supervise();
+        if daemon.supervise() == ServiceStatus::Ready { drop(seed_bundle.take()); }
     }
     // Stop the private writer and reap it before the store lock is released.
     let host = daemon.lock().take();
     drop(host);
-    let _ = fs::remove_file(&socket);
     Ok(())
 }

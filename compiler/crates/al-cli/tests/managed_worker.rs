@@ -115,6 +115,9 @@ fn canonical_size_gate_precedes_native_build_for_seed_and_merge() {
     let (_, base) = standalone(SEED);
     let exact = base.source.replacen("Persistent", &"x".repeat(SOURCE_LIMIT - base.source.len() + "Persistent".len()), 1);
     let env = [("CC", forbid_cc(&t.0))];
+    let padded = format!("{}{}", SEED, " ".repeat(SOURCE_LIMIT));
+    let r = job(&t.0, seed(&padded, false), &env);
+    assert_eq!(r["result"]["ir_hash"], base.ir_hash, "{r}");
     let r = job(&t.0, seed(&exact, false), &env);
     assert_eq!(r["ok"], true, "{r}");
     let hash = r["result"]["ir_hash"].as_str().unwrap();

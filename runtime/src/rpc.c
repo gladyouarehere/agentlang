@@ -23,6 +23,8 @@
 #define NS_PER_SEC UINT64_C(1000000000)
 #define IN_MAX ((size_t)AL_RPC_MAX_REQUEST + 1) /* one maximal line plus its newline */
 #define OUT_SOFT ((size_t)AL_RPC_MAX_REQUEST)   /* stop executing a client's lines while it lags */
+/* Private v1 envelope allowance above the 16 MiB public managed frame. */
+#define MANAGED_FRAME_MAX (((size_t)16 << 20) + 32)
 #define FLUSH_NS (2 * NS_PER_SEC)               /* bound on flushing replies at shutdown */
 #define ACCEPT_RETRY_NS (100 * NS_PER_MS)       /* accept paused after running out of descriptors */
 #define DIR_MAX 4096
@@ -90,6 +92,11 @@ bool al_rpc_prepare_control_fd(int fd, al_host_error_t *err)
         getpeername(fd, (struct sockaddr *)&peer, &len) != 0 || peer.ss_family != AF_UNIX)
         return env_error(err, "invalid_control_fd", NULL, 0,
                          "--control-fd must be a connected Unix stream separate from stdout and stderr");
+    struct pollfd control = {.fd = fd, .events = POLLRDHUP};
+    int n = poll(&control, 1, 0);
+    if (n < 0 || (control.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)))
+        return env_error(err, "invalid_control_fd", NULL, n < 0 ? errno : 0,
+                         "the inherited control stream has no live supervisor");
     if (!configure_fd(fd))
         return env_error(err, "invalid_control_fd", NULL, errno, "cannot configure --control-fd");
     return true;
@@ -1088,7 +1095,15 @@ static req_t *claim(al_rpc_t *s)
 
 static void execute(al_rpc_t *s, req_t *r)
 {
-    al_host_request(s->host, &r->doc, al_json_root(&r->doc), &r->reply);
+    const al_json_value_t *root = al_json_root(&r->doc);
+    al_host_request(s->host, &r->doc, root, &r->reply);
+    if (s->managed && al_json_size(&r->reply) >= MANAGED_FRAME_MAX) {
+        const al_json_value_t *id = al_json_get(&r->doc, root, "id");
+        (void)(error_begin(&r->reply, &r->doc, id, "E_BAD_REQUEST",
+                           "managed result exceeds the response byte limit; request a narrower projection") &&
+               al_json_key(&r->reply, "reason") && al_json_string(&r->reply, "result_limit") &&
+               error_end(&r->reply));
+    }
     pthread_mutex_lock(&s->mu);
     r->state = REQ_DONE;
     pthread_mutex_unlock(&s->mu);

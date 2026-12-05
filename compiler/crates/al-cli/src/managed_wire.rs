@@ -747,7 +747,7 @@ pub fn read_response_line(reader: &mut impl BufRead) -> Result<Option<Vec<u8>>, 
     read_line(reader, RESPONSE_FRAME_LIMIT - 1)
 }
 
-fn read_line(reader: &mut impl BufRead, limit: usize) -> Result<Option<Vec<u8>>, WireError> {
+pub(crate) fn read_line(reader: &mut impl BufRead, limit: usize) -> Result<Option<Vec<u8>>, WireError> {
     let mut bytes = Vec::new();
     loop {
         let chunk = match reader.fill_buf() {

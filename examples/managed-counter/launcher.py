@@ -9,7 +9,7 @@ principal process is started through `setpriv`, under its own UID, with no capab
   * `agentlangd` and operator decisions run as the operator; the store is a size-bounded tmpfs
     (the operator-provisioned quota), runtime and store directories are operator-private 0700.
   * the agent runs as the subordinate UID with no_new_privs. Its only descriptor besides stdio
-    is fd 3, the other end of the stream that `agentlangd --agent-fd` received.
+    is the other end of the stream that `agentlangd --agent-fd` received.
 
 No setuid helper of this project, no network service, no credentials. Output is a transcript
 tagged by principal; any unexpected result aborts with a non-zero exit after cleanup.
@@ -36,8 +36,8 @@ class DemoError(Exception):
 
 
 def log(tag, text):
-    for line in text.rstrip("\n").splitlines():
-        print(f"[{tag}] {line}", flush=True)
+    for line in text.rstrip("\n").split("\n"):
+        print(f"[{tag}] {line if line.isprintable() else ascii(line)}", flush=True)
 
 
 def banner(text):
@@ -106,24 +106,16 @@ class Demo:
 
     # --- principals --------------------------------------------------------------------
 
-    def spawn(self, who, argv, fd3=None, **kw):
-        """Starts argv as `who` (operator or agent) with no capabilities. Only fd 3, when
-        given, is inherited besides stdio: every other descriptor is close-on-exec."""
+    def spawn(self, who, argv, pass_fd=None, **kw):
+        """Only stdio and the explicitly delegated descriptor cross the exec boundary."""
         uid, gid = self.operator if who == "operator" else self.agent
         wrap = ["/usr/bin/setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups",
                 "--inh-caps=-all", "--ambient-caps=-all"]
         if who == "agent":
             wrap.append("--no-new-privs")
 
-        def delegate():
-            if fd3 is None:
-                return
-            if fd3 == 3:
-                os.set_inheritable(3, True)
-            else:
-                os.dup2(fd3, 3, inheritable=True)
         kw.setdefault("stdin", subprocess.DEVNULL)
-        return subprocess.Popen(wrap + ["--", *argv], close_fds=False, preexec_fn=delegate, **kw)
+        return subprocess.Popen(wrap + ["--", *argv], pass_fds=() if pass_fd is None else (pass_fd,), **kw)
 
     def operator_env(self):
         return {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": self.args.operator_home,
@@ -132,10 +124,11 @@ class Demo:
 
     def agent_env(self):
         return {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": self.home, "TMPDIR": self.home,
-                "AL": os.path.join(self.kit, "agentlang"), "KIT": self.kit}
+                "AL": os.path.join(self.kit, "agentlang"), "KIT": self.kit,
+                "AGENT_FD": str(self.daemon["agent_end"].fileno())}
 
-    def run(self, who, argv, fd3=None, env=None, cwd=None, background=False):
-        proc = self.spawn(who, argv, fd3=fd3, env=env, cwd=cwd, stdout=subprocess.PIPE,
+    def run(self, who, argv, pass_fd=None, env=None, cwd=None, background=False):
+        proc = self.spawn(who, argv, pass_fd=pass_fd, env=env, cwd=cwd, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True)
         if background:
             return proc
@@ -149,7 +142,7 @@ class Demo:
         if self.daemon is None:
             raise DemoError("no agent channel")
         return self.run("agent", ["/bin/sh", os.path.join(self.kit, "agent.sh"), *step],
-                        fd3=self.daemon["agent_end"].fileno(), env=self.agent_env(), cwd=self.home,
+                        pass_fd=self.daemon["agent_end"].fileno(), env=self.agent_env(), cwd=self.home,
                         background=background)
 
     def operator_step(self, *step):
@@ -176,6 +169,8 @@ class Demo:
     def provision(self):
         op_uid, op_gid = self.operator
         ag_uid, ag_gid = self.agent
+        if os.listdir(self.work):
+            raise DemoError("the demo needs an empty private work directory")
         os.chmod(self.work, 0o711)  # traversable, not listable: the agent reaches only kit/ and its home
         for path in (self.op_dir, self.bin, self.store_fs, self.logs, os.path.join(self.op_dir, "tmp")):
             os.makedirs(path, mode=0o700, exist_ok=True)
@@ -242,15 +237,16 @@ class Demo:
         self.generation += 1
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         argv = [os.path.join(self.bin, "agentlangd"), "--cell", CELL, "--store", self.store,
-                "--runtime-dir", self.runtime, "--agent-fd", "3"]
+                "--runtime-dir", self.runtime, "--agent-fd", str(theirs.fileno())]
         if initial:
             argv += ["--initial", os.path.join(self.op_dir, "counter.al")]
         log_path = os.path.join(self.logs, f"agentlangd-{self.generation}.log")
         log("launcher", "operator$ " + " ".join(argv).replace(self.work, "$WORK"))
         for attempt in range(50):
             with open(log_path, "ab") as err:
-                proc = self.spawn("operator", argv, fd3=theirs.fileno(), env=self.operator_env(),
+                proc = self.spawn("operator", argv, pass_fd=theirs.fileno(), env=self.operator_env(),
                                   stdout=subprocess.PIPE, stderr=err)
+            self.daemon = {"proc": proc, "agent_end": ours, "log": log_path, "pid": proc.pid}
             line = proc.stdout.readline()
             if line:
                 break
@@ -267,7 +263,6 @@ class Demo:
         if ready.get("ready") is not True:
             raise DemoError(f"unexpected ready line {ready}")
         log("launcher", "ready: " + json.dumps(ready).replace(self.work, "$WORK"))
-        self.daemon = {"proc": proc, "agent_end": ours, "log": log_path, "pid": proc.pid}
 
     def stop_daemon(self, sig=signal.SIGTERM):
         d, self.daemon = self.daemon, None
@@ -375,11 +370,12 @@ class Demo:
         banner("Demo complete")
 
     def dump_logs(self):
-        if not os.path.isdir(self.logs):
+        if not self.generation or not os.path.isdir(self.logs):
             return
         for name in sorted(os.listdir(self.logs)):
-            with open(os.path.join(self.logs, name)) as f:
-                log(name, f.read() or "(empty)")
+            with open(os.path.join(self.logs, name), errors="backslashreplace", newline="") as f:
+                for line in f:
+                    log(name, line)
 
     def cleanup(self):
         try:
@@ -388,12 +384,7 @@ class Demo:
             log("launcher", f"stopping agentlangd: {e}")
         if self.mounted:
             subprocess.run(["/usr/bin/umount", self.store_fs], check=False)
-        for name in os.listdir(self.work):
-            path = os.path.join(self.work, name)
-            if os.path.isdir(path) and not os.path.islink(path):
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                os.unlink(path)
+        # run.sh owns the mktemp directory. Never recursively remove a caller's --work.
 
 
 def main(demo_class=Demo):
@@ -407,7 +398,6 @@ def main(demo_class=Demo):
     p.add_argument("--operator-home", required=True)
     p.add_argument("--quota", default="64m")
     args = p.parse_args()
-    os.closerange(3, 1 << 16)  # only stdio crosses into the principals
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(130))
     demo = demo_class(args)
     try:

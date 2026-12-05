@@ -2046,6 +2046,13 @@ static void test_control_fd_invalid(void)
         start_fails(&o, 1, "E_INIT_FAILED", "invalid_control_fd");
         CHECK(dir_entries(dir) == 0);
     }
+    int abandoned[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, abandoned) == 0);
+    close(abandoned[1]);
+    o.control_fd = abandoned[0];
+    start_fails(&o, 1, "E_INIT_FAILED", "invalid_control_fd");
+    CHECK(dir_entries(dir) == 0);
+    close(abandoned[0]);
     cloexec(file); /* The number is valid in this process, but closed on exec. */
     char number[32];
     snprintf(number, sizeof(number), "%d", file);

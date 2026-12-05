@@ -6,8 +6,8 @@
 
 The long-term goal is an **agentic operating system**: one in which the compositor, the desktop, system services, and eventually kernel subsystems are living cells, so that "change my system so that …" is a verified live patch rather than a script that edits configuration files and restarts things.
 
-> **Status:** The v0.1 user-space prototype supports live inspection, verified patches, migration, rollback, and store-backed restart on supported hosts. The control client is trusted; this is not yet a sandbox for untrusted agents.
-> **Next release:** [v0.2 implementation queue](#v02-implementation-queue) — one supervised cell. The queue is ready for agents; the feature is not shipped.
+> **Status:** v0.2.0 was qualified for **one supervised cell** on the [recorded x86-64 Linux/glibc revision and profile](tests/verification/README.md). A separate agent UID can read and submit source; only the operator can grant capabilities. Start with the [managed counter](examples/managed-counter/).
+> The standalone interface still accepts **trusted native clients**. It is not a fallback for a managed agent.
 
 ---
 
@@ -121,18 +121,18 @@ test "$(printf '%s\n' "$stopped" | field stopped)" = True &&
     unset AGENTLANG_RUNTIME_DIR
 ```
 
-## Managed Quickstart (v0.2 candidate: two principals)
+## Managed Quickstart (v0.2: two principals)
 
 The standalone commands above trust their caller with native code. To delegate a live cell to an **agent under a different Unix UID**, the operator runs the `agentlangd` supervisor and hands the agent only one connected stream ([DESIGN.md §8.5.1](DESIGN.md#851-managed-single-cell-updates-v02-release-contract)). The agent submits `.al` source; the supervisor verifies and builds it in a bubblewrap sandbox; capability requests wait for the operator.
 
-Prerequisites (checked by the script, with hints): x86-64 Linux/glibc, a subordinate UID/GID range for your account in `/etc/subuid` and `/etc/subgid`, `newuidmap`/`newgidmap`, unprivileged user namespaces, util-linux ≥ 2.38, bubblewrap, `cc`, Python 3 and a home directory closed to other users. No root, setuid helper of this project, network service or credential is involved.
+Prerequisites: x86-64 Linux/glibc, a subordinate UID/GID range for your account, `newuidmap`/`newgidmap`, unprivileged user namespaces, util-linux ≥ 2.39, bubblewrap, `cc`, Python 3.9+ and a home directory closed to other users. Run as the unprivileged operator; see the [preflight and setup](examples/managed-counter/README.md#prerequisites).
 
 ```sh
 make build-compiler
 examples/managed-counter/run.sh
 ```
 
-The demo provisions the operator's private runtime directory and a quota-bounded store, starts `agentlangd` with the agent's end of a socket pair, and runs the agent as your first subordinate UID. The agent reads, verifies and live-migrates the counter; the operator reviews, denies one capability request and approves another exact one; a checkpointed restart and a crash during `submit` show how receipts are looked up on a fresh channel. The agent's side of the workflow is:
+The demo gives the supervisor one end of a socket pair and the agent the other. The agent live-migrates a counter; the operator denies one capability request and approves another. The demo then recovers a checkpoint and looks up a receipt after a lost reply. For example, with the agent's stream on fd 3:
 
 ```sh
 printf '{}' | agentlang --json managed --fd 3 inspect          # commit_id, ir_hash, state_type_hash, granted
@@ -167,12 +167,7 @@ and the operator's is `agentlang --json operator --socket "$RUNTIME/operator.soc
 
 **Release goal:** an agent under a different Unix identity reads, verifies and live-patches one cell using source alone. Only the operator can grant extra capabilities. A lost reply or host crash must not apply a repair twice. [Contract: DESIGN.md §8.5.1](DESIGN.md#851-managed-single-cell-updates-v02-release-contract) · [Qualified v0.1 starting point](tests/verification/README.md#integrated-v01-handoff-to-v02)
 
-**Agent start:** use a dedicated linked worktree. List the ready tasks and atomically claim **one**; read the returned ticket's owned files, dependencies and acceptance tests. Use your own name for `AGENT_NAME`. After each integrated and verified task, repeat. If nothing is ready, wait for a prerequisite; never claim an idea instead.
-
-```sh
-agenticket list --type task --tag v0.2 --available --json
-agenticket claim --next --type task --tag v0.2 --by "$AGENT_NAME" --ttl 45m --json
-```
+All 14 release tasks below are complete. The [qualification record](tests/verification/README.md) names the tested tree, both managed host profiles, retained standalone behavior and platform limits.
 
 | Phase | Deliverables (links are implementation tickets) |
 |---|---|
@@ -184,8 +179,6 @@ agenticket claim --next --type task --tag v0.2 --by "$AGENT_NAME" --ttl 45m --js
 | S5 — recovery and use | [Lost-reply reconciliation and restart](.tickets/tk-160b7e.md) · [Two-principal runnable demo and guide](.tickets/tk-cce88b.md) |
 | S6 — prove the boundary | [Production, distinct-UID end-to-end proofs](.tickets/tk-76f647.md) |
 | S7 — release decision | [Integrated qualification and latency evidence](.tickets/tk-f2c1f7.md) |
-
-Phase labels describe the work; **the recorded dependency edges**, not row order, decide availability. Three agents can start at S0; a single agent uses the same queue. An item becomes `done` only when its work is integrated and its acceptance passes. The release gate must test the actual candidate, not a collection of topic branches.
 
 **Ideas are not work assignments.** The nine [unscheduled sketches](DESIGN.md#10-long-term-roadmap-user-space-to-agentic-operating-system) have no release tag. The original supervisor sketch was superseded, not marked as implemented. All ten original records and discussions remain searchable with `agenticket list --all --type idea --tag idea-archive --json`. The tracker has no parked status: `cancelled` here closes the old assignment, not the idea. Admit a future idea in `DESIGN.md`, then create scoped `task`s with real dependencies.
 

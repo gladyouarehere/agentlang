@@ -26,9 +26,8 @@ pub(crate) fn evidence<'a>(commits: &'a [CommitFact], note: &str, base_commit: u
 /// Called only after a new host has exclusively recovered the store and verified its head.
 pub(super) fn reconcile(ledger: &mut Ledger, commits: &[CommitFact]) -> io::Result<()> {
     let Some(id) = ledger.dispatching()? else { return Ok(()) };
-    let intent = ledger.review(id)?;
-    let found = evidence(commits, &format!("managed:{id}"), intent.base_commit, &intent.base_ir_hash,
-        &intent.candidate_ir_hash, &intent.added_caps)?;
+    let (base, base_ir, checked) = ledger.intent_facts(id)?;
+    let found = evidence(commits, &format!("managed:{id}"), base, base_ir, &checked.ir_hash, &checked.added_caps)?;
     let receipt = match found {
         Some(c) => Receipt::Committed { proposal_id: id.clone(), commit_id: c.commit_id, generation: c.generation },
         None => Receipt::NotCommitted { proposal_id: id.clone(), error: RpcError::with_reason(

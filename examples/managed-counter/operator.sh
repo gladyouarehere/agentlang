@@ -35,8 +35,8 @@ res = env.get("result") or {}
 source = res.pop("source", None) if isinstance(res, dict) else None
 print("  exit %s: %s" % (sys.argv[2], json.dumps(env, sort_keys=True)))
 if source is not None:
-    print("  --- exact submitted source ---")
-    print("\n".join("  | " + line for line in source.splitlines()))
+    print("  --- submitted source (JSON-escaped lines, including line endings) ---")
+    for line in source.splitlines(keepends=True): print("  | " + json.dumps(line))
 ' "$tmp/out" "$rc"
     return "$rc"
 }

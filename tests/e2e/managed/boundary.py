@@ -82,9 +82,12 @@ def run(g):
     before, initial = state(), journals()
     # The demo performs real access checks as the agent (store, operator socket, discovery and process permissions).
     g.agent_step('isolation', str(sock), g.store, str(g.daemon['pid']))
-    proc = g.process('agent', ['/usr/bin/python3', '-I', '-c',
-        'import json,os,stat; print(json.dumps([os.getuid(),os.getgroups(),stat.S_ISSOCK(os.fstat(3).st_mode),'
-        '[i for i in os.listdir("/proc/self/fd") if int(i)>3 and os.path.exists("/proc/self/fd/"+i)]]))'])
+    with tempfile.TemporaryFile() as unrelated:
+        os.set_inheritable(unrelated.fileno(), True)
+        proc = g.process('agent', ['/usr/bin/python3', '-I', '-c',
+            'import json,os,stat; fd=int(os.environ["AGENT_FD"]); '
+            'print(json.dumps([os.getuid(),os.getgroups(),stat.S_ISSOCK(os.fstat(fd).st_mode),'
+            '[i for i in os.listdir("/proc/self/fd") if int(i) not in (0,1,2,fd) and os.path.exists("/proc/self/fd/"+i)]]))'])
     g.check('agent has distinct non-root UID, no groups, only stdio and delegated socket',
             g.result(proc, None, 0) == [g.demo.agent[0], [], True, []] and 0 not in (g.demo.agent[0], g.operator[0])
             and g.demo.agent[0] != g.operator[0])
@@ -128,6 +131,9 @@ def run(g):
     attempts = {}
     for cap in ('clock', 'log'):
         request = g.patch(template(cap), secrets.token_hex(16))
+        comment = '// review: café\tand line ending\n'
+        if cap == 'clock':
+            request['source'] = comment + request['source']
         ref = proposal(request)
         pending = g.agent('submit', request)['result']
         review = g.operator_call('review', ref)['result']
@@ -141,6 +147,9 @@ def run(g):
                 g.operator_call('approve', wrong, rc=4)['error']['details']['reason'] == 'unknown_proposal')
         unchanged(cap + ' pending and wrong approval preserve head and state', head, before)
         if cap == 'clock':
+            display = g.operator_step('review', ref['proposal_id'])
+            g.check('operator displays submitted text without interpreting its control characters',
+                    '  | ' + json.dumps(comment) in display and comment not in display)
             denied = g.operator_call('deny', ref, rc=4)['error']
             receipt = g.agent('proposal', ref)['result']
             g.check('clock denial is terminal', denied['code'] == 'E_CAP_NOT_GRANTED' and receipt['status'] == 'denied'

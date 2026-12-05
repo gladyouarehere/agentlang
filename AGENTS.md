@@ -55,12 +55,12 @@ If a proposed feature violates any of the 10 Core Principles or touches an Expli
 
 ## Working with `agenticket`
 
-The shared ticket store is `.tickets/*.md`. [v0.2 implementation queue](README.md#v02-implementation-queue) is the current assignment; `DESIGN.md` §8.5.1 and §11 A45–A47 define the admitted scope. The v0.1 table below is historical.
+The shared ticket store is `.tickets/*.md`. The [v0.2 implementation queue](README.md#v02-implementation-queue) and the v0.1 table below are historical. The [qualification record](tests/verification/README.md) identifies the release scope and tested revision.
 
-1. Work in a dedicated linked worktree per implementing agent. From the release integration base, inspect or atomically claim **only ready release tasks**:
+1. For an assigned release with an admitted queue, work in a dedicated linked worktree per implementing agent. Set `RELEASE_TAG` to that release's tag and inspect or atomically claim **only ready release tasks**:
    ```sh
-   agenticket list --available --type task --tag v0.2 --json
-   agenticket claim --next --type task --tag v0.2 --by "$AGENT_NAME" --ttl 45m --json
+   agenticket list --available --type task --tag "${RELEASE_TAG:?}" --json
+   agenticket claim --next --type task --tag "${RELEASE_TAG:?}" --by "$AGENT_NAME" --ttl 45m --json
    ```
    Read the claimed ticket in full (`agenticket show <id> --json`), retain its claim token and renew if needed. If no task is ready, another agent owns it or a prerequisite must land. Do not select an arbitrary unfiltered ticket.
 2. The structured `depends_on` field is enforced by `list --available` and `claim`; inspect `agenticket deps <id> --json`. Phase labels are navigation, not barriers. Every new release assignment gets concrete owned files, observable acceptance, verification commands and `--depends-on` (explicitly empty for roots). Ideas stay **unversioned and outside the ready queue**. Preserve them in §10/the idea archive until admitted; closing an old sketch is not shipping it.
@@ -82,7 +82,8 @@ The shared ticket store is `.tickets/*.md`. [v0.2 implementation queue](README.m
 5. Run all relevant verification commands before closing:
    - Rust compiler/CLI: `make test-compiler` from the repository root (builds the runtime host before running the Cargo workspace tests).
    - C17 runtime: `make -C runtime test asan check-compilers`
-   - Everything, including conformance and E2E: `make test` and `make asan`
+   - Standalone conformance and E2E: `make test` and `make asan`
+   - Managed production boundary: `make test-managed` with both host profiles ([commands and prerequisites](tests/e2e/managed/README.md)); `make test` does not run this gate.
 6. Commit cleanly (never commit `target/`, `build/`, `.so`, `.o`, `.albundle/`, or temp sockets). Integrate into the release branch before marking `done`: a pushed topic branch alone must not unblock dependent workers. Record the integrated commit and the passing checks:
    ```bash
    agenticket done <id> --by <your-agent-name> --token <claim_token> --note "Implemented in <commit>; tests pass" --json

@@ -60,8 +60,8 @@ fn run(endpoint: Endpoint, args: &Args) -> Outcome {
     let addr = args.get(flag).filter(|s| !s.is_empty() && args.ordered.len() == 1)
         .ok_or_else(|| usage(format!("specify {flag} exactly once")))?;
     let fd = if endpoint == Endpoint::Agent {
-        Some(addr.parse::<i32>().ok().filter(|n| *n >= 2)
-            .ok_or_else(|| usage("expected an inherited fd distinct from stdin and stdout".into()))?)
+        Some(addr.parse::<i32>().ok().filter(|n| *n > 2)
+            .ok_or_else(|| usage("expected an inherited fd above stderr".into()))?)
     } else { None };
     let mut params = String::new();
     io::stdin().lock().take(wire::REQUEST_LINE_LIMIT as u64 + 1).read_to_string(&mut params)

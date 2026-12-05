@@ -9,14 +9,18 @@ struct Candidate {
     _bundle: Bundle,
 }
 
-fn published(result: io::Result<Publication>, id: &Hash, slot: &str) -> Result<Publication, RpcError> {
-    result.map_err(|e| match e.kind() {
-        io::ErrorKind::WouldBlock => busy(ServiceStatus::Ready, slot),
-        _ => {
-            eprintln!("agentlangd: cannot publish proposal {id}: {e}");
-            rpc("E_STORE_WRITE", "the proposal record could not be confirmed; nothing was dispatched",
-                details(json!({"reason": "control_ledger", "proposal_id": id})))
+fn published(host: &mut ManagedHost, result: io::Result<Publication>, id: &Hash, slot: &str) -> Result<Publication, RpcError> {
+    result.map_err(|e| {
+        if host.ledger().is_uncertain() {
+            eprintln!("agentlangd: proposal {id} needs exclusive recovery: {e}");
+            host.interrupt_dispatch();
+            return rpc("E_TRANSPORT", "proposal publication is not confirmed; query this proposal after recovery",
+                details(json!({"status": host.status(), "reason": "control_ledger_uncertain", "proposal_id": id})));
         }
+        if e.kind() == io::ErrorKind::WouldBlock { return busy(ServiceStatus::Ready, slot); }
+        eprintln!("agentlangd: cannot publish proposal {id}: {e}");
+        rpc("E_STORE_WRITE", "the proposal record could not be written; nothing was dispatched",
+            details(json!({"reason": "control_ledger", "proposal_id": id})))
     })
 }
 
@@ -28,7 +32,7 @@ impl Daemon {
     fn candidate(&self, commit: u64, hash: &Hash, source: impl Into<String>) -> Result<Candidate, RpcError> {
         let (base, job) = self.patch_job(commit, hash, source)?;
         let bundle = Bundle(self.bundle_path());
-        let built = self.build(&job, Some(&bundle.0))?;
+        let built = self.build(&job, Some(&bundle.0)).map_err(|(_, e)| e)?;
         let checked = facts(&built)?;
         let binary = bundle_binary(&bundle.0).map_err(|e| rpc("E_CC_FAILED",
             format!("the verified bundle is unusable: {e}"), details(json!({"reason": "isolation_unavailable"}))))?;
@@ -66,7 +70,8 @@ impl Daemon {
         if let Some(r) = Self::existing(host, &id)? { return Ok(r); }
         Self::recheck(host, &c.base)?;
         let slot = if c.checked.added_caps.is_empty() { "dispatch_unresolved" } else { "approval_pending" };
-        let publication = published(host.ledger().submit(p, c.checked.clone()), &id, slot)?;
+        let result = host.ledger().submit(p, c.checked.clone());
+        let publication = published(host, result, &id, slot)?;
         self.after_publication(host, publication, c)
     }
 
@@ -88,9 +93,13 @@ impl Daemon {
         let c = match candidate {
             Ok(c) => c,
             Err(e) if e.code == "E_CELL_BUSY" => return Err(e), // transient host loss is not a decision
-            Err(e) => return published(host.ledger().reject_recheck(id, e), id, "dispatch_unresolved").map(receipt),
+            Err(e) => {
+                let result = host.ledger().reject_recheck(id, e);
+                return published(host, result, id, "dispatch_unresolved").map(receipt);
+            }
         };
-        let publication = published(host.ledger().approve(id), id, "dispatch_unresolved")?;
+        let result = host.ledger().approve(id);
+        let publication = published(host, result, id, "dispatch_unresolved")?;
         self.after_publication(host, publication, c)
     }
 
@@ -98,6 +107,7 @@ impl Daemon {
         let current = host.ledger().proposal(id).map_err(ledger_error)?;
         if !matches!(current, Receipt::Pending { .. }) { return Ok(current.clone()); }
         if host.status() != ServiceStatus::Ready { return Err(busy(host.status(), "host_unavailable")); }
-        published(host.ledger().deny(id), id, "dispatch_unresolved").map(receipt)
+        let result = host.ledger().deny(id);
+        published(host, result, id, "dispatch_unresolved").map(receipt)
     }
 }

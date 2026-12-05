@@ -7,10 +7,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,13 +88,14 @@ pub struct Ledger {
     journal: File,
     identity: Identity,
     root_commit: Option<u64>,
+    latest_committed: Option<(u64, u64, Hash)>, // commit, generation, proposal ID
     first_backoff: bool,
     seq: u64,
     entries: BTreeMap<Hash, Entry>,
     pending: Option<Hash>,
     dispatching: Option<Hash>,
     budget: RestartBudget,
-    uncertain: bool,
+    uncertain: AtomicBool,
     hook: fn(Boundary) -> io::Result<()>,
 }
 
@@ -106,6 +108,9 @@ fn busy() -> io::Error {
 fn unknown() -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, "unknown_proposal")
 }
+fn required_file(e: io::Error) -> io::Error {
+    if e.kind() == io::ErrorKind::NotFound { invalid("incomplete managed store") } else { e }
+}
 fn digest(bytes: &[u8]) -> Hash {
     format!("{:x}", Sha256::digest(bytes))
         .parse()
@@ -113,6 +118,11 @@ fn digest(bytes: &[u8]) -> Hash {
 }
 fn sorted(values: &[String]) -> bool {
     values.iter().all(|v| !v.is_empty()) && values.windows(2).all(|p| p[0] < p[1])
+}
+
+fn definitive(error: &RpcError) -> bool {
+    error.code != "E_TRANSPORT"
+        && error.details.get("indeterminate") != Some(&serde_json::Value::Bool(true))
 }
 
 // Linux managed deployment: anchor every child open to an already opened directory.
@@ -174,6 +184,14 @@ fn data_file(path: &Path, write: bool, create: bool) -> io::Result<File> {
         false,
     )
 }
+
+fn remove_staging(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
+
 fn read_source(objects: &File, hash: &Hash) -> io::Result<String> {
     let f = data_file(&anchor(objects).join(hash.as_str()), false, false)?;
     let mut text = String::new();
@@ -207,23 +225,36 @@ fn read_row(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<usize> {
     Ok(n)
 }
 
+struct Record(Vec<u8>);
+
+impl Write for Record {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > ROW_LIMIT - self.0.len() {
+            return Err(invalid("oversized ledger record"));
+        }
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 // Bind all fields (including candidate and decision) and sequence; detect even valid-JSON damage.
 fn encode(seq: u64, event: &Event) -> io::Result<Vec<u8>> {
-    let mut h = Sha256::new();
-    serde_json::to_writer(&mut h, &(seq, event))?;
-    let mut row = serde_json::to_vec(&(seq, event, format!("{:x}", h.finalize())))?;
-    if row.len() >= ROW_LIMIT {
-        return Err(invalid("oversized ledger record"));
-    }
-    row.push(b'\n');
-    Ok(row)
+    let mut row = Record(Vec::new());
+    serde_json::to_writer(&mut row, &(seq, event))?;
+    let sum = Sha256::digest(&row.0);
+    row.0.pop();
+    writeln!(row, ",\"{sum:x}\"]")?;
+    Ok(row.0)
 }
 
 impl Ledger {
     /// `root` must already be a private directory. No native artifacts are imported on bootstrap.
     pub fn bootstrap(root: &Path, identity: Identity) -> io::Result<Self> {
         if identity.cell.is_empty() || !sorted(&identity.seed_grants) {
-            return Err(invalid("invalid seed identity"));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid seed identity"));
         }
         let lock = root_lock(root)?;
         let dir = anchor(&lock);
@@ -243,7 +274,7 @@ impl Ledger {
             let stage = dir.join(&name);
             for entry in fs::read_dir(&dir)? {
                 if entry?.file_name() != name.as_str() {
-                    return Err(invalid("unmarked nonempty store"));
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "unmarked nonempty store"));
                 }
             }
             match mkdir(&stage) {
@@ -288,30 +319,24 @@ impl Ledger {
             staging.sync_all()?;
             fs::rename(stage, &control)?;
         }
-        let ledger = Self::recover(lock, &identity.cell)?;
-        if ledger.identity != identity {
-            return Err(invalid("seed identity mismatch"));
-        }
-        Ok(ledger)
+        Self::recover(lock, &identity.cell, Some(&identity))
     }
 
     pub fn reopen(root: &Path, cell: &str) -> io::Result<Self> {
-        Self::recover(root_lock(root)?, cell)
+        Self::recover(root_lock(root)?, cell, None)
     }
 
     pub(crate) fn reopen_held(&mut self) -> io::Result<()> {
         // The duplicated descriptor shares this exclusive lock; retain it even
         // when replay fails and the monitor must leave the ledger unavailable.
-        let mut recovered = Self::recover(self.root_lock.try_clone()?, &self.identity.cell)?;
-        if recovered.identity != self.identity {
-            return Err(invalid("managed identity changed"));
-        }
+        let mut recovered =
+            Self::recover(self.root_lock.try_clone()?, &self.identity.cell, Some(&self.identity))?;
         recovered.hook = self.hook;
         *self = recovered;
         Ok(())
     }
 
-    fn recover(lock: File, cell: &str) -> io::Result<Self> {
+    fn recover(lock: File, cell: &str, expected: Option<&Identity>) -> io::Result<Self> {
         let dir = anchor(&lock);
         for entry in fs::read_dir(&dir)? {
             match entry?.file_name().to_str() {
@@ -324,19 +349,22 @@ impl Ledger {
         }
         let control = private(directory(&dir.join("control"))?, true)?;
         let path = anchor(&control);
-        let objects = private(directory(&path.join("objects"))?, true)?;
-        let journal = data_file(&path.join("ledger.ndjson"), true, false)?;
-        lock.sync_all()?;
-        control.sync_all()?;
-        objects.sync_all()?;
+        let objects = private(directory(&path.join("objects")).map_err(required_file)?, true)?;
+        let journal = data_file(&path.join("ledger.ndjson"), true, false).map_err(required_file)?;
         let mut reader = BufReader::new(&journal);
         let mut buf = Vec::new();
         let mut pos = read_row(&mut reader, &mut buf)? as u64;
         let Event::OperatorBootstrap { identity } = decode(&buf, 1)? else {
             return Err(invalid("missing managed identity"));
         };
-        if identity.cell != cell || cell.is_empty() || !sorted(&identity.seed_grants) {
-            return Err(invalid("wrong managed identity"));
+        if identity.cell.is_empty() || !sorted(&identity.seed_grants) {
+            return Err(invalid("invalid managed identity"));
+        }
+        if identity.cell != cell {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "wrong managed cell"));
+        }
+        if expected.is_some_and(|e| e != &identity) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "seed identity mismatch"));
         }
         let mut ledger = Self {
             root_lock: lock,
@@ -344,23 +372,23 @@ impl Ledger {
             journal: journal.try_clone()?,
             identity,
             root_commit: None,
+            latest_committed: None,
             first_backoff: false,
             seq: 1,
             entries: BTreeMap::new(),
             pending: None,
             dispatching: None,
             budget: RestartBudget::default(),
-            uncertain: false,
+            uncertain: AtomicBool::new(false),
             hook: |_| Ok(()),
         };
-        loop {
+        let torn = loop {
             let n = read_row(&mut reader, &mut buf)?;
             if n == 0 {
-                break;
+                break false;
             }
             if !buf.ends_with(b"\n") {
-                journal.set_len(pos)?;
-                break;
+                break true;
             }
             let event = decode(&buf, ledger.seq + 1)?;
             if let Event::AgentSubmit { intent } = &event {
@@ -368,7 +396,7 @@ impl Ledger {
                     base_commit: intent.base_commit,
                     base_ir_hash: intent.base_ir_hash.clone(),
                     nonce: intent.nonce.clone(),
-                    source: read_source(&ledger.objects, &intent.source_hash)?,
+                    source: read_source(&ledger.objects, &intent.source_hash).map_err(required_file)?,
                 };
                 if params.proposal_id(cell) != intent.proposal_id {
                     return Err(invalid("proposal identity mismatch"));
@@ -379,10 +407,16 @@ impl Ledger {
                 .map_err(|_| invalid("impossible ledger transition"))?;
             ledger.seq += 1;
             pos += n as u64;
+        };
+        remove_staging(&anchor(&ledger.objects).join(".writing"))?;
+        ledger.root_lock.sync_all()?;
+        control.sync_all()?;
+        ledger.objects.sync_all()?;
+        if torn {
+            journal.set_len(pos)?;
+            // The shared file offset is still past the repaired end.
+            ledger.journal.seek(io::SeekFrom::End(0))?;
         }
-        // A torn tail was truncated, but the shared file offset is still past EOF.
-        use std::io::Seek;
-        ledger.journal.seek(io::SeekFrom::End(0))?;
         ledger.journal.sync_all()?;
         Ok(ledger)
     }
@@ -392,6 +426,15 @@ impl Ledger {
     }
     pub(crate) fn root_commit(&self) -> Option<u64> {
         self.root_commit
+    }
+    pub(crate) fn latest_committed(&self) -> Option<(&Hash, u64, u64)> {
+        self.latest_committed.as_ref().map(|(commit, generation, id)| (id, *commit, *generation))
+    }
+
+    pub(crate) fn intent_facts(&self, id: &Hash) -> io::Result<(u64, &Hash, &VerifyResult)> {
+        self.ready()?;
+        let intent = &self.entries.get(id).ok_or_else(unknown)?.intent;
+        Ok((intent.base_commit, &intent.base_ir_hash, &intent.checked))
     }
 
     pub(crate) fn acknowledge_root(&mut self, commit_id: u64) -> io::Result<()> {
@@ -427,13 +470,11 @@ impl Ledger {
         self.hook = hook;
     }
     pub(crate) fn is_uncertain(&self) -> bool {
-        self.uncertain
+        self.uncertain.load(Ordering::Relaxed)
     }
     fn ready(&self) -> io::Result<()> {
-        if self.uncertain {
-            Err(io::Error::other(
-                "uncertain ledger write; reopen exclusively",
-            ))
+        if self.is_uncertain() {
+            Err(io::Error::other("managed ledger needs exclusive recovery"))
         } else {
             Ok(())
         }
@@ -445,8 +486,12 @@ impl Ledger {
     pub fn review(&self, id: &Hash) -> io::Result<ReviewResult> {
         self.ready()?;
         let e = self.entries.get(id).ok_or_else(unknown)?;
+        let source = read_source(&self.objects, &e.intent.source_hash).map_err(|error| {
+            self.uncertain.store(true, Ordering::Relaxed);
+            io::Error::new(io::ErrorKind::InvalidData, error)
+        })?;
         Ok(ReviewResult {
-            source: read_source(&self.objects, &e.intent.source_hash)?,
+            source,
             cell: self.identity.cell.clone(),
             base_commit: e.intent.base_commit,
             base_ir_hash: e.intent.base_ir_hash.clone(),
@@ -466,41 +511,51 @@ impl Ledger {
         }
         let tmp = dir.join(".writing");
         // A killed writer may leave its unreferenced temp. Never follow it or reuse its inode.
-        match fs::remove_file(&tmp) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            r => r?,
+        remove_staging(&tmp)?;
+        let stage = || -> io::Result<()> {
+            let mut file = data_file(&tmp, true, true)?;
+            file.write_all(source.as_bytes())?;
+            file.sync_all()?;
+            (self.hook)(Boundary::BeforeObjectRename)?;
+            fs::rename(&tmp, dir.join(hash.as_str()))?;
+            self.objects.sync_all()
+        };
+        let result = stage();
+        if result.is_err() {
+            let _ = remove_staging(&tmp);
         }
-        let mut file = data_file(&tmp, true, true)?;
-        file.write_all(source.as_bytes())?;
-        file.sync_all()?;
-        (self.hook)(Boundary::BeforeObjectRename)?;
-        fs::rename(tmp, dir.join(hash.as_str()))?;
-        self.objects.sync_all()
+        result
     }
 
     /// Caller supplies the verifier's candidate and sorted capability delta, not agent metadata.
     pub fn submit(&mut self, p: &SubmitParams, checked: VerifyResult) -> io::Result<Publication> {
         self.ready()?;
+        if p.source.len() > SOURCE_LIMIT {
+            return Err(invalid("oversized proposal source"));
+        }
         let id = p.proposal_id(&self.identity.cell);
         if let Some(e) = self.entries.get(&id) {
             return Ok(Publication::Existing(e.receipt.clone()));
         }
-        if p.source.len() > SOURCE_LIMIT || !sorted(&checked.added_caps) {
+        if !sorted(&checked.added_caps) {
             return Err(invalid("invalid verified proposal"));
         }
+        self.check_base(p.base_commit, &p.base_ir_hash)?;
         self.free_slot(checked.added_caps.is_empty())?;
         let source_hash = digest(p.source.as_bytes());
-        self.object(&p.source, &source_hash)?;
-        self.append(Event::AgentSubmit {
+        let event = Event::AgentSubmit {
             intent: Intent {
                 proposal_id: id.clone(),
                 base_commit: p.base_commit,
                 base_ir_hash: p.base_ir_hash.clone(),
                 nonce: p.nonce.clone(),
-                source_hash,
+                source_hash: source_hash.clone(),
                 checked,
             },
-        })?;
+        };
+        let row = encode(self.seq + 1, &event)?;
+        self.object(&p.source, &source_hash)?;
+        self.store_row(event, &row)?;
         Ok(Publication::Recorded(self.proposal(&id)?.clone()))
     }
 
@@ -536,18 +591,34 @@ impl Ledger {
     fn append(&mut self, event: Event) -> io::Result<()> {
         self.ready()?;
         let row = encode(self.seq + 1, &event)?;
+        self.store_row(event, &row)
+    }
+
+    fn store_row(&mut self, event: Event, row: &[u8]) -> io::Result<()> {
         (self.hook)(Boundary::BeforeAppend)?;
         self.apply(event)?;
         // The new in-memory projection is invisible until the complete line is known durable.
-        self.uncertain = true;
-        self.journal.write_all(&row)?;
+        *self.uncertain.get_mut() = true;
+        self.journal.write_all(row)?;
         (self.hook)(Boundary::BeforeSync)?;
         self.journal.sync_all()?;
         (self.hook)(Boundary::AfterSync)?;
         self.seq += 1;
-        self.uncertain = false;
+        *self.uncertain.get_mut() = false;
         Ok(())
     }
+    fn check_base(&self, commit_id: u64, ir: &Hash) -> io::Result<()> {
+        let head = self
+            .latest_committed
+            .as_ref()
+            .map(|(commit, _, id)| (*commit, &self.entries[id].intent.checked.ir_hash))
+            .or_else(|| self.root_commit.map(|id| (id, &self.identity.seed_hash)));
+        if commit_id == 0 || head.is_some_and(|head| head != (commit_id, ir)) {
+            return Err(invalid("intent does not match the durable base"));
+        }
+        Ok(())
+    }
+
     fn free_slot(&self, direct: bool) -> io::Result<()> {
         if (if direct {
             &self.dispatching
@@ -580,6 +651,7 @@ impl Ledger {
                 if self.entries.contains_key(id) || !sorted(&intent.checked.added_caps) {
                     return Err(invalid("duplicate or invalid intent"));
                 }
+                self.check_base(intent.base_commit, &intent.base_ir_hash)?;
                 let direct = intent.checked.added_caps.is_empty();
                 self.free_slot(direct)?;
                 let (decision, receipt) = if direct {
@@ -617,6 +689,8 @@ impl Ledger {
                 let (decision, receipt) = match event {
                     Event::OperatorApprove { .. } => {
                         self.free_slot(true)?;
+                        let intent = &self.entries.get(id).expect("indexed pending intent").intent;
+                        self.check_base(intent.base_commit, &intent.base_ir_hash)?;
                         self.dispatching = Some(id.clone());
                         (
                             Decision::Approved,
@@ -636,13 +710,20 @@ impl Ledger {
                             ),
                         },
                     ),
-                    Event::OperatorRecheckFailed { error, .. } => (
-                        Decision::Approved,
-                        Receipt::Failed {
-                            proposal_id: id.clone(),
-                            error,
-                        },
-                    ),
+                    Event::OperatorRecheckFailed { error, .. }
+                        if definitive(&error) && error.code != "E_CELL_BUSY" =>
+                    {
+                        (
+                            Decision::Approved,
+                            Receipt::Failed {
+                                proposal_id: id.clone(),
+                                error,
+                            },
+                        )
+                    }
+                    Event::OperatorRecheckFailed { .. } => {
+                        return Err(invalid("inconclusive approval recheck"))
+                    }
                     _ => unreachable!(),
                 };
                 let e = self.entries.get_mut(id).expect("indexed pending intent");
@@ -661,9 +742,13 @@ impl Ledger {
                         commit_id,
                         generation,
                         ..
-                    } if *commit_id > e.intent.base_commit && *generation > 0 => (),
-                    Receipt::Failed { error, .. } if error.code != "E_TRANSPORT" => (),
-                    Receipt::NotCommitted { .. } => (),
+                    } if *commit_id > e.intent.base_commit
+                        && *generation > self.latest_committed.as_ref().map_or(0, |h| h.1) =>
+                    {
+                        self.latest_committed = Some((*commit_id, *generation, id.clone()));
+                    }
+                    Receipt::Failed { error, .. } | Receipt::NotCommitted { error, .. }
+                        if definitive(error) => (),
                     _ => return Err(invalid("invalid dispatch outcome")),
                 }
                 self.dispatching = None;
