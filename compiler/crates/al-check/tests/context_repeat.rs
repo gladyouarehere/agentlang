@@ -122,7 +122,7 @@ fn missing_non_array_and_non_copy_contexts_are_refused() {
 
 const QUEUE: &str = "
 struct Queue { items: [u32; 4], head: usize, len: usize }
-cell q { state: Queue; caps: []; invariant: state.len <= 4usize; }
+cell q { state: Queue; caps: []; invariant: state.len <= state.items.len; }
 fn q.init() -> Queue { return Queue { items: [0; _], head: 0usize, len: 0usize }; }
 fn q.step(inout s: Queue, _dt: f64) -> void { s.items[s.head] = s.items[s.head] + 1u32; }
 fn q.peek(in s: Queue) -> u32 { return s.items[s.head]; }
@@ -148,13 +148,11 @@ fn migration_takes_the_new_field_extent() {
     let (live, hash) = live(QUEUE);
     let patch = "patch q base #{{ir_hash}} {
     struct Queue { items: [u32; 8], head: usize, len: usize }
-    invariant: state.len <= 8usize;
     migrate Queue#{{type_hash:Queue}} -> Queue (old) {
         let mut next = Queue { items: [0; _], head: 0usize, ..old };
-        for i in 0usize..old.len { next.items[i] = old.items[(old.head + i) % 4usize]; }
+        for i in 0usize..old.len { next.items[i] = old.items[(old.head + i) % old.items.len]; }
         return next;
     }
-    fn q.init() -> Queue { return Queue { items: [0; _], head: 0usize, len: 0usize }; }
 }";
     let outcome = verify(&live, &hash, patch);
     assert!(errors(&outcome.diagnostics).is_empty(), "{:?}", outcome.diagnostics);
@@ -162,6 +160,9 @@ fn migration_takes_the_new_field_extent() {
     assert!(migration.body.expression_types.iter().any(|t| t == "[u32; 8]"), "{:?}", migration.body.expression_types);
     let merged = outcome.merged.as_ref().unwrap();
     assert_ne!(merged.manifest.state_type_hash, live.types["Queue"].type_hash);
+    // The inherited initializer and invariant re-check against the resized declaration.
+    let edited = accept(&QUEUE.replace("[u32; 4]", "[u32; 8]"));
+    assert_eq!(merged.ir_json, finalize(&edited, None).unwrap().ir_json);
     // Each destination supplies its own extent; without one the migration is refused.
     let local = patch.replace("return next;", "let window: [u32; 4] = [old.items[old.head]; _]; next.items[0usize] = window[3usize]; return next;");
     let outcome = verify(&live, &hash, &local);

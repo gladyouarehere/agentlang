@@ -666,6 +666,14 @@ impl<'p, 'a> FnLower<'p, 'a> {
     fn assign(&mut self, s: &Stmt, place: &Expr, op: AssignOp, value: &Expr) {
         let ty = self.ty(place);
         match op {
+            AssignOp::Set if let ExprKind::Repeat(item, _) | ExprKind::ContextRepeat(item) = &value.kind => {
+                // Preserve the RHS value across place resolution without an array temporary.
+                // If interrupted during the store, the written prefix still contains valid values.
+                let v = self.value(item, mutates(place));
+                let plan = self.plan(place);
+                let lv = self.resolve(&plan);
+                self.repeat_into(&lv, &v, &ty, value);
+            }
             AssignOp::Set => {
                 // The right-hand side first, then the place, then the store (§4.7).
                 let drops_old = self.drops.assignments.contains(&s.span.start);
@@ -938,8 +946,7 @@ impl<'p, 'a> FnLower<'p, 'a> {
             // The count of `[e; _]` is the extent of its checked concrete array type.
             ExprKind::Repeat(item, _) | ExprKind::ContextRepeat(item) => {
                 let v = self.value(item, false);
-                let count = self.ct().layout(&ty).count.unwrap_or(0);
-                self.line(&format!("for (size_t i = 0; i < {count}u; i = al_wrapping_add_usize(i, 1u)) {dest}.e[i] = {v};"));
+                self.repeat_into(dest, &v, &ty, e);
             }
             ExprKind::Some(inner) => {
                 self.line(&format!("{dest}.tag = 1;"));
@@ -961,6 +968,18 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 self.line(&format!("{dest} = {v};"));
             }
         }
+    }
+
+    fn repeat_into(&mut self, dest: &str, value: &str, ty: &str, e: &Expr) {
+        let count = self.ct().layout(ty).count.unwrap();
+        let i = self.let_temp("usize", "0u");
+        let h = format!("{count}u");
+        let site = self.site(&e.span);
+        let label = if count <= STRIP_ITERS { self.short_open(site, &i, &h) }
+            else { self.strip_open(site, "usize", "usize", &i, &h) };
+        self.line(&format!("{dest}.e[{i}] = {value};"));
+        self.line(&format!("{i} = al_wrapping_add_usize({i}, 1u);"));
+        self.counted_close(label);
     }
 
     fn tag(&mut self, ty: &str) -> &'static str {

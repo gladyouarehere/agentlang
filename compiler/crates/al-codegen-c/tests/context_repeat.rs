@@ -71,6 +71,28 @@ fn a_trapping_element_traps_once_before_any_element_is_stored() {
 }
 
 #[test]
+fn assigning_a_large_repeat_keeps_only_the_element_across_place_evaluation() {
+    let ir = program("
+struct S { rows: [[[u64; 1]; 32768]; 2], seed: [u64; 1], ends: [u64; 2] }
+cell c { state: S; caps: []; }
+fn choose(inout seed: [u64; 1]) -> usize { seed[0] += 1; return 1; }
+fn c.init() -> S {
+    return S { rows: [[[0; _]; _], [[0; _]; _]], seed: [7; _], ends: [0; _] };
+}
+fn c.step(inout s: S, dt: f64) -> void {
+    s.rows[choose(inout s.seed)] = [s.seed; _];
+    s.ends = [s.rows[1][0][0], s.rows[1][32767][0]];
+}");
+    let dir = TempDir::new("context-repeat-assignment");
+    let bundle = build(&ir, dir.path(), compilers()[0], "-O0", &[]).unwrap_or_else(|e| panic!("{e}: {}", e.details));
+    let run = run_cell(&bundle.binary, false, &ticks(1));
+    assert_eq!(run.code, Some(0), "{}\n{}", run.json, run.stderr);
+    assert_eq!(run.json["status"], "running", "{}", run.json);
+    assert_eq!(run.json["state"]["seed"], json!([8]));
+    assert_eq!(run.json["state"]["ends"], json!([7, 7]));
+}
+
+#[test]
 fn contextual_and_explicit_spelling_share_the_lowering() {
     let contextual = program(VALUES);
     let explicit = program(&VALUES.replace("rows: [[u8; 3]; 2] = [[1; _]; _]", "rows: [[u8; 3]; 2] = [[1; 3]; 2]"));
@@ -79,9 +101,85 @@ fn contextual_and_explicit_spelling_share_the_lowering() {
     let b = build(&explicit, b.path(), compilers()[0], "-O2", &[]).unwrap();
     assert_eq!(a.manifest.state_type_hash, b.manifest.state_type_hash);
     assert_ne!(a.manifest.ir_hash, b.manifest.ir_hash);
-    let loops = |c: &str| c.lines().filter(|l| l.contains("for (size_t i = 0; i < ")).count();
-    assert_eq!(loops(&a.generated.c_source), loops(&b.generated.c_source));
+    let a_run = run_cell(&a.binary, false, &ticks(2));
+    let b_run = run_cell(&b.binary, false, &ticks(2));
+    assert_eq!(a_run.json["status"], "running");
+    assert_eq!(b_run.json["status"], "running");
+    assert_eq!(a_run.json["state"], b_run.json["state"]);
     assert!(a.generated.source.contains("[[1; _]; _]"), "source keeps the authored spelling");
+}
+
+// Inject an interrupt at the third repeat poll: one before the 4096-element fill,
+// one before the first chunk of the 4097-element fill, and one before its tail.
+const POLL_PROBE: &str = r#"
+#include "agentlang_rt.h"
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void observe_poll(al_ctx_t *ctx, uint32_t site)
+{
+    static unsigned repeat_polls;
+    if (ctx->host && al_cell_describe()->trap_sites[site].what[0] == '[' && ++repeat_polls == 3)
+        atomic_store_explicit(&ctx->poll, AL_POLL_INTERRUPT, memory_order_relaxed);
+    al_safepoint(ctx, site);
+}
+
+#define al_safepoint observe_poll
+#include "generated.c"
+#undef al_safepoint
+
+static void interrupt(al_ctx_t *ctx, uint32_t site)
+{
+    const al_cell_descriptor_t *d = al_cell_describe();
+    assert(strcmp(d->trap_sites[site].what, "[bump(inout s.calls); 4097]") == 0);
+    const al_field_desc_t *fields = d->types[d->state_type].fields;
+    const unsigned char *state = ctx->host;
+    for (size_t i = 0; i < 4096; ++i) {
+        assert(state[fields[0].offset + i] == 1);
+        assert(state[fields[1].offset + i] == 2);
+    }
+    assert(state[fields[1].offset + 4096] == 0);
+    assert(state[fields[2].offset] == 2);
+    free(ctx->host);
+    exit(EXIT_SUCCESS);
+}
+
+int main(void)
+{
+    const al_cell_descriptor_t *d = al_cell_describe();
+    const al_host_api_t api = { .safepoint = interrupt };
+    al_ctx_t ctx = { .api = &api };
+    void *state = malloc(d->types[d->state_type].size);
+    assert(state);
+    d->init(&ctx, state);
+    ctx.host = state;
+    d->step(&ctx, state, 0.0);
+    free(state);
+    return EXIT_FAILURE;
+}
+"#;
+
+#[test]
+fn repeats_poll_at_the_4096_element_boundary() {
+    let ir = program("
+struct S { short: [u8; 4096], long: [u8; 4097], calls: u8 }
+cell c { state: S; caps: []; }
+fn bump(inout calls: u8) -> u8 { calls += 1; return calls; }
+fn c.init() -> S { return S { short: [0; _], long: [0; _], calls: 0 }; }
+fn c.step(inout s: S, dt: f64) -> void {
+    s.short = [bump(inout s.calls); _];
+    s.long = [bump(inout s.calls); 4097];
+}");
+    let cc = compilers()[0];
+    let dir = TempDir::new("context-repeat-poll");
+    build(&ir, dir.path(), cc, "-O0", &[]).unwrap_or_else(|e| panic!("{e}: {}", e.details));
+    fs::write(dir.path().join("probe.c"), POLL_PROBE).unwrap();
+    let output = Command::new(cc).current_dir(dir.path())
+        .args(["-std=c17", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "probe.c", "-o", "probe"]).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new(dir.path().join("probe")).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
 #[test]

@@ -236,6 +236,24 @@ fn a_migration_reads_the_old_extent_and_cannot_write_it() {
 }
 
 #[test]
+fn borrowing_an_extent_in_a_migration_requires_a_live_source() {
+    let fin = finalize(&accept(QUEUE), None).unwrap();
+    let live = parse(&fin.ir_json).unwrap();
+    let patch = GROW.replace("return next;", "
+        let scratch: [Arena<u32>; 2] = [arena_new(), arena_new()];
+        let _owned = move scratch;
+        let width: usize = migrate(in scratch.len);
+        assert width == 2;
+        return next;");
+    let outcome = verify(&live, &fin.ir_hash, &patch);
+    let errors: Vec<_> = outcome.diagnostics.iter().filter(|d| d.severity == Severity::Error).collect();
+    assert_eq!(errors.iter().map(|d| d.code).collect::<Vec<_>>(), ["E_USE_AFTER_MOVE"], "{errors:?}");
+    let span = &errors[0].span;
+    assert_eq!(&patch.replace("{{ir_hash}}", &fin.ir_hash)
+        .replace("{{type_hash:Queue}}", &live.types["Queue"].type_hash)[span.start..span.end], "scratch");
+}
+
+#[test]
 fn extent_is_an_ordinary_typed_field_node() {
     let ir = snippet("fn f(in a: [i32; 5]) -> usize { return a.len; }\n");
     let wire: Value = serde_json::from_slice(&emit(&ir).unwrap()).unwrap();

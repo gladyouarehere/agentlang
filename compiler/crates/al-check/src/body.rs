@@ -1346,7 +1346,9 @@ impl<'a> Body<'a> {
                 Place { ty, path: Some(Path { root: id, steps: Vec::new(), text: n.clone() }) }
             }
             ExprKind::Field(base, field) => {
-                let Place { ty: base_ty, mut path } = self.place(base, access);
+                // Borrowing an extent reads the underlying place now, not at call entry.
+                let base_access = if access == Access::Deferred && self.is_extent(e) { Access::Read } else { access };
+                let Place { ty: base_ty, mut path } = self.place(base, base_access);
                 if let Ty::Array(..) = base_ty && field == EXTENT {
                     return self.extent_place(e, base, &base_ty, access);
                 }
