@@ -109,6 +109,7 @@ $(host): $(BUILD)/src/main.o $(host_rt) $(BUILD)/qualification/profile.o $(host_
 # binutils are missing) the host refuses every cell; the build itself succeeds.
 ifneq ($(profile),)
 $(profile): $(host) qualification/check.py
+	@$(RM) "$@"
 	@if python3 qualification/check.py --host $(host) --record $@ > $(BUILD)/agentlang-host.evidence.json; then \
 		echo "qualified $(host): $(BUILD)/agentlang-host.evidence.json"; \
 	else \

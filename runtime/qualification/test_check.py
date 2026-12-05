@@ -1,4 +1,8 @@
 import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 import check
@@ -333,6 +337,16 @@ FITS = LIMIT - 8 - 8 - RED_ZONE
 class HostProfileTest(unittest.TestCase):
     """stack.host-profile: provider and allocator extent, imports resolved
     before entry, no provider callback into cells (DESIGN §§6, 7.4; A28)."""
+
+    def test_failed_checker_launch_retires_previous_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host = Path(directory, 'agentlang-host')
+            profile = host.with_suffix('.profile')
+            profile.write_text('previous qualification\n')
+            subprocess.run([shutil.which('make'), '-o', str(host), '-W', 'qualification/check.py',
+                            f'BUILD={directory}', f'RM={shutil.which("rm")} -f', str(profile)],
+                           cwd=check.RUNTIME, env={'PATH': directory}, capture_output=True, check=True)
+            self.assertFalse(profile.exists())
 
     def test_admitted_profile_accounts_every_service(self):
         host = FakeHost({'log_str': ['call   <log_append>', 'ret'], 'log_append': frame(0x40)},
