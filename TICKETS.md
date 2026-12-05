@@ -37,11 +37,12 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-99f5df](.tickets/tk-99f5df.md) | open | medium | task | Build a reusable local package and distribute an application |  |
 | [tk-a357be](.tickets/tk-a357be.md) | open | medium | task | Play short PCM effects on Linux |  |
 | [tk-b4460c](.tickets/tk-b4460c.md) | open | medium | task | Draw frames and retain the window across a patch |  |
-| [tk-df4f0f](.tickets/tk-df4f0f.md) | open | medium | task | Provide verified structured metaprogramming |  |
+| [tk-df4f0f](.tickets/tk-df4f0f.md) | open | medium | task | Generate checked command registrations from one definition |  |
 | [tk-e643da](.tickets/tk-e643da.md) | open | medium | task | Use files and directories from a Linux program |  |
 | [tk-e8ba97](.tickets/tk-e8ba97.md) | open | medium | task | Grow and iterate typed sequences |  |
 | [tk-ee86bc](.tickets/tk-ee86bc.md) | open | medium | task | Open a Linux window and receive keyboard input |  |
 | [tk-ffbe81](.tickets/tk-ffbe81.md) | open | medium | task | Package a native library for use from agentlang |  |
+| [tk-3cd2e8](.tickets/tk-3cd2e8.md) | open | medium | idea | Run ordinary project functions during a build and reuse their results in a live program |  |
 
 ## Closed tickets
 
