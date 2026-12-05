@@ -32,7 +32,7 @@ static al_platform_error_t reject(const al_import_t *wanted, const char *const *
                                   uint32_t count, const char *code) {
     al_fnptr_t slot = NULL;
     al_platform_error_t err = {0};
-    assert(!al_platform_resolve(wanted, 1, grants, count, &slot, &err));
+    assert(!al_platform_resolve(wanted, 1, grants, count, false, &slot, &err));
     assert(err.code && strcmp(err.code, code) == 0);
     assert(err.name && strcmp(err.name, wanted->name) == 0);
     return err;
@@ -92,7 +92,7 @@ static void pure_math(void) {
     al_fnptr_t slots[sizeof math_imports / sizeof math_imports[0]] = {0};
     al_ctx_t ctx = {.imports = slots};
     al_platform_error_t err = {0};
-    assert(al_platform_resolve(math_imports, sizeof slots / sizeof slots[0], NULL, 0, slots, &err));
+    assert(al_platform_resolve(math_imports, sizeof slots / sizeof slots[0], NULL, 0, false, slots, &err));
     /* The largest positive fractional inputs still round in opposite directions. */
     CHECK_MATH(float, F32, FLT_TRUE_MIN, FLT_MAX, 0x1.fffffep22f,
                0x1.6a09e6p0f, 0x1.6a09e6p-75f, 0x1.fffffep63f);
@@ -151,10 +151,10 @@ static void grant_contexts(void) {
     al_platform_error_t err = {0};
 
     reject(&clock_import, NULL, 0, "E_CAP_NOT_GRANTED");
-    assert(al_platform_resolve(&clock_import, 1, clock_grants, 1, &clock_slot, &err));
+    assert(al_platform_resolve(&clock_import, 1, clock_grants, 1, false, &clock_slot, &err));
     reject(&log_imports[LOG_STR], clock_grants, 1, "E_CAP_NOT_GRANTED");
     assert(al_platform_resolve(log_imports, sizeof log_slots / sizeof log_slots[0],
-                               log_grants, 1, log_slots, &err));
+                               log_grants, 1, false, log_slots, &err));
     reject(&log_imports[LOG_STR], clock_grants, 1, "E_CAP_NOT_GRANTED");
     reject(&clock_import, log_grants, 1, "E_CAP_NOT_GRANTED");
 
@@ -293,8 +293,8 @@ static void shuffled_imports(void) {
     size_t count = 0;
     const al_platform_import_t *registry = al_platform_imports(&count);
     enum { SLOTS = 16 };
-    assert(count == 11 && count <= SLOTS);
-    const char *const grants[] = {"log", "clock", "stdout"};
+    assert(count <= SLOTS);
+    const char *const grants[] = {"log", "clock", "stdout", "stderr", "stdin"};
     int out[2];
     assert(pipe(out) == 0 && fcntl(out[0], F_SETFL, O_NONBLOCK) == 0);
     al_platform_set_output_fd(out[1]);
@@ -319,7 +319,7 @@ static void shuffled_imports(void) {
         for (uint32_t i = 0; i < count; ++i)
             wanted[i] = (al_import_t){registry[perm[i]].name, registry[perm[i]].sig, registry[perm[i]].cap};
         al_platform_error_t err = {0};
-        assert(al_platform_resolve(wanted, (uint32_t)count, grants, 3, slots, &err));
+        assert(al_platform_resolve(wanted, (uint32_t)count, grants, 5, true, slots, &err));
         for (uint32_t i = 0; i < count; ++i) assert(slots[i] == registry[perm[i]].fn);
 
         /* Call in a second, independent order; log records keep that order. */
@@ -327,8 +327,8 @@ static void shuffled_imports(void) {
         ordered_t expected = {0}, got = {0};
         al_platform_set_log_sink(ordered_log, &got);
         for (uint32_t k = 0; k < count; ++k) {
-            const uint32_t i = (uint32_t)((k * 7u + (uint32_t)round) % count);
-            invoke_resolved(&ctx, i, wanted[i].name, &expected);
+            const uint32_t i = (uint32_t)((k * 5u + (uint32_t)round) % count);
+            if (!registry[perm[i]].run_once) invoke_resolved(&ctx, i, wanted[i].name, &expected);
         }
         al_platform_log_flush();
         assert(got.calls == 3 && expected.calls == 3);
@@ -356,10 +356,10 @@ static void output_records(void) {
     al_fnptr_t slots[2] = {0};
     al_platform_error_t err = {0};
     const char *const log_only[] = {"log"};
-    assert(!al_platform_resolve(wanted, 2, log_only, 1, slots, &err));
+    assert(!al_platform_resolve(wanted, 2, log_only, 1, false, slots, &err));
     assert(strcmp(err.code, "E_CAP_NOT_GRANTED") == 0 && strcmp(err.name, "al_stdout_line") == 0);
     const char *const grants[] = {"stdout", "log"};
-    assert(al_platform_resolve(wanted, 2, grants, 2, slots, &err));
+    assert(al_platform_resolve(wanted, 2, grants, 2, false, slots, &err));
     al_ctx_t ctx = {.imports = slots};
     void (*line)(al_ctx_t *, al_str_t) = (void (*)(al_ctx_t *, al_str_t))slots[0];
     void (*log_str)(al_ctx_t *, al_str_t) = (void (*)(al_ctx_t *, al_str_t))slots[1];
@@ -409,7 +409,7 @@ static void utf8_log_round_trip(void) {
     al_fnptr_t slot = NULL;
     al_ctx_t ctx = {.imports = &slot};
     const char *const grants[] = {"log"};
-    assert(al_platform_resolve(&log_imports[LOG_STR], 1, grants, 1, &slot, NULL));
+    assert(al_platform_resolve(&log_imports[LOG_STR], 1, grants, 1, false, &slot, NULL));
     void (*log_str)(al_ctx_t *, al_str_t) = (void (*)(al_ctx_t *, al_str_t))slot;
     /* "h\u00e9 \u20ac \U0001D11E \u4e16\u754c" spelled as bytes, then an embedded NUL. */
     static const unsigned char utf8[] = {
@@ -475,7 +475,7 @@ static void check_f64(double (*fl)(al_ctx_t *, double), double (*ce)(al_ctx_t *,
 static void rounding_sweeps(void) {
     al_fnptr_t slots[sizeof math_imports / sizeof math_imports[0]] = {0};
     al_ctx_t ctx = {.imports = slots};
-    assert(al_platform_resolve(math_imports, sizeof slots / sizeof slots[0], NULL, 0, slots, NULL));
+    assert(al_platform_resolve(math_imports, sizeof slots / sizeof slots[0], NULL, 0, false, slots, NULL));
     sweep_f32((float (*)(al_ctx_t *, float))slots[FLOOR_F32],
               (float (*)(al_ctx_t *, float))slots[CEIL_F32], &ctx);
 

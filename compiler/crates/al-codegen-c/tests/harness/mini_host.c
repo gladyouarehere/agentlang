@@ -476,7 +476,8 @@ int main(int argc, char **argv)
 
     r.imports = calloc(r.d->import_count ? r.d->import_count : 1, sizeof(al_fnptr_t));
     al_platform_error_t perr = {0};
-    if (!r.imports || !al_platform_resolve(r.d->imports, r.d->import_count, r.d->caps, r.d->cap_count, r.imports, &perr))
+    if (!r.imports || !al_platform_resolve(r.d->imports, r.d->import_count, r.d->caps, r.d->cap_count,
+                                          false, r.imports, &perr))
         return fail("imports", perr.code ? perr.code : "allocation");
     if (!(r.domain = al_domain_create(r.mem_limit))) return fail("domain", "allocation");
     r.api = (al_host_api_t){

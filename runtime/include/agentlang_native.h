@@ -26,14 +26,22 @@
  *                           sanitizer runtime does not intercept.
  * Everywhere else (release builds, and the fully instrumented runtime that the
  * tests link) they are the plain libc spellings, so a release build is
- * unchanged. */
+ * unchanged. Linux stream I/O uses the system calls directly to avoid libc's
+ * cancellation machinery and sanitizer interceptors on the cell stack. */
+
+#ifdef __linux__
+#include <sys/syscall.h>
+long syscall(long number, ...);
+#define AL_SYS_READ(fd, buf, len) syscall(SYS_read, (fd), (buf), (len))
+#define AL_SYS_WRITE(fd, buf, len) syscall(SYS_write, (fd), (buf), (len))
+#else
+#define AL_SYS_READ read
+#define AL_SYS_WRITE write
+#endif
 
 #ifdef AL_SANITIZED_SERVICES
 #include <stdlib.h>
-#include <sys/syscall.h>
 #include <sys/types.h>
-
-long syscall(long number, ...);
 
 #define AL_SERVICE __attribute__((no_sanitize("address", "undefined")))
 #define AL_LANDING_JUMPER __attribute__((no_sanitize("address", "undefined"), noinline))

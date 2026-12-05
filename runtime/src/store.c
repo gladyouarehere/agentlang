@@ -1952,8 +1952,8 @@ static bool reinitialize(al_store_t *s, al_host_t *host, const record_t *h, al_h
     al_fnptr_t *slots = calloc(d->import_count ? d->import_count : 1, sizeof(*slots));
     al_platform_error_t pe = {0};
     if (!slots) return failf(err, "E_OOM", "cannot allocate the import table");
-    if (!al_platform_resolve(d->imports, d->import_count, (const char *const *)h->grants, h->grant_count, slots,
-                             &pe)) {
+    if (!al_platform_resolve(d->imports, d->import_count, (const char *const *)h->grants, h->grant_count, false,
+                             slots, &pe)) {
         free(slots);
         failf(err, pe.code ? pe.code : "E_IMPORT_UNAVAILABLE", "import %s cannot be resolved under the stored grants",
               pe.name ? pe.name : "?");

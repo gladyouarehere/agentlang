@@ -2,17 +2,25 @@
 #define AGENTLANG_PLATFORM_H
 
 #include "agentlang_rt.h"
+#include "agentlang_json.h"
+
+typedef struct {
+    const char *mode, *type;
+} al_platform_param_t;
 
 typedef struct al_platform_import {
     const char *name, *sig, *cap; /* NULL cap means pure. */
     al_fnptr_t fn;
     const char *doc;
-    const char *param_mode, *param_type, *ret; /* Base imports take zero or one parameter. */
+    const al_platform_param_t *params; /* NULL or terminated by a null mode. */
+    const char *ret;
+    bool run_once;
 } al_platform_import_t;
 
 const al_platform_import_t *al_platform_imports(size_t *count);
 const char *const *al_platform_caps(size_t *count);
 const char *al_platform_cap_doc(const char *name);
+bool al_platform_write_manifest(al_json_t *json);
 
 typedef struct {
     const char *code, *name, *expected_sig, *actual_sig;
@@ -22,7 +30,7 @@ typedef struct {
  * borrow from the registry and wanted; expected_sig is NULL for an unknown name. */
 bool al_platform_resolve(const al_import_t *wanted, uint32_t wanted_count,
                          const char *const *granted, uint32_t granted_count,
-                         al_fnptr_t *slots_out, al_platform_error_t *err);
+                         bool allow_run_once, al_fnptr_t *slots_out, al_platform_error_t *err);
 
 /* Log (DESIGN.md §8.5). The al_log_* providers never call the sink: each
  * appends one typed record to a fixed 64 KiB buffer of the calling thread. The
@@ -51,6 +59,8 @@ void al_platform_log_flush(void);
  * followed by "\n" to this descriptor (default STDOUT_FILENO) with write(2),
  * ignoring failures. Set it before starting cells or while quiescent. */
 void al_platform_set_output_fd(int fd);
+/* Binary application stderr, independent of the host's diagnostic stream. */
+void al_platform_set_stderr_fd(int fd);
 
 /* Clock. al_clock_now_ns returns a process-wide published reading of
  * CLOCK_MONOTONIC (a lock-free load, never a system call or a trap). This

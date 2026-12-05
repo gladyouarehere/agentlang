@@ -12,12 +12,9 @@
 #include <time.h>
 #include <unistd.h>
 
-/* Every provider below is reachable from cell code, so its native stack use
- * must be boundable from machine code: no libc call except memcpy/memmove/
- * memset (which the production host defines with bounded code), no recursion,
- * no VLA and no indirect call. Formatting, stdio, the replaceable sink and the
- * system clock are confined to the host-side functions al_platform_log_flush
- * and al_platform_clock_refresh. */
+/* Every provider is reachable from cell code. Its native stack use must be
+ * boundable from machine code; staged records never call the external sink
+ * on the cell stack. */
 
 /* ==== Clock ================================================================== */
 
@@ -142,6 +139,47 @@ AL_SERVICE static void al_log_f64(al_ctx_t *ctx, double x)
 
 /* The program's standard output (DESIGN.md §10.6.1). Write failures are ignored. */
 static int output_fd = STDOUT_FILENO;
+static int error_fd = STDERR_FILENO;
+
+void al_platform_set_stderr_fd(int fd)
+{
+    error_fd = fd;
+}
+
+/* Bounds checks precede pointer arithmetic, including on an empty Bytes. */
+AL_SERVICE static bool stream_range(const al_bytes_t *buf, uint64_t start, uint64_t count)
+{
+    return start <= buf->len && count <= buf->len - start;
+}
+
+AL_SERVICE static int64_t al_stdin_read(al_ctx_t *ctx, al_bytes_t *buf, uint64_t start, uint64_t count)
+{
+    (void)ctx;
+    if (!stream_range(buf, start, count)) return -EINVAL;
+    if (count == 0) return 0;
+    ssize_t n = AL_SYS_READ(STDIN_FILENO, buf->data + start, (size_t)count);
+    return n < 0 ? -(int64_t)errno : n;
+}
+
+AL_SERVICE static int64_t stream_write(int fd, const al_bytes_t *buf, uint64_t start, uint64_t count)
+{
+    if (!stream_range(buf, start, count)) return -EINVAL;
+    if (count == 0) return 0;
+    ssize_t n = AL_SYS_WRITE(fd, buf->data + start, (size_t)count);
+    return n < 0 ? -(int64_t)errno : n;
+}
+
+AL_SERVICE static int64_t al_stdout_write(al_ctx_t *ctx, const al_bytes_t *buf, uint64_t start, uint64_t count)
+{
+    (void)ctx;
+    return stream_write(output_fd, buf, start, count);
+}
+
+AL_SERVICE static int64_t al_stderr_write(al_ctx_t *ctx, const al_bytes_t *buf, uint64_t start, uint64_t count)
+{
+    (void)ctx;
+    return stream_write(error_fd, buf, start, count);
+}
 
 void al_platform_set_output_fd(int fd)
 {
@@ -269,21 +307,29 @@ AL_SERVICE static double al_ceil_f64(al_ctx_t *ctx, double x) { (void)ctx; retur
 AL_SERVICE static float al_sqrt_f32(al_ctx_t *ctx, float x) { (void)ctx; return sqrtf(x); }
 AL_SERVICE static double al_sqrt_f64(al_ctx_t *ctx, double x) { (void)ctx; return sqrt(x); }
 
+#define PARAMS(...) ((const al_platform_param_t[]){__VA_ARGS__, {NULL, NULL}})
 #define LOG_IMPORT(type, param, mode, doc) \
     {"al_log_" #type, "fn al_log_" #type "(" param ") caps [log] -> void", "log", \
-     (al_fnptr_t)al_log_##type, doc, mode, #type, "void"}
+     (al_fnptr_t)al_log_##type, doc, PARAMS({mode, #type}), "void", false}
 #define MATH_IMPORT(op, type, doc) \
     {"al_" #op "_" #type, "fn al_" #op "_" #type "(" #type ") -> " #type, NULL, \
-     (al_fnptr_t)al_##op##_##type, doc, "value", #type, #type}
+     (al_fnptr_t)al_##op##_##type, doc, PARAMS({"value", #type}), #type, false}
+#define STREAM_IMPORT(stream, op, mode, doc) \
+    {"al_" #stream "_" #op, "fn al_" #stream "_" #op "(" mode " Bytes, usize, usize) caps [" #stream "] -> i64", \
+     #stream, (al_fnptr_t)al_##stream##_##op, doc, PARAMS({mode, "Bytes"}, {"value", "usize"}, {"value", "usize"}), \
+     "i64", true}
 
 static const al_platform_import_t imports[] = {
     {"al_clock_now_ns", "fn al_clock_now_ns() caps [clock] -> u64", "clock",
-     (al_fnptr_t)al_clock_now_ns, "Read monotonic time in nanoseconds.", NULL, NULL, "u64"},
+     (al_fnptr_t)al_clock_now_ns, "Read monotonic time in nanoseconds.", NULL, "u64", false},
     LOG_IMPORT(str, "in str", "in", "Write a UTF-8 log record."),
     LOG_IMPORT(i64, "i64", "value", "Write a signed integer log record."),
     LOG_IMPORT(f64, "f64", "value", "Write a floating-point log record."),
     {"al_stdout_line", "fn al_stdout_line(in str) caps [stdout] -> void", "stdout",
-     (al_fnptr_t)al_stdout_line, "Write a UTF-8 line to standard output.", "in", "str", "void"},
+     (al_fnptr_t)al_stdout_line, "Write a UTF-8 line to standard output.", PARAMS({"in", "str"}), "void", false},
+    STREAM_IMPORT(stdin, read, "inout", "Read bytes from standard input."),
+    STREAM_IMPORT(stdout, write, "in", "Write bytes to standard output."),
+    STREAM_IMPORT(stderr, write, "in", "Write bytes to standard error."),
     MATH_IMPORT(sqrt, f32, "Return the square root."),
     MATH_IMPORT(floor, f32, "Round down to an integer."),
     MATH_IMPORT(ceil, f32, "Round up to an integer."),
@@ -292,7 +338,7 @@ static const al_platform_import_t imports[] = {
     MATH_IMPORT(ceil, f64, "Round up to an integer."),
 };
 
-static const char *const caps[] = {"clock", "log", "stdout"};
+static const char *const caps[] = {"clock", "log", "stderr", "stdin", "stdout"};
 
 const al_platform_import_t *al_platform_imports(size_t *count)
 {
@@ -310,8 +356,45 @@ const char *al_platform_cap_doc(const char *name)
 {
     if (strcmp(name, "clock") == 0) return "Read the monotonic clock.";
     if (strcmp(name, "log") == 0) return "Write to the host log sink.";
-    if (strcmp(name, "stdout") == 0) return "Write lines to the program's standard output.";
+    if (strcmp(name, "stderr") == 0) return "Write to the program's standard error.";
+    if (strcmp(name, "stdin") == 0) return "Read from the program's standard input.";
+    if (strcmp(name, "stdout") == 0) return "Write to the program's standard output.";
     return NULL;
+}
+
+static bool string_field(al_json_t *json, const char *key, const char *value)
+{
+    return al_json_key(json, key) && al_json_string(json, value);
+}
+
+static bool write_import(al_json_t *json, const al_platform_import_t *import)
+{
+    if (!(al_json_object_begin(json) && string_field(json, "name", import->name) &&
+          string_field(json, "sig", import->sig) && al_json_key(json, "cap") &&
+          (import->cap ? al_json_string(json, import->cap) : al_json_null(json)) &&
+          al_json_key(json, "params") && al_json_array_begin(json))) return false;
+    for (const al_platform_param_t *p = import->params; p && p->mode; ++p)
+        if (!(al_json_object_begin(json) && string_field(json, "mode", p->mode) &&
+              string_field(json, "type", p->type) && al_json_object_end(json))) return false;
+    return al_json_array_end(json) && string_field(json, "ret", import->ret) &&
+           string_field(json, "doc", import->doc) &&
+           (!import->run_once || (al_json_key(json, "run_once") && al_json_bool(json, true))) &&
+           al_json_object_end(json);
+}
+
+bool al_platform_write_manifest(al_json_t *json)
+{
+    if (!(al_json_object_begin(json) && string_field(json, "platform", "agentlang-host") &&
+          al_json_key(json, "abi_version") && al_json_u64(json, AL_RT_ABI_VERSION) &&
+          al_json_key(json, "caps") && al_json_array_begin(json))) return false;
+    for (size_t i = 0; i < sizeof caps / sizeof caps[0]; ++i)
+        if (!(al_json_object_begin(json) && string_field(json, "name", caps[i]) &&
+              string_field(json, "doc", al_platform_cap_doc(caps[i])) && al_json_object_end(json)))
+            return false;
+    if (!(al_json_array_end(json) && al_json_key(json, "imports") && al_json_array_begin(json))) return false;
+    for (size_t i = 0; i < sizeof imports / sizeof imports[0]; ++i)
+        if (!write_import(json, &imports[i])) return false;
+    return al_json_array_end(json) && al_json_object_end(json);
 }
 
 static bool same(const char *a, const char *b)
@@ -321,7 +404,7 @@ static bool same(const char *a, const char *b)
 
 bool al_platform_resolve(const al_import_t *wanted, uint32_t wanted_count,
                          const char *const *granted, uint32_t granted_count,
-                         al_fnptr_t *slots_out, al_platform_error_t *err)
+                         bool allow_run_once, al_fnptr_t *slots_out, al_platform_error_t *err)
 {
     for (uint32_t i = 0; i < wanted_count; ++i) {
         const al_import_t *w = &wanted[i];
@@ -330,7 +413,8 @@ bool al_platform_resolve(const al_import_t *wanted, uint32_t wanted_count,
             if (same(imports[j].name, w->name)) { p = &imports[j]; break; }
         }
         const char *code = NULL;
-        if (!p || !same(p->sig, w->sig) || !same(p->cap, w->cap)) {
+        if (!p || !same(p->sig, w->sig) || !same(p->cap, w->cap) ||
+            (p->run_once && !allow_run_once)) {
             code = "E_IMPORT_UNAVAILABLE";
         } else if (p->cap) {
             uint32_t j = 0;

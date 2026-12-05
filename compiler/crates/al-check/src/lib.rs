@@ -61,9 +61,10 @@ pub fn check_capabilities(ir: &ProgramIr, platform: &Platform) -> Vec<Diagnostic
         return vec![error("E_FILE_KIND", &ir.ast.span, "Expected a complete program, not a patch", serde_json::json!({"expected":"program"}))];
     };
     let mut diagnostics = Vec::new();
+    let run_once = al_ir::is_run_once(&ir.ast);
     for item in items {
         if let ItemKind::Extern(ext) = &item.kind {
-            platform.check_extern(ext, item.diagnostic_span(), &mut diagnostics);
+            platform.check_extern(ext, item.diagnostic_span(), run_once, &mut diagnostics);
         }
     }
     caps::check(items, platform, &mut diagnostics);
@@ -392,6 +393,7 @@ codes![
     (E_EXTERN_UNKNOWN, "Unknown import", "The platform does not export this name.", "extern \"C\" fn now() -> u64;", "Use an import from the selected platform manifest."),
     (E_EXTERN_SIG_MISMATCH, "Import signature mismatch", "Calling convention, parameter modes, types and return type must match the platform.", "extern \"C\" fn al_log_i64(x: u64) caps [log] -> void;", "Use the expected platform signature."),
     (E_EXTERN_CAP_MISMATCH, "Import capability mismatch", "An extern cannot change the effects of its provider.", "extern \"C\" fn al_clock_now_ns() -> u64;", "Declare exactly the capability listed by the platform."),
+    (E_EXTERN_RUN_ONCE, "Import requires a run-once program", "Synchronous standard-stream imports are unavailable inside a live cell.", "extern \"C\" fn al_stdin_read(inout b: Bytes, start: usize, count: usize) caps [stdin] -> i64;", "Use the import from a program with top-level statements."),
     (E_CAP_UNKNOWN, "Unknown capability", "This capability is not in the selected platform manifest.", "cell c { caps: [clok]; }", "Use a capability provided by the platform."),
     (E_CAP_MISSING, "Missing caller capability", "Every effect of a called function must be declared by its caller.", "fn now() -> u64 { return al_clock_now_ns(); }", "Declare the required capability on the caller or remove the effect."),
     (E_CELL_CAP_EXCEEDED, "Cell capability ceiling exceeded", "A hook or entry cannot declare a capability outside the cell's requested set.", "cell c { caps: []; } fn c.init() caps [clock] -> S { ... }", "Remove the effect or explicitly request it for the cell."),

@@ -101,6 +101,7 @@ Each row names a representative oracle or the first external test that can obser
 | `E_EMPTY_STRUCT` | [`check/fail/empty-struct.al`](check/fail/empty-struct.al) |
 | `E_EVAL_RESULT_NOT_COPY` | **External:** `al-check/tests/unit_checks.rs` (`tk-3398c4`). eval returns a live arena → reject owned result |
 | `E_EXTERN_CAP_MISMATCH` | [`check/fail/extern-wrong-capability.al`](check/fail/extern-wrong-capability.al) |
+| `E_EXTERN_RUN_ONCE` | [`check/fail/streams-live-import.al`](check/fail/streams-live-import.al); [`check/pass/streams-filter.al`](check/pass/streams-filter.al) checks the run-once form |
 | `E_EXTERN_SIG_MISMATCH` | [`check/fail/extern-wrong-signature.al`](check/fail/extern-wrong-signature.al), [`check/fail/extern-non-c-abi.al`](check/fail/extern-non-c-abi.al) |
 | `E_EXTERN_UNKNOWN` | [`check/fail/unknown-extern.al`](check/fail/unknown-extern.al) |
 | `E_FILE_KIND` | [`syntax/fail/patch_then_program.al`](syntax/fail/patch_then_program.al), [`syntax/fail/program_then_patch.al`](syntax/fail/program_then_patch.al) |

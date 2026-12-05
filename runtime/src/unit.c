@@ -94,7 +94,7 @@ static bool resolve_imports(al_host_t *host, const al_unit_descriptor_t *d, bool
     uint32_t n = 0;
     const char *const *grants = exec ? al_host_grants(host, &n) : NULL;
     al_platform_error_t pe;
-    if (al_platform_resolve(d->imports, d->import_count, grants, n, slots, &pe)) return true;
+    if (al_platform_resolve(d->imports, d->import_count, grants, n, false, slots, &pe)) return true;
     bool denied = strcmp(pe.code, "E_CAP_NOT_GRANTED") == 0;
     al_host_error_set(err, pe.code, "import %s: %s", pe.name ? pe.name : "<unnamed>",
                       denied ? "its capability is not granted for this unit" :

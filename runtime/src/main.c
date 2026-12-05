@@ -33,7 +33,7 @@ static const al_host_ext_t *const extensions[] = {
  *                [--on-fault park|exit|restore] [--check-invariants never|tick|N]
  *                [--snapshots N] [--mem-limit BYTES] [--request-timeout-ms N] [--paused]
  *                [--store [DIR]] [--restore] [--checkpoint-every N] [--expect-cell NAME]
- *                [--control-fd FD] [--stdout-fd FD]
+ *                [--control-fd FD] [--stdout-fd FD] [--stderr-fd FD]
  * agentlang-host --print-platform
  * An extension's pre_create may supply the cell (the stored head with --store). */
 
@@ -73,49 +73,10 @@ static int usage_error(const char *flag, const char *message)
     return fail_error(&err, EXIT_USAGE);
 }
 
-/* ---- --print-platform (same output as runtime/tools/print_platform) -------- */
-
-static bool string_field(al_json_t *json, const char *key, const char *value)
-{
-    return al_json_key(json, key) && al_json_string(json, value);
-}
-
-static bool write_import(al_json_t *json, const al_platform_import_t *import)
-{
-    return al_json_object_begin(json) && string_field(json, "name", import->name) &&
-           string_field(json, "sig", import->sig) && al_json_key(json, "cap") &&
-           (import->cap ? al_json_string(json, import->cap) : al_json_null(json)) &&
-           al_json_key(json, "params") && al_json_array_begin(json) &&
-           (!import->param_mode ||
-            (al_json_object_begin(json) && string_field(json, "mode", import->param_mode) &&
-             string_field(json, "type", import->param_type) && al_json_object_end(json))) &&
-           al_json_array_end(json) && string_field(json, "ret", import->ret) &&
-           string_field(json, "doc", import->doc) && al_json_object_end(json);
-}
-
-static bool write_platform(al_json_t *json)
-{
-    size_t cap_count, import_count;
-    const char *const *caps = al_platform_caps(&cap_count);
-    const al_platform_import_t *imports = al_platform_imports(&import_count);
-    if (!(al_json_object_begin(json) && string_field(json, "platform", "agentlang-host") &&
-          al_json_key(json, "abi_version") && al_json_u64(json, AL_RT_ABI_VERSION) &&
-          al_json_key(json, "caps") && al_json_array_begin(json)))
-        return false;
-    for (size_t i = 0; i < cap_count; ++i)
-        if (!(al_json_object_begin(json) && string_field(json, "name", caps[i]) &&
-              string_field(json, "doc", al_platform_cap_doc(caps[i])) && al_json_object_end(json)))
-            return false;
-    if (!(al_json_array_end(json) && al_json_key(json, "imports") && al_json_array_begin(json))) return false;
-    for (size_t i = 0; i < import_count; ++i)
-        if (!write_import(json, &imports[i])) return false;
-    return al_json_array_end(json) && al_json_object_end(json);
-}
-
 static int print_platform(void)
 {
     al_json_t json = {0};
-    bool ok = write_platform(&json);
+    bool ok = al_platform_write_manifest(&json);
     if (ok) {
         size_t len = al_json_size(&json);
         ok = fwrite(al_json_data(&json), 1, len, stdout) == len && fputc('\n', stdout) != EOF &&
@@ -211,11 +172,11 @@ static int parse_args(int argc, char **argv, options_t *o, al_host_config_t *cfg
                 return usage_error(arg, "--control-fd needs one non-negative descriptor number");
             o->control_fd = (int)u;
             used = 2;
-        } else if (strcmp(arg, "--stdout-fd") == 0) {
-            /* The program's standard output (DESIGN.md §10.6.1). */
+        } else if (strcmp(arg, "--stdout-fd") == 0 || strcmp(arg, "--stderr-fd") == 0) {
             if (!parse_u64(value, INT_MAX, &u) || fcntl((int)u, F_GETFD) < 0)
-                return usage_error(arg, "--stdout-fd needs one open descriptor number");
-            al_platform_set_output_fd((int)u);
+                return usage_error(arg, "the flag needs one open descriptor number");
+            if (strcmp(arg, "--stdout-fd") == 0) al_platform_set_output_fd((int)u);
+            else al_platform_set_stderr_fd((int)u);
             used = 2;
         } else if (strcmp(arg, "--grant") == 0) {
             if (!value) return usage_error(arg, "--grant needs a comma-separated list of capabilities");

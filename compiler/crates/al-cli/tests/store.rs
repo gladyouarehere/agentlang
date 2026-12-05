@@ -281,7 +281,7 @@ fn run_passes_the_store_to_the_host() {
     std::fs::write(default.join("journal.ndjson"), "").unwrap();
     let v = t.json_env(&["run", "counter", "--store"], &env, 0);
     assert_eq!(recorded(&record), [format!("--store={}", default.display()), "--expect-cell".into(), "counter".into(),
-        "--stdout-fd".into(), "3".into(), "--socket-dir".into(), rt.clone()]);
+        "--stdout-fd".into(), "3".into(), "--stderr-fd".into(), "3".into(), "--socket-dir".into(), rt.clone()]);
     assert_eq!(v["result"]["detached"], json!(false));
     assert_eq!(v["result"]["store"]["gen"], json!(3), "{v}");
     // Human output of a detached run names the store.
@@ -337,7 +337,7 @@ fn run_forwards_all_host_options_in_both_dt_modes() {
         t.json_env(&args, &[("AGENTLANG_HOST", host.to_str().unwrap())], 0);
         let mut expected = vec![store_arg.as_str(), "--expect-cell", "counter"];
         expected.extend(flags);
-        expected.extend(["--stdout-fd", "3", "--socket-dir", sockets.to_str().unwrap()]);
+        expected.extend(["--stdout-fd", "3", "--stderr-fd", "3", "--socket-dir", sockets.to_str().unwrap()]);
         assert_eq!(recorded(&record), expected, "--dt {dt}");
     }
 }
