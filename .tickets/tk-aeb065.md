@@ -1,11 +1,11 @@
 ---
 id: tk-aeb065
 type: task
-status: open
+status: done
 priority: high
 title: Validate one saved managed source against a pristine authoring base
 created_at: 2026-12-05T05:56:27Z
-updated_at: 2026-12-05T05:56:27Z
+updated_at: 2026-12-05T06:26:57Z
 created_by: codex
 model: openai-codex/gpt-6.2-astra
 tags: v0.5
@@ -27,3 +27,7 @@ Implement the local base check of DESIGN.md §10.4/A54. It is not a new managed 
 
 ## Log
 - 2026-12-05T05:56:27Z [codex] created
+- 2026-12-05T06:19:29Z [claude] claimed (ttl=2h)
+- 2026-12-05T06:26:57Z [claude] note: Readings where §10.4 is silent (implemented in prepare_base.rs): (1) Keys compare after JSON unescaping, as for .alproj: an escaped spelling of a known key is that key; an escaped repeat is a duplicate (E_USAGE schema). (2) The reply path may be a symlink to a regular file; the opened inode must be regular (O_PATH + fstat, no blocking on FIFOs/devices). (3) commit_id must be spelled as plain decimal digits that fit u64: -0, 1.0, 1e3, strings are rejected. (4) E_USAGE details: {path, reason}: schema | limit (+limit: reply_bytes|source_bytes) | source (+before: pristine path) for text mismatch at equal hash. E_PATCH_STALE_BASE details: {expected: saved, actual: pristine, path}. (5) The reply is fully validated before <before> is read. (6) Reordering .alproj declarations of the work-queue example changes ir_hash, so it is E_PATCH_STALE_BASE.
+- 2026-12-05T06:26:57Z [claude] note: API for tk-9d3d84: commands::prepare_base::check(ctx, reply_path, before_path) -> Result<CheckedBase{commit_id: u64, base: Live}, Failure>; base is built by the new diff::checked_base(FinalIr) that diff::base now delegates to, so prepare derives from the identical decoded ir.json. The module carries #![cfg_attr(not(test), expect(dead_code))] until prepare uses it; remove that line then.
+- 2026-12-05T06:26:57Z [claude] done: Implemented in e179e81, integrated into main at 2a439f5. cargo test --locked --manifest-path compiler/Cargo.toml -p al-cli --bin agentlang prepare_base: 9 passed; make test-compiler passes; clippy clean for the new code.

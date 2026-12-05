@@ -11,7 +11,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-131d25](.tickets/tk-131d25.md) | open | high | task | Freeze an independent offline oracle for exact-base managed handoff |  |
 | [tk-9d3d84](.tickets/tk-9d3d84.md) | open | high | task | Expose offline prepare with exact verify or submit params |  |
 | [tk-ac2246](.tickets/tk-ac2246.md) | open | high | task | Prove prepared params with two principals and publish the operator/agent runbook |  |
-| [tk-aeb065](.tickets/tk-aeb065.md) | open | high | task | Validate one saved managed source against a pristine authoring base |  |
+| [tk-aeb065](.tickets/tk-aeb065.md) | done | high | task | Validate one saved managed source against a pristine authoring base |  |
 | [tk-b2da4a](.tickets/tk-b2da4a.md) | open | high | task | Qualify one integrated v0.5.0 handoff candidate or record no-go |  |
 
 ## Closed tickets
