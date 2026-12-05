@@ -15,7 +15,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-d25122](.tickets/tk-d25122.md) | open | high | task | Prove source-only project editing and capability approval under two real UIDs |  |
 | [tk-d2c6db](.tickets/tk-d2c6db.md) | open | high | task | Compose complete source fragments without losing comments or diagnostic locations |  |
 | [tk-db3d4f](.tickets/tk-db3d4f.md) | open | high | task | Prove project-built code, live edits and durable restart equal single-file behavior |  |
-| [tk-9a6034](.tickets/tk-9a6034.md) | open | medium | task | Supply a real multi-file work queue and an independent single-file oracle |  |
 
 ## Closed tickets
 
@@ -180,6 +179,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-b416bf](.tickets/tk-b416bf.md) | done | medium | task | &#91;v0.2 S0&#93; Model approval, same-hash repairs and lost replies against durable outcomes |  |
 | [tk-cce88b](.tickets/tk-cce88b.md) | done | medium | task | &#91;v0.2 S5&#93; Ship a runnable two-principal demo and agent/operator runbook |  |
 | [tk-7bac92](.tickets/tk-7bac92.md) | done | medium | bug | managed&#95;host tests intermittently fail: ManagedHost::open returns Kind(WouldBlock) |  |
+| [tk-9a6034](.tickets/tk-9a6034.md) | done | medium | task | Supply a real multi-file work queue and an independent single-file oracle |  |
 | [tk-0355a2](.tickets/tk-0355a2.md) | cancelled | low | idea | Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | cancelled | low | idea | Language: modules, generics &#38; second-class closures |  |
 | [tk-549aab](.tickets/tk-549aab.md) | cancelled | low | idea | Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |
