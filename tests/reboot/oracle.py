@@ -11,7 +11,8 @@ test is used as an expected value.
 Transcript schema (the observation keys shared with `clean.py` and `unclean.py`):
 
     {
-      "case": "clean" | "unclean_pending" | "unclean_lost_reply" | "unclean_never_sent",
+      "case": "clean" | "unclean_pending" | "unclean_approved" | "unclean_lost_reply" |
+              "unclean_never_sent",
       "boots": [
         {"role": "seed" | "reopen", "id": "<boot id>", "store_uuid": "<fs UUID>",
          "disk": "<image/disk identity>", "host": "<selected host/profile>",
@@ -801,7 +802,7 @@ def verify(transcript, expectations=None):
         )
         need(len(cap_commits) == 1, "capability: the probe is published more than once")
         need(
-            capability["parent"] == repair["seq"] if repair else root["seq"],
+            capability["parent"] == cap_base["seq"],
             "capability: the commit parent is not the repair occurrence",
         )
         need(
@@ -1565,20 +1566,20 @@ def _synthetic(case_name):
     seed_rows = [_reserve(1, 1), root]
     if repair:
         seed_rows += [_reserve(3, 3), repair]
-    if case_name == "clean":
-        seed_rows += [
-            _reserve(6, 5),
-            capability,
-            _checkpoint(8, cap_seq, 5, 7, 233),
-            _checkpoint(9, cap_seq, 5, 9, 233, "shutdown"),
-        ]
+    if case["capability"] == "committed":
+        seed_rows += [_reserve(6, 5), capability, _checkpoint(8, cap_seq, 5, 7, 233)]
+        if not case["cut"]:
+            seed_rows.append(_checkpoint(9, cap_seq, 5, 9, 233, "shutdown"))
     if case_name == "unclean_pending":
         seed_rows.append(_checkpoint(5, repair_seq, 3, 5, 211))
-    restored = 9 if case_name == "clean" else 5
+    if case["capability"] == "committed":
+        restored = 7 if case["cut"] else 9
+    else:
+        restored = 5
     seed_tail = '{"seq":23,"type":"commit"' if case["cut"] else ""
     reopen_rows = list(seed_rows)
     if case["checkpoint"]:
-        head = capability if case_name == "clean" else repair
+        head = capability if case["capability"] == "committed" else repair
         reopen_rows.append(
             _checkpoint(
                 len(seed_rows) + 10,
@@ -1928,6 +1929,7 @@ def _self_test():
     for case_name in (
         "clean",
         "unclean_pending",
+        "unclean_approved",
         "unclean_lost_reply",
         "unclean_never_sent",
     ):
@@ -2018,6 +2020,31 @@ def _self_test():
         events = [event for event in events if event["op"] != "operator_approve"]
         _set_ledger_events(transcript, boot, events)
     expect("unapproved grant", transcript, "without an operator approval")
+
+    # An approved decision acknowledged before the cut must survive it, with its commit.
+    transcript = copy.deepcopy(_synthetic("unclean_approved"))
+    for boot in _both_boots(transcript):
+        rows, tail = _journal_rows(transcript, boot)
+        rows = [
+            row
+            for row in rows
+            if not (row["type"] in {"commit", "reserve"} and row["seq"] in {6, 7})
+            and not (row["type"] == "checkpoint" and row["commit"] == 7)
+        ]
+        _set_journal_rows(transcript, boot, rows, tail)
+        events, tail = _ledger_events(transcript, boot)
+        events = [
+            event
+            for event in events
+            if event["op"] != "operator_approve"
+            and not (
+                event["op"] == "supervisor_finish"
+                and event["receipt"]["status"] == "committed"
+                and event["receipt"]["commit_id"] == 7
+            )
+        ]
+        _set_ledger_events(transcript, boot, events, tail)
+    expect("approved decision lost across the cut", transcript, "missing from the journal")
 
     # Reinitialization of the old state on the cold boot.
     transcript = copy.deepcopy(_synthetic("clean"))

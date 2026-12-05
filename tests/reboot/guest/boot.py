@@ -497,6 +497,27 @@ class RebootDemo:
                 observations.append(self.observed(boot, "inspect", self.call("agent", "inspect")))
                 observations.append(self.observed(boot, "checkpoint",
                                                   self.call("operator", "checkpoint")))
+            elif case == "unclean_approved":
+                # The operator's decision and its commit are acknowledged before the cut.
+                verify, capability_id = self.proposal_params("capability", repaired)
+                observations.append(self.observed(boot, "verify",
+                                                  self.call("agent", "verify", verify), "capability"))
+                pending = self.call("agent", "submit",
+                                    dict(verify, nonce=self.exp.nonce("capability")))
+                if pending.get("proposal_id") != capability_id or pending.get("status") != "pending":
+                    raise Failure(f"the capability did not wait for approval: {pending}")
+                observations.append(self.observed(boot, "submit", pending, "capability"))
+                approved = self.call("operator", "approve", {"proposal_id": capability_id})
+                observations.append(self.observed(boot, "decision", approved, "capability",
+                                                  "approved"))
+                receipt = self.call("agent", "proposal", {"proposal_id": capability_id})
+                if receipt.get("status") != "committed":
+                    raise Failure(f"the approved capability did not commit: {receipt}")
+                observations.append(self.observed(boot, "proposal", receipt, "capability"))
+                observations.append(self.observed(boot, "checkpoint",
+                                                  self.call("operator", "checkpoint")))
+                observations += [self.observed(boot, "inspect", self.call("agent", "inspect")),
+                                 self.observed(boot, "state", self.call("agent", "state"))]
         result = self.boot_facts(boot, observations, journal_text(d.store))
         if hold:
             print(json.dumps({"ok": True, "result": result}, sort_keys=True), flush=True)
@@ -527,7 +548,7 @@ class RebootDemo:
                          self.observed(boot, "state", self.call("agent", "state"))]
         for role, pid in (("repair", repair_id), ("capability", capability_id),
                           ("unsent", unsent_id)):
-            if role == "capability" and case != "unclean_pending":
+            if role == "capability" and case not in ("unclean_pending", "unclean_approved"):
                 continue
             if role == "repair" and case == "unclean_never_sent":
                 continue

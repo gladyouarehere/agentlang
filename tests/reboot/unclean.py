@@ -7,8 +7,9 @@ shutdown hook), then reopens the same disk twice with a fresh delegated channel,
 no mutation before the first query. Observations and both raw journals are captured read-only
 by the operator; the resulting transcript is checked by the independent `oracle.py`.
 
-Cut points are causal, never sleeps: the pending capability receipt, the acknowledged repair
-commit publication and the never-sent control are observed before the cut. A lost reply is
+Cut points are causal, never sleeps: the pending capability receipt, the acknowledged operator
+approval with its committed receipt and request checkpoint, the acknowledged repair commit
+publication and the never-sent control are observed before the cut. A lost reply is
 the exact `E_TRANSPORT` the real client emits when the delegated stream's reply is discarded.
 
 This is a stopped guest with lost RAM, not a controller-cache power-loss test. An ordinary
@@ -32,7 +33,7 @@ sys.path.insert(0, str(HERE))
 import oracle
 import vm
 
-CASES = ("unclean_pending", "unclean_lost_reply", "unclean_never_sent")
+CASES = ("unclean_pending", "unclean_approved", "unclean_lost_reply", "unclean_never_sent")
 
 
 def parse_args(argv):
@@ -147,7 +148,7 @@ def main(argv=None):
     args = parse_args(argv)
     try:
         info = vm.preflight(args, prepared=vm.cache_dir(args) / "prepared.json")
-    except (vm.Failure, OSError) as e:
+    except (vm.Failure, OSError, ValueError) as e:
         print(json.dumps({"ok": False, "error": str(e)}, sort_keys=True))
         return 2
     reports = []

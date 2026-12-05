@@ -55,6 +55,17 @@
       "marker": 42,
       "grants": []
     },
+    "unclean_approved": {
+      "repair": "committed",
+      "capability": "committed",
+      "repair_reply_lost": false,
+      "require_unknown_before_submit": false,
+      "unsent": false,
+      "checkpoint": true,
+      "cut": true,
+      "marker": 42,
+      "grants": ["log"]
+    },
     "unclean_lost_reply": {
       "repair": "committed",
       "capability": "none",

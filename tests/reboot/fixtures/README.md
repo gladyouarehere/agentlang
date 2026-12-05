@@ -29,7 +29,7 @@ intent's source hash. Any other placeholder is rejected.
 
 ```json
 {
-  "case": "clean | unclean_pending | unclean_lost_reply | unclean_never_sent",
+  "case": "clean | unclean_pending | unclean_approved | unclean_lost_reply | unclean_never_sent",
   "boots": [
     {"role": "seed", "id": "<boot id>", "store_uuid": "<ext4 UUID>",
      "disk": "<image/disk identity>", "host": "<selected host/profile>",
@@ -80,6 +80,7 @@ Rules the oracle enforces on this shape:
 | --- | --- | --- |
 | `clean` | Repair and approved `log` commit; request checkpoint acknowledged; orderly shutdown. | Marker 42, grants `["log"]`, both receipts committed, no second repair. |
 | `unclean_pending` | Repair committed; `log` proposal durably pending before the cut, no grant. | Marker 42, grants `[]`, receipt still `pending`, and it was queried as unknown before submission. |
+| `unclean_approved` | Repair committed; `log` approved by the operator and committed; request checkpoint acknowledged; external cut. | Marker 42, grants `["log"]`, the capability receipt still `committed` at its original commit with one `operator_approve` row, and a restored tick no earlier than the checkpoint. |
 | `unclean_lost_reply` | Repair reply lost (`E_TRANSPORT` with the proposal id) but the operator observed the journal commit; external cut. | Marker 42 and the receipt recovered as `committed` exactly once. No resubmission. |
 | `unclean_never_sent` | No proposal recorded; external cut. | Marker 41, querying the would-be proposal id stays `unknown_proposal`, journal has no such commit. |
 
@@ -101,6 +102,6 @@ is stopped, plus the operator/agent replies, and pass them unchanged.
 
 `--self-test` builds a valid transcript for every case above and must reject, with a named
 reason: a duplicate same-IR repair, a lost acknowledged commit, an unapproved grant, a
-reinitialized old state, a reused boot id, another disk/UUID, a lost reply without a published
+reinitialized old state, an approved decision lost across the cut, a reused boot id, another disk/UUID, a lost reply without a published
 commit, resubmission, a checkpoint reply without its journal row, and a substituted nonce. It
 uses no QEMU, managed CLI, compiler or live host.
