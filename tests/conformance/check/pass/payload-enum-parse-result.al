@@ -1,5 +1,5 @@
 //! expect: ok
-// Data-carrying variants (DESIGN.md §10.6.2): construction, exhaustive matching with binders and
+// Data-carrying variants (DESIGN.md §10.6.3): construction, exhaustive matching with binders and
 // V(_), nested struct payloads, Copy payload enums in Option and Arena, and a consuming match.
 
 enum ParseResult {

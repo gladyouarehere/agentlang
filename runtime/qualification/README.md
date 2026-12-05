@@ -37,7 +37,7 @@ after idle and in-flight disconnects.
 
 The roots are:
 
-- every function of the `al_host_api_t` table as `host.c` wires it (`trap`, `safepoint`, `arena_*`);
+- every function of the `al_host_api_t` table as `host.c` wires it (`trap`, `safepoint`, `arena_*`, `bytes_*`);
 - every platform import;
 - the compiler services a generated object may call directly;
 - the dispatcher. `dispatch` runs from `al_guard_run`'s sampled frame (its `%rbp`, the `__builtin_frame_address`) through `call_init`/`call_step`/`call_inv`/`call_migrate`/`call_destroy` (and the store's `store_call_init`, init on a restart without `--restore`) to the entry of the cell's wrapper. `dispatch_trap` covers the trap that the dispatcher's own stack check can take.

@@ -1179,7 +1179,7 @@ static void test_allocate_gate(void)
     al_domain_destroy(d);
 }
 
-/* ---- 10. Payload enums (DESIGN.md §10.6.2) --------------------------------------- */
+/* ---- 10. Payload enums (DESIGN.md §10.6.3) --------------------------------------- */
 
 /* enum ParseResult { Ok(i64), Err(usize) }, enum Jobs { Empty, Queue(Arena<u32>) },
  * enum Flag { Clear, Set(bool) }, laid out as generated C declares them. */

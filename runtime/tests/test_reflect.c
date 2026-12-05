@@ -523,7 +523,7 @@ static void clone_domain_release(const state *s, const al_domain_t *source_domai
     validate_state((state *)s, true);
 }
 
-/* ---- Payload enums (DESIGN.md §10.6.2) ---------------------------------------- */
+/* ---- Payload enums (DESIGN.md §10.6.3) ---------------------------------------- */
 
 /* enum ParseResult { Ok(i64), Err(usize) }, enum Jobs { Empty, Queue(Arena<u32>) },
  * enum Flag { Clear, Set(bool) }, as generated C declares them. */

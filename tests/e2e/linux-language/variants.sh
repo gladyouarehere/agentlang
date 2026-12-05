@@ -1,5 +1,5 @@
 #!/bin/sh
-# Data-carrying enum variants (DESIGN.md §10.6.2, A62): a parser returns a number or the position of
+# Data-carrying enum variants (DESIGN.md §10.6.3, A63): a parser returns a number or the position of
 # its first error, a job queue owns an arena payload, and both live in a running cell. Run from the
 # repository root:
 #

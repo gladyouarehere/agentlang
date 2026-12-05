@@ -299,7 +299,7 @@ static void typed_eval(test_host_t *t, int64_t amount)
     unchanged(t, before);
 }
 
-/* A Copy payload-enum result (DESIGN.md §10.6.2, §8.7), and a unit whose type
+/* A Copy payload-enum result (DESIGN.md §10.6.3, §8.7), and a unit whose type
  * table has an inconsistent payload-enum entry, refused before it runs. */
 static void payload_eval(test_host_t *t, int64_t amount)
 {

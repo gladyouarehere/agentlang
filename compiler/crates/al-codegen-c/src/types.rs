@@ -66,6 +66,7 @@ impl<'a> CTypes<'a> {
             },
             "handle" => "al_handle_t".into(),
             "arena" => "al_arena_t".into(),
+            "bytes" => "al_bytes_t".into(),
             _ => format!("al_g_t{}", self.tag(name)),
         }
     }
@@ -73,7 +74,7 @@ impl<'a> CTypes<'a> {
     /// Whether the type is passed and returned as a C aggregate (by pointer for `in`, `inout` and
     /// results). Handles are 8-byte structs but behave as scalars.
     pub fn is_aggregate(&self, name: &str) -> bool {
-        self.try_layout(name).is_some_and(|t| matches!(t.kind.as_str(), "struct" | "array" | "option" | "arena" | "payload_enum"))
+        self.try_layout(name).is_some_and(|t| matches!(t.kind.as_str(), "struct" | "array" | "option" | "arena" | "bytes" | "payload_enum"))
     }
 
     pub fn is_copy(&self, name: &str) -> bool { self.try_layout(name).is_none_or(|t| t.copy) }
@@ -127,7 +128,7 @@ impl<'a> CTypes<'a> {
                     writeln!(out, "typedef struct {c} {{ uint8_t tag; {} value; }} {c}; /* {name} */", self.c(self.elem(name))).unwrap();
                 }
                 "payload_enum" => {
-                    // One union member `v<discriminant>` per payload variant (§10.6.2).
+                    // One union member `v<discriminant>` per payload variant (§10.6.3).
                     let members: Vec<String> = self.payload_members(t).map(|(i, f)| format!("{} v{i};", self.c(&f.ty))).collect();
                     writeln!(out, "typedef struct {c} {{ uint32_t tag; union {{ {} }} payload; }} {c}; /* {name} */", members.join(" ")).unwrap();
                 }
@@ -212,6 +213,7 @@ impl<'a> CTypes<'a> {
                 "option" => ("AL_K_OPTION", index(t.elem.as_deref().unwrap()), 0, t.payload_offset.unwrap_or(0)),
                 "handle" => ("AL_K_HANDLE", index(t.elem.as_deref().unwrap()), 0, 0),
                 "arena" => ("AL_K_ARENA", index(t.elem.as_deref().unwrap()), 0, 0),
+                "bytes" => ("AL_K_BYTES", 0, 0, 0),
                 "payload_enum" => ("AL_K_PAYLOAD_ENUM", 0, t.variants.len() as u32, t.payload_offset.unwrap_or(0)),
                 other => panic!("unknown layout kind {other}"),
             };
@@ -292,8 +294,11 @@ impl<'a> CTypes<'a> {
 
     /// A statement that destroys the owned value at lvalue `lv`.
     pub fn drop_stmt(&self, name: &str, lv: &str) -> String {
-        if self.layout(name).kind == "arena" {
+        let kind = self.layout(name).kind.as_str();
+        if kind == "arena" {
             format!("ctx->api->arena_destroy(ctx, &({lv}));")
+        } else if kind == "bytes" {
+            format!("ctx->api->bytes_destroy(ctx, &({lv}));")
         } else {
             format!("{}(ctx, &({lv}));", self.drop_fn(name))
         }

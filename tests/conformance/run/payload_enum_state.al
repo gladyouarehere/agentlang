@@ -1,7 +1,7 @@
 //! ticks: 2
 //! expect-state: {"result":{"Ok":42},"empty":"Empty","job":{"Failed":{"code":3,"at":7}},"maybe":{"some":{"Err":2}},"owned":{"Count":5},"seen":2}
 // Payload enums in the state are written as §8.7 JSON: a unit variant is its name, a payload variant
-// an object with exactly one member (DESIGN.md §10.6.2). The owned variant is replaced every tick,
+// an object with exactly one member (DESIGN.md §10.6.3). The owned variant is replaced every tick,
 // which destroys the arena of the previous value.
 
 enum ParseResult {

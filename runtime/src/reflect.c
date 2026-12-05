@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 #include "agentlang_reflect.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static uint32_t load_tag(const unsigned char *p)
@@ -10,7 +11,7 @@ static uint32_t load_tag(const unsigned char *p)
     return v;
 }
 
-/* Payload type of the active variant of a payload enum (DESIGN.md §10.6.2):
+/* Payload type of the active variant of a payload enum (DESIGN.md §10.6.3):
  * UINT32_MAX for a unit variant. The caller has checked the tag. */
 static uint32_t active_payload(const al_type_desc_t *t, const unsigned char *p)
 {
@@ -49,6 +50,23 @@ static void window(writer *w, size_t total, size_t *skip, size_t *take)
     if (*take < total) w->page->truncated = true;
 }
 
+/* A62: lowercase hex of bytes [skip, skip + take). */
+static bool write_hex(al_json_t *j, const al_bytes_t *b, size_t skip, size_t take)
+{
+    static const char digits[] = "0123456789abcdef";
+    if (!take) return al_json_string_n(j, "", 0);
+    char *text = malloc(take * 2);
+    if (!text) return false;
+    for (size_t i = 0; i < take; i++) {
+        uint8_t v = b->data[skip + i];
+        text[2 * i] = digits[v >> 4];
+        text[2 * i + 1] = digits[v & 15u];
+    }
+    bool ok = al_json_string_n(j, text, take * 2);
+    free(text);
+    return ok;
+}
+
 static bool write_value(writer *w, uint32_t type, const unsigned char *p, size_t depth)
 {
     const al_type_desc_t *t = &w->types[type];
@@ -56,8 +74,10 @@ static bool write_value(writer *w, uint32_t type, const unsigned char *p, size_t
     size_t skip = 0, take = 0;
     if (t->kind == AL_K_ARRAY) window(w, t->count, &skip, &take);
     if (t->kind == AL_K_ARENA) window(w, ((const al_arena_t *)p)->len, &skip, &take);
+    if (t->kind == AL_K_BYTES) window(w, ((const al_bytes_t *)p)->len, &skip, &take);
     if (t->kind == AL_K_PAYLOAD_ENUM && load_tag(p) >= t->count) return false;
     if (!depth && (t->kind == AL_K_STRUCT || t->kind == AL_K_ARRAY || t->kind == AL_K_ARENA ||
+                   t->kind == AL_K_BYTES ||
                    (t->kind == AL_K_OPTION && *p == 1) ||
                    (t->kind == AL_K_PAYLOAD_ENUM && active_payload(t, p) != UINT32_MAX))) {
         w->page->truncated = true;
@@ -128,6 +148,11 @@ static bool write_value(writer *w, uint32_t type, const unsigned char *p, size_t
         }
         return al_json_array_end(j) && al_json_object_end(j);
     }
+    case AL_K_BYTES: {
+        const al_bytes_t *b = (const al_bytes_t *)p;
+        return al_json_object_begin(j) && al_json_key(j, "len") && al_json_u64(j, b->len) &&
+               al_json_key(j, "hex") && write_hex(j, b, skip, take) && al_json_object_end(j);
+    }
     default: return false;
     }
 }
@@ -192,7 +217,7 @@ bool al_reflect_resolve(const al_type_desc_t *types, uint32_t type_count, uint32
             p += t->fields[i].offset;
             type = t->fields[i].type;
         } else if (t->kind == AL_K_PAYLOAD_ENUM) {
-            /* Only the active variant's payload exists (DESIGN.md §10.6.2). */
+            /* Only the active variant's payload exists (DESIGN.md §10.6.3). */
             uint32_t tag = load_tag(p), i = 0;
             if (tag >= t->count) return path_error(e, "invalid enum discriminant");
             while (i < t->count && !(strlen(t->fields[i].name) == n &&
@@ -247,25 +272,26 @@ bool al_reflect_resolve(const al_type_desc_t *types, uint32_t type_count, uint32
 }
 
 /* A refusing visitor stops the walk. An invalid payload-enum tag only skips that
- * value and sets *bad, so that the remaining arenas are still visited: reclaim
- * must keep every buffer the state still references, clone reports failure. */
+ * value and sets *bad, so that the remaining owned buffers are still visited:
+ * reclaim must keep every buffer the state still references, clone reports failure. */
 static bool walk(const al_type_desc_t *types, uint32_t type, const unsigned char *p,
-                 al_arena_visitor visit, void *user, bool *bad)
+                 al_arena_visitor arena, al_bytes_visitor bytes, void *user, bool *bad)
 {
     const al_type_desc_t *t = &types[type];
     if (t->is_copy) return true;
     switch (t->kind) {
-    case AL_K_ARENA: return visit((const al_arena_t *)p, t->elem, user);
+    case AL_K_ARENA: return !arena || arena((const al_arena_t *)p, t->elem, user);
+    case AL_K_BYTES: return !bytes || bytes((const al_bytes_t *)p, user);
     case AL_K_ARRAY:
         for (uint32_t i = 0; i < t->count; i++) {
-            if (!walk(types, t->elem, p + (size_t)i * types[t->elem].size, visit, user, bad))
+            if (!walk(types, t->elem, p + (size_t)i * types[t->elem].size, arena, bytes, user, bad))
                 return false;
         }
         break;
     case AL_K_STRUCT:
         for (uint32_t i = 0; i < t->count; i++) {
             const al_field_desc_t *f = &t->fields[i];
-            if (!walk(types, f->type, p + f->offset, visit, user, bad)) return false;
+            if (!walk(types, f->type, p + f->offset, arena, bytes, user, bad)) return false;
         }
         break;
     case AL_K_PAYLOAD_ENUM: {
@@ -274,7 +300,8 @@ static bool walk(const al_type_desc_t *types, uint32_t type, const unsigned char
             break;
         }
         uint32_t payload = active_payload(t, p);
-        if (payload != UINT32_MAX && !walk(types, payload, p + t->payload_offset, visit, user, bad))
+        if (payload != UINT32_MAX &&
+            !walk(types, payload, p + t->payload_offset, arena, bytes, user, bad))
             return false;
         break;
     }
@@ -282,11 +309,17 @@ static bool walk(const al_type_desc_t *types, uint32_t type, const unsigned char
     return true;
 }
 
+bool al_reflect_walk_owned(const al_type_desc_t *types, uint32_t type, const void *ptr,
+                           al_arena_visitor arena, al_bytes_visitor bytes, void *user)
+{
+    bool bad = false;
+    return walk(types, type, ptr, arena, bytes, user, &bad) && !bad;
+}
+
 bool al_reflect_walk_arenas(const al_type_desc_t *types, uint32_t type, const void *ptr,
                             al_arena_visitor visit, void *user)
 {
-    bool bad = false;
-    return walk(types, type, ptr, visit, user, &bad) && !bad;
+    return al_reflect_walk_owned(types, type, ptr, visit, NULL, user);
 }
 
 typedef struct {
@@ -303,12 +336,19 @@ static bool clone_arena(const al_arena_t *arena, uint32_t elem, void *user)
     return al_arena_clone_in(ctx->domain, arena, (al_arena_t *)(ctx->dst + offset));
 }
 
+static bool clone_bytes(const al_bytes_t *bytes, void *user)
+{
+    clone_ctx *ctx = user;
+    size_t offset = (size_t)((const unsigned char *)bytes - ctx->src);
+    return al_bytes_clone_in(ctx->domain, bytes, (al_bytes_t *)(ctx->dst + offset));
+}
+
 bool al_reflect_clone(const al_type_desc_t *types, uint32_t type, const void *src,
                       void *dst, al_domain_t *dst_domain)
 {
     clone_ctx ctx = {src, dst, dst_domain};
     memcpy(dst, src, types[type].size);
-    return al_reflect_walk_arenas(types, type, src, clone_arena, &ctx);
+    return al_reflect_walk_owned(types, type, src, clone_arena, clone_bytes, &ctx);
 }
 
 static const char *invalid(const al_type_desc_t *types, uint32_t type, const unsigned char *p)
@@ -374,6 +414,12 @@ static const char *invalid(const al_type_desc_t *types, uint32_t type, const uns
             memcpy(&i, al_arena_slot(a, i), sizeof(i));
         }
         if (reusable) return "incomplete free list";
+        break;
+    }
+    case AL_K_BYTES: {
+        const al_bytes_t *b = (const al_bytes_t *)p;
+        if (b->len > b->cap) return "byte length exceeds capacity";
+        if ((b->cap != 0) != (b->data != NULL)) return "invalid byte buffer";
         break;
     }
     }

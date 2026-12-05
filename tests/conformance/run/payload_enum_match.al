@@ -1,6 +1,6 @@
 //! ticks: 2
 //! expect-state: {"parsed":42,"errors":3,"words":5,"owned_sum":37,"released":2,"stored":9,"retagged":7}
-// Data-carrying variants (DESIGN.md §10.6.2): construction, binders, V(_), nested struct payloads,
+// Data-carrying variants (DESIGN.md §10.6.3): construction, binders, V(_), nested struct payloads,
 // Copy payload enums in Option and Arena, owned payloads moved by a consuming match and destroyed.
 // The state holds only scalars, so this case does not depend on payload-enum reflection.
 

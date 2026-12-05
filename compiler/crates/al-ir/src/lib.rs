@@ -10,7 +10,7 @@ mod wire;
 
 pub use canonical::{PrefixError, parse_json, resolve_prefix};
 use canonical::{canonical, digest, hash};
-pub use layout::{ArrayCountError, FieldLayout, TypeLayout, TypeTable, array_count, intern_type, layouts};
+pub use layout::{ArrayCountError, BYTES, BYTES_MAX, BYTES_SIZE, FieldLayout, TypeLayout, TypeTable, array_count, intern_type, layouts};
 pub use lower::{FrameSlot, lower, qname, signature, type_name};
 pub use manifest::*;
 pub use migrate::{MigrateFn, lower_migrate};
@@ -45,7 +45,7 @@ pub struct DropPlan {
     pub jumps: BTreeMap<usize, Vec<String>>,
     /// Assignment statements whose target has an owned type: the previous value is destroyed first.
     pub assignments: BTreeSet<usize>,
-    /// Consuming matches (`match move p { … }` of an owned payload enum, §10.6.2): each arm that
+    /// Consuming matches (`match move p { … }` of an owned payload enum, §10.6.3): each arm that
     /// does not bind an owned payload destroys the scrutinee value when it begins; a binder owns it.
     pub consumed: BTreeSet<usize>,
 }

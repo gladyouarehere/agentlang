@@ -1,4 +1,4 @@
-/* An eval unit whose result is a Copy payload enum (DESIGN.md §10.6.2):
+/* An eval unit whose result is a Copy payload enum (DESIGN.md §10.6.3):
  * enum ParseResult { Ok(i64), Err(usize), Empty }, returning Ok(state.amount).
  * UNIT_PAYLOAD_BAD gives the Err variant a payload type outside the table, which
  * the host refuses at load time (E_LOAD_FAILED). */

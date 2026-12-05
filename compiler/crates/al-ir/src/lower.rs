@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use al_syntax::*;
 use serde_json::json;
-use crate::{ProgramIr, TypeTable, diagnostic, hash, layout, walk, wire};
+use crate::{BYTES, ProgramIr, TypeTable, diagnostic, hash, layout, walk, wire};
 
 pub fn qname(q: &QName) -> String {
     match &q.member { Some(m) => format!("{}.{m}", q.name), None => q.name.clone() }
@@ -21,6 +21,7 @@ pub fn type_name(ty: &Type) -> String {
             format!("[{}; {length}]", type_name(t))
         }
         TypeKind::Arena(t) => format!("Arena<{}>", type_name(t)),
+        TypeKind::Bytes => BYTES.into(),
         TypeKind::Handle(t) => format!("Handle<{}>", type_name(t)),
         TypeKind::Option(t) => format!("Option<{}>", type_name(t)),
     }

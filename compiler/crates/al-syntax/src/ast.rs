@@ -134,7 +134,7 @@ pub struct EnumDecl {
 }
 
 /// An enum variant declaration. A unit variant keeps the plain string node of `ir/v1`; a payload
-/// variant is `{"name": V, "payload": <type>}` (DESIGN.md §10.6.2).
+/// variant is `{"name": V, "payload": <type>}` (DESIGN.md §10.6.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum VariantKind {
@@ -288,6 +288,8 @@ pub enum TypeKind {
     Named(NamedType),
     Array(Box<Type>, IntegerLiteral),
     Arena(Box<Type>),
+    /// The owned growable byte buffer (Linux 1.0, A62).
+    Bytes,
     Handle(Box<Type>),
     Option(Box<Type>),
 }
@@ -352,7 +354,7 @@ pub enum ForIter {
 #[serde(tag = "pattern", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Pattern {
     Variant(NamedType, String),
-    /// `Name::V(x)` binds the payload; `Name::V(_)` (`None`) binds nothing (§10.6.2).
+    /// `Name::V(x)` binds the payload; `Name::V(_)` (`None`) binds nothing (§10.6.3).
     VariantPayload(NamedType, String, Option<String>),
     Some(String),
     None,
@@ -404,7 +406,7 @@ pub enum ExprKind {
     Name(String),
     Call(QName, Vec<Arg>),
     Variant(NamedType, String),
-    /// `Name::V(e)`: a payload variant construction (§10.6.2).
+    /// `Name::V(e)`: a payload variant construction (§10.6.3).
     VariantPayload(NamedType, String, Box<Expr>),
     Struct { name: String, fields: Vec<(String, Expr)>, rest: Option<String> },
     Array(Vec<Expr>),

@@ -646,6 +646,22 @@ AL_SERVICE static void api_arena_clone_shape(al_ctx_t *ctx, const al_arena_t *sr
         al_guard_trap(ctx, AL_TRAP_OOM, site);
 }
 
+AL_SERVICE static void api_bytes_grow(al_ctx_t *ctx, al_bytes_t *b, uint32_t site)
+{
+    if (!al_bytes_grow_in(ctx_domain(ctx), b)) al_guard_trap(ctx, AL_TRAP_OOM, site);
+}
+
+AL_SERVICE static void api_bytes_destroy(al_ctx_t *ctx, al_bytes_t *b)
+{
+    al_bytes_destroy_in(ctx_domain(ctx), b);
+}
+
+AL_SERVICE static void api_bytes_clone(al_ctx_t *ctx, const al_bytes_t *src, al_bytes_t *dst,
+                                       uint32_t site)
+{
+    if (!al_bytes_clone_in(ctx_domain(ctx), src, dst)) al_guard_trap(ctx, AL_TRAP_OOM, site);
+}
+
 void al_host_run_guarded(al_host_t *host, al_domain_t *domain, const al_fnptr_t *imports,
                          al_guard_fn fn, void *arg, uint32_t deadline_ms, al_guard_result_t *out)
 {
@@ -756,6 +772,13 @@ static bool keep_arena(const al_arena_t *a, uint32_t elem, void *user)
     return true;
 }
 
+static bool keep_bytes(const al_bytes_t *b, void *user)
+{
+    const keep_t *k = user;
+    al_domain_keep_block(k->domain, b->data, k->check_owner);
+    return true;
+}
+
 /* After a trapped invocation on a kept state: free the blocks that only the
  * abandoned call's locals referenced (DESIGN.md §7.7). */
 static void reclaim(const al_cell_descriptor_t *d, const void *state, al_domain_t *domain,
@@ -763,7 +786,7 @@ static void reclaim(const al_cell_descriptor_t *d, const void *state, al_domain_
 {
     keep_t k = {domain, check_owner};
     al_domain_keep_block(domain, state, false);
-    al_reflect_walk_arenas(d->types, d->state_type, state, keep_arena, &k);
+    al_reflect_walk_owned(d->types, d->state_type, state, keep_arena, keep_bytes, &k);
     al_domain_release_unkept(domain);
 }
 
@@ -2641,6 +2664,8 @@ al_host_t *al_host_create(const al_host_config_t *cfg, al_json_t *err_json)
             .arena_init = api_arena_init, .arena_destroy = api_arena_destroy,
             .arena_alloc = api_arena_alloc, .arena_free = api_arena_free,
             .arena_clone_shape = api_arena_clone_shape,
+            .bytes_grow = api_bytes_grow, .bytes_destroy = api_bytes_destroy,
+            .bytes_clone = api_bytes_clone,
         };
         h->ctx.api = &h->api;
         atomic_init(&h->ctx.poll, 0);

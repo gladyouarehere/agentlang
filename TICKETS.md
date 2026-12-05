@@ -11,10 +11,8 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-0d4ad9](.tickets/tk-0d4ad9.md) | open | high | task | Edit a running program in a local interactive session |  |
 | [tk-18cbf9](.tickets/tk-18cbf9.md) | open | high | task | Store, build and search UTF-8 strings |  |
 | [tk-544f6c](.tickets/tk-544f6c.md) | open | high | task | Play and change a game while it runs |  |
-| [tk-6c8180](.tickets/tk-6c8180.md) | open | high | task | Store and grow a byte buffer in live state |  |
 | [tk-d9d7e5](.tickets/tk-d9d7e5.md) | open | high | task | Carry data in enum variants and match exhaustively |  |
 | [tk-dd9165](.tickets/tk-dd9165.md) | open | high | task | Change a running HTTP service under traffic |  |
-| [tk-e51804](.tickets/tk-e51804.md) | open | high | task | Install and uninstall the Linux toolchain locally |  |
 | [tk-01c8e4](.tickets/tk-01c8e4.md) | open | medium | task | Remove a measured bottleneck from a 1.0 workload |  |
 | [tk-037869](.tickets/tk-037869.md) | open | medium | task | Recover interactively from a domain error |  |
 | [tk-0da902](.tickets/tk-0da902.md) | open | medium | task | Wait for Linux I/O between cell invocations |  |
@@ -23,7 +21,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-238334](.tickets/tk-238334.md) | open | medium | task | Reuse typed algorithms and collection definitions |  |
 | [tk-44a000](.tickets/tk-44a000.md) | open | medium | task | Publish a Linux guide from install to live edits |  |
 | [tk-469599](.tickets/tk-469599.md) | open | medium | task | Launch a child process with arguments and pipes |  |
-| [tk-46b6af](.tickets/tk-46b6af.md) | open | medium | task | Locate and correct a source error from the terminal |  |
 | [tk-4efdc1](.tickets/tk-4efdc1.md) | open | medium | task | Pass callable values with owned captured data |  |
 | [tk-556bd6](.tickets/tk-556bd6.md) | open | medium | task | Look up text keys in maps and sets |  |
 | [tk-5a6d09](.tickets/tk-5a6d09.md) | open | medium | task | Read stdin and write binary-safe stdout and stderr |  |
@@ -168,6 +165,8 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-d8b746](.tickets/tk-d8b746.md) | done | high | bug | Oracle rejects the production control-ledger row digest |  |
 | [tk-db06b8](.tickets/tk-db06b8.md) | done | high | bug | Oracle treats an unchanged same-IR program source as store reinitialization |  |
 | [tk-80a49a](.tickets/tk-80a49a.md) | done | high | bug | Unclean cold-restart gate never cuts after an acknowledged operator approval |  |
+| [tk-6c8180](.tickets/tk-6c8180.md) | done | high | task | Store and grow a byte buffer in live state |  |
+| [tk-e51804](.tickets/tk-e51804.md) | done | high | task | Install and uninstall the Linux toolchain locally |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
@@ -246,6 +245,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-459421](.tickets/tk-459421.md) | done | medium | bug | Reject an empty prepare migration path before opening inputs |  |
 | [tk-dced2b](.tickets/tk-dced2b.md) | done | medium | task | Prove a checkpointed live edit survives an orderly guest shutdown and cold boot |  |
 | [tk-29800d](.tickets/tk-29800d.md) | cancelled | medium | task | Implement symbolic list and tree processing |  |
+| [tk-46b6af](.tickets/tk-46b6af.md) | done | medium | task | Locate and correct a source error from the terminal |  |
 | [tk-89bcd8](.tickets/tk-89bcd8.md) | cancelled | medium | task | Close the Common Lisp application capability matrix |  |
 | [tk-ae7737](.tickets/tk-ae7737.md) | cancelled | medium | task | Establish an executable Common Lisp comparison corpus |  |
 | [tk-daf635](.tickets/tk-daf635.md) | cancelled | medium | task | Support extensible generic dispatch in live programs |  |

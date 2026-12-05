@@ -34,4 +34,14 @@ bool al_arena_clone_in(al_domain_t *dst_domain, const al_arena_t *src, al_arena_
 bool al_arena_clone_shape_in(al_domain_t *dst_domain, const al_arena_t *src, al_arena_t *dst,
                              uint32_t elem_size, uint32_t elem_align);
 
+/* A62 byte buffers. Growth reallocates within the domain; a failed growth leaves the
+ * buffer and its contents unchanged. Capacity grows 0, 16, 32, ... and saturates
+ * at AL_BYTES_MAX; growth fails when len is already AL_BYTES_MAX. */
+bool al_bytes_grow_in(al_domain_t *domain, al_bytes_t *bytes);
+/* Allocate exactly cap bytes for an empty buffer (cap 0 allocates nothing). */
+bool al_bytes_reserve_exact_in(al_domain_t *domain, al_bytes_t *bytes, uint32_t cap);
+void al_bytes_destroy_in(al_domain_t *domain, al_bytes_t *bytes);
+/* dst owns no buffer on entry and is unchanged on failure. The copy's capacity is len. */
+bool al_bytes_clone_in(al_domain_t *dst_domain, const al_bytes_t *src, al_bytes_t *dst);
+
 #endif

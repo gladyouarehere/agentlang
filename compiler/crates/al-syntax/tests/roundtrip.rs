@@ -221,7 +221,7 @@ fn payload_variants_format_without_inner_spaces() {
     let canonical = "enum Reply {\n    Ok(i64),\n    Err(usize),\n    Empty,\n}\n\nfn f(r: Reply) -> i64 {\n    match move r {\n        Reply::Ok(n) => {\n            return n;\n        },\n        Reply::Err(_) => {\n            return 0;\n        },\n        Reply::Empty => {\n            return Reply::Ok(1 + 2);\n        },\n    }\n}\n";
     assert_eq!(fmt_program(&parse(messy)), canonical);
     assert_eq!(roundtrip(canonical), canonical);
-    // A unit variant keeps its JSON string form; a payload variant is an object (DESIGN.md §10.6.2).
+    // A unit variant keeps its JSON string form; a payload variant is an object (DESIGN.md §10.6.3).
     let FileKind::Program(items) = parse(canonical).kind else { panic!("program") };
     let ItemKind::Enum(e) = &items[0].kind else { panic!("enum") };
     let json = serde_json::to_value(&e.variants).unwrap();

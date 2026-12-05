@@ -23,6 +23,7 @@ pub(crate) const FRAME_LIMIT: u64 = 64 * 1024;
 pub(crate) const BUILTINS: &[&str] = &[
     "arena_new", "arena_alloc", "arena_free", "arena_contains", "arena_get", "arena_len", "is_some", "is_none",
     "unwrap", "unwrap_or", "wrapping_add", "wrapping_sub", "wrapping_mul", "swap", "println",
+    "bytes_new", "bytes_push", "bytes_len", "bytes_get", "bytes_set", "bytes_clear",
 ];
 
 fn builtin_modes(name: &str) -> &'static [Mode] {
@@ -31,7 +32,12 @@ fn builtin_modes(name: &str) -> &'static [Mode] {
         "arena_new" => &[],
         "arena_alloc" | "arena_free" => &[InOut, Value],
         "arena_contains" | "arena_get" => &[In, Value],
-        "arena_len" => &[In],
+        "arena_len" | "bytes_len" => &[In],
+        "bytes_new" => &[],
+        "bytes_push" => &[InOut, Value],
+        "bytes_get" => &[In, Value],
+        "bytes_set" => &[InOut, Value, Value],
+        "bytes_clear" => &[InOut],
         "is_some" | "is_none" | "unwrap" | "println" => &[Value],
         "swap" => &[InOut, InOut],
         _ => &[Value, Value],
@@ -601,7 +607,7 @@ impl<'a> Body<'a> {
                 None
             }
         };
-        // A consuming match owns its scrutinee `move p`: it can bind owned payloads (§10.6.2).
+        // A consuming match owns its scrutinee `move p`: it can bind owned payloads (§10.6.3).
         let consuming = matches!(&value.kind, ExprKind::Move(inner) if matches!(inner.kind, ExprKind::Name(_)))
             && !ty.is_error() && !self.is_copy(&ty);
         if consuming { self.drops.consumed.insert(s.span.start); }
@@ -796,6 +802,7 @@ impl<'a> Body<'a> {
             TypeKind::Arena(t) => Ty::Arena(Box::new(elem(self, t, "E_ARENA_ELEM_NOT_COPY", "Arena"))),
             TypeKind::Option(t) => Ty::Option(Box::new(elem(self, t, "E_OPTION_ELEM_NOT_COPY", "Option"))),
             TypeKind::Handle(t) => Ty::Handle(Box::new(self.written(t))),
+            TypeKind::Bytes => Ty::Bytes,
         };
         self.inferred(resolved, &ty.span)
     }
@@ -1106,7 +1113,7 @@ impl<'a> Body<'a> {
     }
 
     /// `Name::V(e)`: the payload is checked against the declared payload type like a by-value
-    /// argument, so an owned place must be moved (§10.6.2).
+    /// argument, so an owned place must be moved (§10.6.3).
     fn variant_payload(&mut self, e: &Expr, n: &NamedType, v: &str, inner: &'a Expr) -> Ty {
         let ty = self.variant_type(n, e.part(0).unwrap_or(&e.span));
         let hash_len = n.hash.as_ref().map_or(0, |h| h.len() + 1);
@@ -1496,8 +1503,10 @@ impl<'a> Body<'a> {
         let builtin = q.member.is_none() && BUILTINS.contains(&name.as_str());
         let callee = if builtin { None } else { self.model.functions.get(&name).cloned() };
         if !builtin && callee.is_none() {
-            self.report("E_UNKNOWN_NAME", &e.span, format!("Unknown function {name}"), json!({"name": name}));
-            for a in args { self.value(&a.value, None, OPERAND); }
+            // Point at the callee itself; a qualified name may contain trivia, so it keeps the call.
+            let span = if q.member.is_none() { head(&e.span, name.len()) } else { e.span.clone() };
+            self.report("E_UNKNOWN_NAME", &span, format!("Unknown function {name}"), json!({"name": name}));
+            self.failed_call_args(args);
             return Ty::Error;
         }
         let modes: Vec<Mode> = match &callee {
@@ -1505,9 +1514,10 @@ impl<'a> Body<'a> {
             None => builtin_modes(&name).to_vec(),
         };
         if modes.len() != args.len() {
-            self.report("E_ARG_COUNT", &e.span, format!("{name} takes {} arguments, found {}", modes.len(), args.len()),
+            let noun = if modes.len() == 1 { "argument" } else { "arguments" };
+            self.report("E_ARG_COUNT", &e.span, format!("{name} takes {} {noun}, found {}", modes.len(), args.len()),
                 json!({"function": name, "expected": modes.len(), "found": args.len()}));
-            for a in args { self.value(&a.value, None, OPERAND); }
+            self.failed_call_args(args);
             return callee.map_or(Ty::Error, |c| c.ret);
         }
         let starts: Vec<Span> = args.iter().enumerate().map(|(i, a)| e.part(i).cloned().unwrap_or_else(|| a.value.span.clone())).collect();
@@ -1583,6 +1593,17 @@ impl<'a> Body<'a> {
             }
         }
         ret
+    }
+
+    /// Checks the arguments of a call that is already reported (unknown callee or wrong count).
+    /// Their parameter types are unknown, so a string literal is not blamed on its own: the
+    /// call's diagnostic is the cause (DESIGN.md §8.4, one step to recovery).
+    fn failed_call_args(&mut self, args: &'a [Arg]) {
+        for a in args {
+            self.in_str = matches!(a.value.kind, ExprKind::String(_));
+            self.value(&a.value, None, OPERAND);
+            self.in_str = false;
+        }
     }
 
     fn mode_mismatch(&mut self, name: &str, i: usize, arg: &Arg, mode: Mode, start: &Span) {
@@ -1677,6 +1698,15 @@ impl<'a> Body<'a> {
                 },
                 _ => need(self, 0, "an arena"),
             },
+            "bytes_new" => self.inferred(Ty::Bytes, &e.span),
+            "bytes_push" | "bytes_len" | "bytes_get" | "bytes_set" | "bytes_clear" => match &tys[0] {
+                Ty::Bytes => match name {
+                    "bytes_len" => Ty::USIZE,
+                    "bytes_get" => Ty::Prim(Primitive::U8),
+                    _ => Ty::Void,
+                },
+                _ => need(self, 0, "a Bytes buffer"),
+            },
             "is_some" | "is_none" => match &tys[0] { Ty::Option(_) => Ty::BOOL, _ => need(self, 0, "an Option") },
             "unwrap" | "unwrap_or" => match &tys[0] { Ty::Option(t) => (**t).clone(), _ => need(self, 0, "an Option") },
             "swap" | "println" => Ty::Void,
@@ -1696,6 +1726,8 @@ fn builtin_expected(name: &str, i: usize, tys: &[Ty], expected: Option<&Ty>) -> 
         ("unwrap" | "unwrap_or", 0) => expected.map(|t| Ty::Option(Box::new(t.clone()))),
         ("unwrap_or", 1) => elem(&tys[0]).or_else(|| expected.cloned()),
         ("swap", 1) => Some(tys[0].clone()).filter(|t| !t.is_error()),
+        ("bytes_push", 1) | ("bytes_set", 2) => Some(Ty::Prim(Primitive::U8)),
+        ("bytes_get" | "bytes_set", 1) => Some(Ty::USIZE),
         ("println", 0) => Some(Ty::Str),
         (n, _) if n.starts_with("wrapping_") => Some(tys[1 - i].clone()).filter(|t| !t.is_error()).or_else(|| expected.cloned()),
         _ => None,
@@ -1773,6 +1805,11 @@ fn arm_pattern(arm: &al_syntax::MatchArm, n: &NamedType, v: &str) -> Span {
 fn offset(span: &Span, chars: usize, len: usize) -> Span {
     Span { start: span.start + chars, end: span.start + chars + len, col: span.col + chars, end_line: span.line,
         end_col: span.col + chars + len, ..span.clone() }
+}
+
+/// The first `len` ASCII characters of a span, such as the callee name of a call.
+pub(crate) fn head(span: &Span, len: usize) -> Span {
+    Span { end: span.start + len, end_line: span.line, end_col: span.col + len, ..span.clone() }
 }
 
 /// The last `len` ASCII characters of a span, such as the field name of a projection.

@@ -1,4 +1,4 @@
-/* A payload enum (DESIGN.md §10.6.2) whose payload variant is not at the common
+/* A payload enum (DESIGN.md §10.6.3) whose payload variant is not at the common
  * payload offset: the host refuses the bundle at load time (E_LOAD_FAILED). */
 #define FIXTURE_COUNTER
 #define COUNTER_IR IR_CT

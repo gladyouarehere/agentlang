@@ -111,7 +111,7 @@ fn run_probe(case: &str) {
             .arg(&bundle.dir)
             .arg("-I").arg(runtime.join("include"))
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/harness/descriptor.c"));
-        for src in ["arena", "domain", "reflect", "json"] {
+        for src in ["arena", "bytes", "domain", "reflect", "json"] {
             cmd.arg(runtime.join(format!("src/{src}.c")));
         }
         let output = cmd.arg(bundle.binary.canonicalize().unwrap())

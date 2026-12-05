@@ -87,7 +87,7 @@ $(archive): $(rt_objects) $(wildcard src) Makefile
 $(BUILD)/src/platform.o $(BUILD)/host/src/platform.o: object_cflags := -fno-math-errno
 # The sanitizer host's allocator is cell-reachable as a whole, including the
 # inline helpers of agentlang_rt.h it instantiates.
-$(BUILD)/host/src/arena.o $(BUILD)/host/src/domain.o: object_cflags := -fno-sanitize=all
+$(BUILD)/host/src/arena.o $(BUILD)/host/src/bytes.o $(BUILD)/host/src/domain.o: object_cflags := -fno-sanitize=all
 $(BUILD)/host/%.o: %.c Makefile
 	@mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) -Iinclude $(CFLAGS) $(strict_cflags) -pthread $(SANITIZE) -DAL_SANITIZED_SERVICES $(object_cflags) \

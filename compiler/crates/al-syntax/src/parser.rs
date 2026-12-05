@@ -552,6 +552,7 @@ impl<'s> Parser<'s> {
             let kind = match self.peek() {
                 K::Primitive(p) => { let p = *p; self.bump(); TypeKind::Primitive(p) }
                 K::Str => { self.bump(); TypeKind::Str }
+                K::Bytes => { self.bump(); TypeKind::Bytes }
                 K::Ident(_) => TypeKind::Named(self.named_type()?),
                 K::Arena | K::Handle | K::Option | K::LBracket => {
                     let ctor = self.bump();

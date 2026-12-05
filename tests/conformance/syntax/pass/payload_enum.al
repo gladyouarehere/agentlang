@@ -1,5 +1,5 @@
 //! expect: ok
-// Data-carrying variants (DESIGN.md §10.6.2): declaration, construction and payload patterns.
+// Data-carrying variants (DESIGN.md §10.6.3): declaration, construction and payload patterns.
 enum ParseResult {
     Ok(i64),
     Err(usize),

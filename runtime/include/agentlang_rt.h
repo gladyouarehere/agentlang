@@ -66,9 +66,10 @@ enum {
     AL_K_U8, AL_K_U16, AL_K_U32, AL_K_U64, AL_K_USIZE,
     AL_K_F32, AL_K_F64,
     AL_K_ENUM, AL_K_STRUCT, AL_K_ARRAY, AL_K_OPTION, AL_K_HANDLE, AL_K_ARENA,
-    AL_K_PAYLOAD_ENUM /* u32 tag at 0; fields[i] per variant, type UINT32_MAX for a unit variant (DESIGN.md §10.6.2) */
+    AL_K_BYTES, /* A62 */
+    AL_K_PAYLOAD_ENUM /* u32 tag at 0; fields[i] per variant, type UINT32_MAX for a unit variant (DESIGN.md §10.6.3) */
 };
-_Static_assert(AL_K_ARENA == 18 && AL_K_PAYLOAD_ENUM == 19, "agentlang ABI 1 type kinds");
+_Static_assert(AL_K_ARENA == 18 && AL_K_BYTES == 19 && AL_K_PAYLOAD_ENUM == 20, "agentlang ABI 1 type kinds");
 
 enum { AL_UNIT_EVAL = 1, AL_UNIT_EXEC = 2 };
 
@@ -81,11 +82,21 @@ typedef struct al_arena {
     uint32_t cap, high, len, free_head, stride, align;
 } al_arena_t;
 
+/* A62: an owned growable byte buffer. data is NULL iff cap is 0; bytes [0, len) are the value. */
+typedef struct al_bytes {
+    uint8_t *data;
+    uint32_t len, cap;
+} al_bytes_t;
+#define AL_BYTES_MAX UINT32_MAX
+
 _Static_assert(sizeof(al_handle_t) == 8 && _Alignof(al_handle_t) == 4 &&
                offsetof(al_handle_t, gen) == 4, "agentlang ABI 1 handle layout");
 _Static_assert(sizeof(al_arena_t) == 40 && _Alignof(al_arena_t) == 8 &&
                offsetof(al_arena_t, gens) == 8 && offsetof(al_arena_t, cap) == 16,
                "agentlang ABI 1 arena layout");
+_Static_assert(sizeof(al_bytes_t) == 16 && _Alignof(al_bytes_t) == 8 &&
+               offsetof(al_bytes_t, len) == 8 && offsetof(al_bytes_t, cap) == 12,
+               "agentlang ABI 1 bytes layout");
 _Static_assert(sizeof(al_str_t) == 16 && _Alignof(al_str_t) == 8 &&
                offsetof(al_str_t, len) == 8, "agentlang ABI 1 string layout");
 
@@ -116,6 +127,10 @@ struct al_host_api {
     bool (*arena_free)(al_ctx_t *, al_arena_t *, al_handle_t);
     void (*arena_clone_shape)(al_ctx_t *, const al_arena_t *src, al_arena_t *dst,
                               uint32_t elem_size, uint32_t elem_align, uint32_t site);
+    /* A62 additive tail: present iff api_size covers it. */
+    void (*bytes_grow)(al_ctx_t *, al_bytes_t *, uint32_t site); /* cap > len, or TRAP_OOM */
+    void (*bytes_destroy)(al_ctx_t *, al_bytes_t *);
+    void (*bytes_clone)(al_ctx_t *, const al_bytes_t *src, al_bytes_t *dst, uint32_t site);
 };
 
 typedef struct al_field_desc {
@@ -269,6 +284,34 @@ AL_PRIVATE_INLINE void *al_arena_at(al_ctx_t *ctx, const al_arena_t *a, al_handl
         al_trap(ctx, AL_TRAP_STALE_HANDLE, site);
     return al_arena_slot(a, h.index);
 }
+
+/* A62 byte buffers: the hot paths are inline, growth goes through the host. */
+AL_PRIVATE_INLINE void al_bytes_push(al_ctx_t *ctx, al_bytes_t *b, uint8_t v, uint32_t site)
+{
+    if (AL_PRIVATE_UNLIKELY(b->len == b->cap))
+        ctx->api->bytes_grow(ctx, b, site);
+    b->data[b->len] = v;
+    b->len += 1u;
+}
+
+AL_PRIVATE_INLINE uint8_t al_bytes_get(al_ctx_t *ctx, const al_bytes_t *b, size_t i, uint32_t site)
+{
+    if (AL_PRIVATE_UNLIKELY(i >= b->len))
+        al_trap(ctx, AL_TRAP_INDEX_OOB, site);
+    return b->data[i];
+}
+
+AL_PRIVATE_INLINE void al_bytes_set(al_ctx_t *ctx, al_bytes_t *b, size_t i, uint8_t v, uint32_t site)
+{
+    if (AL_PRIVATE_UNLIKELY(i >= b->len))
+        al_trap(ctx, AL_TRAP_INDEX_OOB, site);
+    b->data[i] = v;
+}
+
+AL_PRIVATE_INLINE size_t al_bytes_len(const al_bytes_t *b) { return b->len; }
+
+/* Clearing keeps the capacity. */
+AL_PRIVATE_INLINE void al_bytes_clear(al_bytes_t *b) { b->len = 0u; }
 
 
 /* Integer arithmetic. Define AL_FORCE_PORTABLE_OVERFLOW to test the fallback. */

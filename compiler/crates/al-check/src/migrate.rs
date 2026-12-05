@@ -267,7 +267,7 @@ impl<'a> Planner<'a> {
         if reported { Err(Failure::Reported) } else { Ok(()) }
     }
 
-    /// Rule 4 for payload enums (§10.6.2): variants map by name, a unit variant to a unit variant and
+    /// Rule 4 for payload enums (§10.6.3): variants map by name, a unit variant to a unit variant and
     /// a payload `P` to a payload `Q` with a derivable `M(P, Q)`. `details.variants` lists every old
     /// variant that cannot be mapped; a failure caused only by payload conversions is nested.
     fn variants(&mut self, a: &TypeLayout, b: &TypeLayout) -> Result<(), Failure> {

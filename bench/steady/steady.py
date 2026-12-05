@@ -66,7 +66,7 @@ SHIPPED_FLAGS = ["-std=c17", "-O2", "-fPIC", "-shared", "-fvisibility=hidden", "
 REF_FLAGS = ["-std=c17", "-O2", "-fPIC", "-shared", "-fno-strict-aliasing", "-ffp-contract=off",
              "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
 HOST_FLAGS = ["-std=c17", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
-HOST_SOURCES = ["guard", "domain", "arena", "reflect", "json", "platform", "host"]
+HOST_SOURCES = ["guard", "domain", "arena", "bytes", "reflect", "json", "platform", "host"]
 
 # Text of the shipped header that the benchmark-only variants replace. Each must occur exactly
 # once, so any change to the header fails loudly instead of measuring the wrong thing.
