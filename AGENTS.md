@@ -55,10 +55,11 @@ If a proposed feature violates any of the 10 Core Principles or touches an Expli
 
 ## Working with `agenticket`
 
-The shared ticket store is `.tickets/*.md`. The [v0.2 implementation queue](README.md#v02-implementation-queue) and the v0.1 table below are historical. The [qualification record](tests/verification/README.md) identifies the release scope and tested revision.
+The shared ticket store is `.tickets/*.md`. The current assignment is the [v0.3 implementation queue](README.md#v03-implementation-queue); [DESIGN.md §10.1](DESIGN.md#101-v03-reproducible-multi-file-programs) is its contract. The [v0.2 queue](README.md#v02-implementation-queue) and the v0.1 table below are historical. The [qualification record](tests/verification/README.md) identifies what has actually shipped.
 
-1. For an assigned release with an admitted queue, work in a dedicated linked worktree per implementing agent. Set `RELEASE_TAG` to that release's tag and inspect or atomically claim **only ready release tasks**:
+1. For the assigned release, create each implementing agent's dedicated linked worktree from the current release integration base (`origin/main` for v0.3). Set `RELEASE_TAG` to the assigned release's tag and inspect or atomically claim **only ready release tasks**:
    ```sh
+   RELEASE_TAG=v0.3
    agenticket list --available --type task --tag "${RELEASE_TAG:?}" --json
    agenticket claim --next --type task --tag "${RELEASE_TAG:?}" --by "$AGENT_NAME" --ttl 45m --json
    ```

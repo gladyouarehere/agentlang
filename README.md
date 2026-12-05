@@ -8,6 +8,7 @@ The long-term goal is an **agentic operating system**: one in which the composit
 
 > **Status:** v0.2.0 was qualified for **one supervised cell** on the [recorded x86-64 Linux/glibc revision and profile](tests/verification/README.md). A separate agent UID can read and submit source; only the operator can grant capabilities. Start with the [managed counter](examples/managed-counter/).
 > The standalone interface still accepts **trusted native clients**. It is not a fallback for a managed agent.
+> **Next, not shipped:** [v0.3 implementation queue](#v03-implementation-queue) — author one cell across files and derive a source-only live patch offline. The product version remains **0.2.0** pending qualification.
 
 ---
 
@@ -150,7 +151,7 @@ and the operator's is `agentlang --json operator --socket "$RUNTIME/operator.soc
 
 - **Compiler, verifier & CLI (`compiler/`):** Rust workspace (`al-syntax`, `al-ir`, `al-check`, `al-codegen-c`, `al-cli`).
 - **Runtime (`runtime/`):** pure C17, zero dependencies: allocation domains, generational arenas, the trap guard with safepoints and a deadline watchdog, a reflective state walker (JSON, paths, clone, checkpoints), the swap state machine with probation and parking, a Unix-socket control plane, and a durable generation store.
-- **Code generation:** deterministic, UB-free C17 compiled by the system `cc` into a content-addressed Cell Bundle; every layout is proven with `_Static_assert`. A native backend (Cranelift) replaces the C compiler in v0.3.
+- **Code generation:** deterministic, UB-free C17 compiled by the system `cc` into a content-addressed Cell Bundle; every layout is proven with `_Static_assert`. C17 remains the v0.3 backend. [Admission criteria for an alternative](DESIGN.md#102-choosing-what-follows).
 
 ---
 
@@ -162,6 +163,30 @@ and the operator's is `agentlang --json operator --socket "$RUNTIME/operator.soc
 - **[.tickets/](.tickets/)** — the backlog, managed with `agenticket`.
 
 ---
+
+## v0.3 implementation queue
+
+**Release goal:** an author can keep state types, operations and a cell in separate files, get diagnostics in the file to change, and turn an edit into an ordinary patch without a privileged connection. The running program and its hashes must match the single-file equivalent. This is one program with one namespace, not a package system. [Exact format, CLI and trust boundary](DESIGN.md#101-v03-reproducible-multi-file-programs).
+
+| Work | Prerequisites |
+|---|---|
+| [Read bounded, explicit project inputs](.tickets/tk-32da62.md) | Ready independently |
+| [Compose declarations, comments and spans](.tickets/tk-d2c6db.md) | Ready independently |
+| [Write a real FIFO application and independent single-file oracle](.tickets/tk-9a6034.md) | Ready independently |
+| [Integrate `pack` and full-program CLI inputs](.tickets/tk-6e1188.md) | Reader + composition |
+| [Derive and verify an ordinary patch with offline `diff`](.tickets/tk-c04512.md) | CLI integration |
+| [Prove standalone live edits, migration and restart](.tickets/tk-db3d4f.md) | CLI integration + FIFO oracle |
+| [Prove source-only editing and approval under two real UIDs](.tickets/tk-d25122.md) | Offline diff + FIFO oracle |
+| [Decide v0.3.0 qualification on the integrated revision](.tickets/tk-923848.md) | Both live proofs |
+
+Start each implementation worktree from current `origin/main`, not an old v0.2 worker branch. Claim from the shared tracker; close only after the tested change is integrated. The dependency columns above describe the graph, not current leases:
+
+```sh
+agenticket list --available --type task --tag v0.3 --json
+agenticket claim --next --type task --tag v0.3 --by "${AGENT_NAME:?}" --ttl 45m --json
+```
+
+After the gate, compare the need for data-carrying enum variants with the measured case for a faster backend. Neither is assigned a version yet. [What would justify either choice](DESIGN.md#102-choosing-what-follows).
 
 ## v0.2 implementation queue
 

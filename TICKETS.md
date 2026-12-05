@@ -6,7 +6,16 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 ## Active tickets
 
-No active tickets.
+| Ticket | Status | Priority | Type | Title | Claim |
+| --- | --- | --- | --- | --- | --- |
+| [tk-32da62](.tickets/tk-32da62.md) | open | high | task | Read explicit, bounded .alproj manifests without following member links |  |
+| [tk-6e1188](.tickets/tk-6e1188.md) | open | high | task | Use the same checked project for pack, check, ir, build, run and apply |  |
+| [tk-923848](.tickets/tk-923848.md) | open | high | task | Qualify v0.3.0 on the integrated tree or record a specific no-go |  |
+| [tk-c04512](.tickets/tk-c04512.md) | open | high | task | Derive an ordinary replayable patch offline from two checked programs |  |
+| [tk-d25122](.tickets/tk-d25122.md) | open | high | task | Prove source-only project editing and capability approval under two real UIDs |  |
+| [tk-d2c6db](.tickets/tk-d2c6db.md) | open | high | task | Compose complete source fragments without losing comments or diagnostic locations |  |
+| [tk-db3d4f](.tickets/tk-db3d4f.md) | open | high | task | Prove project-built code, live edits and durable restart equal single-file behavior |  |
+| [tk-9a6034](.tickets/tk-9a6034.md) | open | medium | task | Supply a real multi-file work queue and an independent single-file oracle |  |
 
 ## Closed tickets
 
