@@ -60,7 +60,7 @@ impl<'a> CTypes<'a> {
         if let Some(p) = names::primitive_c(name) { return p.into(); }
         let t = self.layout(name);
         match t.kind.as_str() {
-            "struct" | "enum" => match name.split_once('#') {
+            "struct" | "enum" | "payload_enum" => match name.split_once('#') {
                 Some((base, hash)) => names::old_type_name(base, hash),
                 None => names::type_name(name),
             },
@@ -73,7 +73,7 @@ impl<'a> CTypes<'a> {
     /// Whether the type is passed and returned as a C aggregate (by pointer for `in`, `inout` and
     /// results). Handles are 8-byte structs but behave as scalars.
     pub fn is_aggregate(&self, name: &str) -> bool {
-        self.try_layout(name).is_some_and(|t| matches!(t.kind.as_str(), "struct" | "array" | "option" | "arena"))
+        self.try_layout(name).is_some_and(|t| matches!(t.kind.as_str(), "struct" | "array" | "option" | "arena" | "payload_enum"))
     }
 
     pub fn is_copy(&self, name: &str) -> bool { self.try_layout(name).is_none_or(|t| t.copy) }
@@ -86,7 +86,7 @@ impl<'a> CTypes<'a> {
             if !done.insert(name) { return; }
             let t = ct.layout(name);
             match t.kind.as_str() {
-                "struct" => for f in &t.fields { visit(ct, ct.key(&f.ty), done, out); },
+                "struct" | "payload_enum" => for f in &t.fields { visit(ct, ct.key(&f.ty), done, out); },
                 "array" | "option" => visit(ct, ct.key(ct.elem(name)), done, out),
                 _ => {}
             }
@@ -126,6 +126,11 @@ impl<'a> CTypes<'a> {
                 "option" => {
                     writeln!(out, "typedef struct {c} {{ uint8_t tag; {} value; }} {c}; /* {name} */", self.c(self.elem(name))).unwrap();
                 }
+                "payload_enum" => {
+                    // One union member `v<discriminant>` per payload variant (§10.6.2).
+                    let members: Vec<String> = self.payload_members(t).map(|(i, f)| format!("{} v{i};", self.c(&f.ty))).collect();
+                    writeln!(out, "typedef struct {c} {{ uint32_t tag; union {{ {} }} payload; }} {c}; /* {name} */", members.join(" ")).unwrap();
+                }
                 _ => continue,
             }
             if t.kind == "enum" {
@@ -147,12 +152,29 @@ impl<'a> CTypes<'a> {
                     offset("tag", 0, ".tag");
                     offset("value", t.payload_offset.expect("option payload"), ".value");
                 }
+                "payload_enum" => {
+                    offset("tag", 0, ".tag");
+                    offset("payload", t.payload_offset.expect("enum payload"), ".payload");
+                }
                 _ => {}
             }
         }
         out.push('\n');
         out.push_str(&asserts);
         out
+    }
+
+    /// The payload variants of a payload enum with their discriminants: union member `v<i>` has the
+    /// payload type of field `f`.
+    pub fn payload_members<'t>(&self, t: &'t TypeLayout) -> impl Iterator<Item = (usize, &'t al_ir::FieldLayout)> {
+        t.variants.iter().enumerate().filter_map(|(i, v)| Some((i, t.fields.iter().find(|f| f.name == *v)?)))
+    }
+
+    /// The discriminant of a variant and, for a payload variant, its payload type.
+    pub fn variant(&self, ty: &str, variant: &str) -> (u32, Option<&'a str>) {
+        let t = self.layout(ty);
+        let index = t.variants.iter().position(|v| v == variant).unwrap_or(0) as u32;
+        (index, t.fields.iter().find(|f| t.kind == "payload_enum" && f.name == variant).map(|f| f.ty.as_str()))
     }
 
     /// The reflection table `al_g_types` and its field and variant arrays (§7.1).
@@ -190,6 +212,7 @@ impl<'a> CTypes<'a> {
                 "option" => ("AL_K_OPTION", index(t.elem.as_deref().unwrap()), 0, t.payload_offset.unwrap_or(0)),
                 "handle" => ("AL_K_HANDLE", index(t.elem.as_deref().unwrap()), 0, 0),
                 "arena" => ("AL_K_ARENA", index(t.elem.as_deref().unwrap()), 0, 0),
+                "payload_enum" => ("AL_K_PAYLOAD_ENUM", 0, t.variants.len() as u32, t.payload_offset.unwrap_or(0)),
                 other => panic!("unknown layout kind {other}"),
             };
             let mut fields = "NULL".to_string();
@@ -202,7 +225,18 @@ impl<'a> CTypes<'a> {
                 }
                 writeln!(out, "}};").unwrap();
             }
-            if t.kind == "enum" {
+            if t.kind == "payload_enum" {
+                // `count` entries indexed by discriminant; a unit variant has no payload type.
+                fields = format!("al_g_fields{i}");
+                let at = t.payload_offset.unwrap_or(0);
+                writeln!(out, "static const al_field_desc_t {fields}[] = {{").unwrap();
+                for v in &t.variants {
+                    let ty = t.fields.iter().find(|f| f.name == *v).map_or("UINT32_MAX".to_string(), |f| format!("{}u", index(&f.ty)));
+                    writeln!(out, "    {{{}, {ty}, {at}u}},", names::c_string(v)).unwrap();
+                }
+                writeln!(out, "}};").unwrap();
+            }
+            if matches!(t.kind.as_str(), "enum" | "payload_enum") {
                 variants = format!("al_g_variants{i}");
                 let list: Vec<_> = t.variants.iter().map(|v| names::c_string(v)).collect();
                 writeln!(out, "static const char *const {variants}[] = {{{}}};", list.join(", ")).unwrap();
@@ -222,8 +256,8 @@ impl<'a> CTypes<'a> {
         let mut out = String::new();
         for name in self.dependency_order() {
             let t = self.layout(name);
-            // Options are always Copy (E_OPTION_ELEM_NOT_COPY), so only structs and arrays own.
-            if t.copy || !matches!(t.kind.as_str(), "struct" | "array") { continue; }
+            // Options are always Copy (E_OPTION_ELEM_NOT_COPY), so only structs, arrays and payload enums own.
+            if t.copy || !matches!(t.kind.as_str(), "struct" | "array" | "payload_enum") { continue; }
             let c = self.c(name);
             let f = self.drop_fn(name);
             writeln!(protos, "static void {f}(al_ctx_t *ctx, {c} *p);").unwrap();
@@ -234,6 +268,14 @@ impl<'a> CTypes<'a> {
                         writeln!(out, "    {}", self.drop_stmt(&field.ty, &format!("p->{}", names::field(&field.name)))).unwrap();
                     }
                 }
+            } else if t.kind == "payload_enum" {
+                // Only the active variant's payload is destroyed; inactive payload bytes are never read.
+                writeln!(out, "    switch (p->tag) {{").unwrap();
+                for (i, f) in self.payload_members(t).filter(|(_, f)| !self.is_copy(&f.ty)) {
+                    writeln!(out, "    case {i}u: {} break;", self.drop_stmt(&f.ty, &format!("p->payload.v{i}"))).unwrap();
+                }
+                writeln!(out, "    default: break;
+    }}").unwrap();
             } else {
                 let count = t.count.expect("array count");
                 writeln!(out, "    for (size_t i = 0; i < {count}u; i = al_wrapping_add_usize(i, 1u))").unwrap();

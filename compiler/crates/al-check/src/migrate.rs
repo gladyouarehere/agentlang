@@ -185,8 +185,13 @@ impl<'a> Planner<'a> {
                     if !missing.is_empty() {
                         let mut details = pair_details(from, to);
                         details["missing_variants"] = json!(missing);
+                        details["variants"] = json!(missing);
                         return Err(Failure::Shape { details, nested: false });
                     }
+                    DerivedEnum
+                }
+                ("enum" | "payload_enum", "enum" | "payload_enum") if from == to => {
+                    self.variants(&a, &b)?;
                     DerivedEnum
                 }
                 ("struct", "struct") => {
@@ -251,8 +256,56 @@ impl<'a> Planner<'a> {
             if !missing.is_empty() {
                 details["missing_variants"] = json!(missing);
             }
+            let variants: BTreeSet<_> = causes.values().filter_map(|cause| cause["variants"].as_array())
+                .flatten().filter_map(Value::as_str).collect();
+            if !variants.is_empty() {
+                details["variants"] = json!(variants);
+            }
             details["causes"] = json!(causes.into_values().collect::<Vec<_>>());
             return Err(Failure::Shape { details, nested: true });
+        }
+        if reported { Err(Failure::Reported) } else { Ok(()) }
+    }
+
+    /// Rule 4 for payload enums (§10.6.2): variants map by name, a unit variant to a unit variant and
+    /// a payload `P` to a payload `Q` with a derivable `M(P, Q)`. `details.variants` lists every old
+    /// variant that cannot be mapped; a failure caused only by payload conversions is nested.
+    fn variants(&mut self, a: &TypeLayout, b: &TypeLayout) -> Result<(), Failure> {
+        let payload = |t: &TypeLayout, v: &str| t.fields.iter().find(|f| f.name == v).map(|f| f.ty.clone());
+        let (mut unmappable, mut missing, mut causes) = (Vec::new(), Vec::new(), BTreeMap::new());
+        let (mut reported, mut direct) = (false, false);
+        for v in &a.variants {
+            if !b.variants.contains(v) {
+                missing.push(v.as_str());
+                unmappable.push(v.as_str());
+                direct = true;
+                continue;
+            }
+            match (payload(a, v), payload(b, v)) {
+                (None, None) => {}
+                (Some(from), Some(to)) => match self.derive(&from, &to) {
+                    Ok(_) => {}
+                    Err(Failure::Reported) => reported = true,
+                    Err(Failure::Shape { mut details, .. }) => {
+                        unmappable.push(v.as_str());
+                        if let Some(Value::Array(nested)) = details.as_object_mut().unwrap().remove("causes") {
+                            for cause in nested { insert_cause(&mut causes, cause); }
+                        }
+                        insert_cause(&mut causes, details);
+                    }
+                },
+                _ => {
+                    unmappable.push(v.as_str());
+                    direct = true;
+                }
+            }
+        }
+        if !unmappable.is_empty() {
+            let mut details = pair_details(&a.name, &b.name);
+            details["variants"] = json!(unmappable);
+            if !missing.is_empty() { details["missing_variants"] = json!(missing); }
+            if !causes.is_empty() { details["causes"] = json!(causes.into_values().collect::<Vec<_>>()); }
+            return Err(Failure::Shape { details, nested: !direct });
         }
         if reported { Err(Failure::Reported) } else { Ok(()) }
     }
@@ -363,7 +416,8 @@ fn insert_cause(causes: &mut BTreeMap<(String, String), Value>, cause: Value) {
 fn failure_message(details: &Value) -> String {
     let mut message = format!("No migration derives {} -> {}", details["from_type"].as_str().unwrap(), details["to_type"].as_str().unwrap());
     for (key, label) in [("added_fields", "added fields"), ("removed_fields", "removed fields"),
-        ("retyped_fields", "retyped fields"), ("missing_variants", "missing variants")] {
+        ("retyped_fields", "retyped fields"), ("missing_variants", "missing variants"), ("variants", "unmappable variants")] {
+        if key == "variants" && details[key] == details["missing_variants"] { continue; }
         if let Some(values) = details[key].as_array().filter(|v| !v.is_empty()) {
             let names: Vec<_> = values.iter().map(|v| v.as_str().or_else(|| v["field"].as_str()).unwrap()).collect();
             message.push_str(&format!("; {label}: {}", names.join(", ")));

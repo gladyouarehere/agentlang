@@ -252,7 +252,12 @@ impl<'a> Formatter<'a> {
         self.text(" ");
         self.braced(&decl.variants, end, |f, variant| {
             f.decorated(variant, SpanKind::Variant, ",", |f| {
-                f.text(variant.kind.as_str());
+                f.text(variant.kind.name());
+                if let Some(payload) = variant.kind.payload() {
+                    f.text("(");
+                    f.ty(payload);
+                    f.text(")");
+                }
             });
         });
     }
@@ -557,6 +562,12 @@ impl<'a> Formatter<'a> {
     fn pattern(&mut self, pattern: &'a Pattern) {
         match pattern {
             Pattern::Variant(name, variant) => self.variant(name, variant),
+            Pattern::VariantPayload(name, variant, binder) => {
+                self.variant(name, variant);
+                self.text("(");
+                self.text(binder.as_deref().unwrap_or("_"));
+                self.text(")");
+            }
             Pattern::Some(binding) => {
                 self.text("Some(");
                 self.text(binding.as_str());
@@ -645,6 +656,12 @@ impl<'a> Formatter<'a> {
                 });
             }
             ExprKind::Variant(name, variant) => self.variant(name, variant),
+            ExprKind::VariantPayload(name, variant, value) => {
+                self.variant(name, variant);
+                self.text("(");
+                self.expr(value, 0, false);
+                self.text(")");
+            }
             ExprKind::Struct { name, fields, rest } => {
                 self.text(name.as_str());
                 self.text(" {");

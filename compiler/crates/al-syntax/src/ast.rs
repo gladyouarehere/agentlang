@@ -97,7 +97,7 @@ fn comment_body<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Err
 
 pub type Item = Node<ItemKind>;
 pub type Field = Node<(String, Type)>;
-pub type Variant = Node<String>;
+pub type Variant = Node<VariantKind>;
 pub type CellMember = Node<CellMemberKind>;
 pub type Patch = Node<PatchDecl>;
 pub type PatchItem = Node<PatchItemKind>;
@@ -131,6 +131,32 @@ pub struct StructDecl {
 pub struct EnumDecl {
     pub name: String,
     pub variants: Vec<Variant>,
+}
+
+/// An enum variant declaration. A unit variant keeps the plain string node of `ir/v1`; a payload
+/// variant is `{"name": V, "payload": <type>}` (DESIGN.md §10.6.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum VariantKind {
+    Unit(String),
+    Payload(Box<PayloadVariant>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PayloadVariant {
+    pub name: String,
+    pub payload: Type,
+}
+
+impl VariantKind {
+    pub fn name(&self) -> &str {
+        match self { Self::Unit(name) => name, Self::Payload(p) => &p.name }
+    }
+
+    pub fn payload(&self) -> Option<&Type> {
+        match self { Self::Unit(_) => None, Self::Payload(p) => Some(&p.payload) }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -326,6 +352,8 @@ pub enum ForIter {
 #[serde(tag = "pattern", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Pattern {
     Variant(NamedType, String),
+    /// `Name::V(x)` binds the payload; `Name::V(_)` (`None`) binds nothing (§10.6.2).
+    VariantPayload(NamedType, String, Option<String>),
     Some(String),
     None,
     Wildcard,
@@ -376,6 +404,8 @@ pub enum ExprKind {
     Name(String),
     Call(QName, Vec<Arg>),
     Variant(NamedType, String),
+    /// `Name::V(e)`: a payload variant construction (§10.6.2).
+    VariantPayload(NamedType, String, Box<Expr>),
     Struct { name: String, fields: Vec<(String, Expr)>, rest: Option<String> },
     Array(Vec<Expr>),
     Repeat(Box<Expr>, IntegerLiteral),

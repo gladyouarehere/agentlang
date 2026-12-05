@@ -1,0 +1,17 @@
+{
+  "ticks_before": 1,
+  "request": {
+    "probation_ticks": 0
+  },
+  "verify": "ok",
+  "apply": {
+    "ok": true,
+    "state_after": {
+      "current": {
+        "Running": 5
+      },
+      "idle": "Waiting",
+      "count": 5
+    }
+  }
+}

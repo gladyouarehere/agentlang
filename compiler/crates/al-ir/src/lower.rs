@@ -97,7 +97,11 @@ pub fn lower(ast: Program) -> (ProgramIr, Vec<Diagnostic>) {
 
 /// The layout of inferred bindings is known only after the checker fills their expression slots.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FrameSlot { Type(String), Borrow, Handle, Inferred(usize), OptionPayload(usize) }
+pub enum FrameSlot {
+    Type(String), Borrow, Handle, Inferred(usize), OptionPayload(usize),
+    /// The binder of `Name::V(x)`: the payload type of variant `V` of the scrutinee in this slot.
+    VariantPayload(usize, String),
+}
 
 fn frames(ast: &Program) -> BTreeMap<String, Vec<FrameSlot>> {
     use walk::Event as E;
@@ -122,6 +126,7 @@ fn frames(ast: &Program) -> BTreeMap<String, Vec<FrameSlot>> {
         E::Range if name.is_some() => slots.push(FrameSlot::Inferred(expr_id)),
         E::Handle if name.is_some() => slots.push(FrameSlot::Handle),
         E::Payload(n) if name.is_some() => slots.extend(std::iter::repeat_n(FrameSlot::OptionPayload(expr_id), n)),
+        E::VariantBinder(v) if name.is_some() => slots.push(FrameSlot::VariantPayload(expr_id, v.into())),
         _ => {}
     });
     result
@@ -142,6 +147,10 @@ impl ProgramIr {
                         FrameSlot::Type(n) => self.types.get(n)?,
                         FrameSlot::Inferred(i) => self.types.get(inferred(*i)?)?,
                         FrameSlot::OptionPayload(i) => self.types.get(self.types.get(inferred(*i)?)?.elem.as_ref()?)?,
+                        FrameSlot::VariantPayload(i, v) => {
+                            let scrutinee = self.types.get(inferred(*i)?)?;
+                            self.types.get(&scrutinee.fields.iter().find(|f| f.name == *v)?.ty)?
+                        }
                         _ => unreachable!(),
                     };
                     (u64::from(ty.size), u64::from(ty.align))

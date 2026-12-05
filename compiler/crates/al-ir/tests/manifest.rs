@@ -226,3 +226,36 @@ fn rejects_malformed_manifest_in_both_forms() {
     disk["binary"] = json!("../cell-aaaaaaaaaaaaaaaa.so");
     assert!(parse_manifest(&serde_json::to_vec(&disk).unwrap()).is_err());
 }
+
+#[test]
+fn payload_enum_layouts_are_validated() {
+    let bundle = bundled(&program(), None);
+    let mut manifest: Value = serde_json::from_slice(&emit_manifest(&bundle.manifest).unwrap()).unwrap();
+    let types = manifest["types"].as_object().unwrap();
+    let (bool_hash, _) = types.iter().find(|(_, t)| t["name"] == "bool").unwrap();
+    let reply = json!({
+        "name": "Reply", "kind": "payload_enum", "size": 8, "align": 4, "copy": true, "payload_offset": 4,
+        "variants": ["Ok", "Empty", "Err"],
+        "fields": [
+            {"name": "Ok", "type": "bool", "type_hash": bool_hash, "offset": 4, "size": 1},
+            {"name": "Err", "type": "bool", "type_hash": bool_hash, "offset": 4, "size": 1},
+        ],
+    });
+    manifest["types"]["c".repeat(64)] = reply.clone();
+    let parse = |m: &Value| parse_manifest(&serde_json::to_vec(m).unwrap());
+    parse(&manifest).unwrap_or_else(|e| panic!("{e}: {}", manifest["types"]));
+    type Mutation = (&'static str, fn(&mut Value));
+    let mutations: [Mutation; 6] = [
+        ("no payload offset", |t| { t.as_object_mut().unwrap().remove("payload_offset"); }),
+        ("offset inside the tag", |t| { t["payload_offset"] = json!(2); for f in t["fields"].as_array_mut().unwrap() { f["offset"] = json!(2); } }),
+        ("field off the payload", |t| t["fields"][1]["offset"] = json!(5)),
+        ("fields out of variant order", |t| t["fields"].as_array_mut().unwrap().reverse()),
+        ("field without a variant", |t| t["fields"][0]["name"] = json!("Other")),
+        ("duplicate variant", |t| t["variants"][1] = json!("Ok")),
+    ];
+    for (label, mutate) in mutations {
+        let mut other = manifest.clone();
+        mutate(&mut other["types"]["c".repeat(64)]);
+        assert!(parse(&other).is_err(), "accepted {label}: {}", other["types"]["c".repeat(64)]);
+    }
+}

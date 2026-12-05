@@ -114,6 +114,7 @@ fn layouts_match_c17() {
 fn type_golden_hashes() {
     let table = valid(r#"
         enum Flag { On, Off }
+        enum Reply { Ok(u32), Empty }
         struct Node { tag: u8, next: Option<Handle<Node>> }
         struct Storage { items: [Node; 2], pool: Arena<Node> }
     "#);
@@ -123,6 +124,75 @@ fn type_golden_hashes() {
         assert_eq!(format!("{:x}", Sha256::digest(preimage.as_bytes())), expected_hash, "{name} fixture");
         assert_eq!(table[name].type_hash, expected_hash, "{name}");
     }
+}
+
+#[test]
+fn payload_enum_layouts_follow_the_tag_and_union_rule() {
+    let table = valid(r#"
+        enum Mode { Idle, Ready }
+        enum Small { Byte(u8), Nothing }
+        enum Reply { Ok(i64), Err(usize), Empty }
+        struct Wide { a: u8, b: u64, c: u16 }
+        enum Job { Waiting, Running(Wide), Failed([u8; 5]) }
+        enum Owned { Empty, Values(Arena<u32>) }
+        enum Linked { End, Next(Handle<Linked>) }
+    "#);
+    let shape = |name: &str| { let t = &table[name]; (t.kind.as_str(), t.size, t.align, t.payload_offset, t.copy) };
+    // A C-like enum keeps its u32 representation.
+    assert_eq!(shape("Mode"), ("enum", 4, 4, None, true));
+    assert!(table["Mode"].fields.is_empty());
+    assert_eq!(shape("Small"), ("payload_enum", 8, 4, Some(4), true));
+    assert_eq!(shape("Reply"), ("payload_enum", 16, 8, Some(8), true));
+    assert_eq!(shape("Job"), ("payload_enum", 32, 8, Some(8), true));
+    assert_eq!(shape("Owned"), ("payload_enum", 48, 8, Some(8), false));
+    assert_eq!(shape("Linked"), ("payload_enum", 12, 4, Some(4), true));
+    let reply = &table["Reply"];
+    assert_eq!(reply.variants, ["Ok", "Err", "Empty"]);
+    let fields: Vec<_> = reply.fields.iter().map(|f| (f.name.as_str(), f.ty.as_str(), f.offset)).collect();
+    assert_eq!(fields, [("Ok", "i64", 8), ("Err", "usize", 8)]);
+
+    // The same declarations in C: a u32 tag and one union member per payload variant.
+    let mut c = String::from(r#"
+        #include "agentlang_rt.h"
+        typedef struct { uint32_t tag; union { uint8_t v0; } payload; } Small;
+        typedef struct { uint32_t tag; union { int64_t v0; size_t v1; } payload; } Reply;
+        typedef struct { uint8_t a; uint64_t b; uint16_t c; } Wide;
+        typedef struct { uint8_t e[5]; } Bytes;
+        typedef struct { uint32_t tag; union { Wide v1; Bytes v2; } payload; } Job;
+        typedef struct { uint32_t tag; union { al_arena_t v1; } payload; } Owned;
+        typedef struct { uint32_t tag; union { al_handle_t v1; } payload; } Linked;
+    "#);
+    for name in ["Small", "Reply", "Job", "Owned", "Linked"] {
+        let t = &table[name];
+        writeln!(c, "_Static_assert(sizeof({name}) == {} && _Alignof({name}) == {}, \"{name}\");", t.size, t.align).unwrap();
+        writeln!(c, "_Static_assert(offsetof({name}, payload) == {}, \"{name} payload\");", t.payload_offset.unwrap()).unwrap();
+    }
+    for compiler in ["gcc", "clang"] {
+        let Ok(mut cc) = Command::new(compiler)
+            .args(["-std=c17", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-fsyntax-only", "-x", "c", "-"])
+            .arg(concat!("-I", env!("CARGO_MANIFEST_DIR"), "/../../../runtime/include"))
+            .stdin(Stdio::piped()).stderr(Stdio::piped()).spawn() else { continue };
+        let input = cc.stdin.take().unwrap().write_all(c.as_bytes());
+        let result = cc.wait_with_output().unwrap();
+        assert!(result.status.success(), "{compiler}: {}", String::from_utf8_lossy(&result.stderr));
+        input.unwrap();
+    }
+
+    // Payloads are value edges: a payload that contains the enum by value has no layout.
+    let (table, diagnostics) = analyze("enum E { A(S), B } struct S { e: E } enum F { A(Option<F>) } enum G { A(str) }");
+    assert_eq!(diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(), ["E_LAYOUT_CYCLE", "E_LAYOUT_CYCLE", "E_STR_NOT_STORABLE"]);
+    assert!(!table.contains_key("E") && !table.contains_key("F") && !table.contains_key("G"));
+}
+
+#[test]
+fn payload_hashes_cover_variant_names_and_payload_types() {
+    let hash = |decl: &str| valid(decl)["E"].type_hash.clone();
+    let base = hash("enum E { A(u8), B }");
+    for other in ["enum E { A(u16), B }", "enum E { A(u8), C }", "enum E { B, A(u8) }", "enum E { A(u8), B(u8) }", "enum E { A, B }"] {
+        assert_ne!(base, hash(other), "{other}");
+    }
+    let s = |fields: &str| valid(&format!("struct S {{ {fields} }} enum E {{ A(S), B(Handle<S>) }}"))["E"].type_hash.clone();
+    assert_ne!(s("x: u8"), s("x: u16"));
 }
 
 #[test]

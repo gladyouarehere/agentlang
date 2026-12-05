@@ -362,7 +362,14 @@ impl<'s> Parser<'s> {
         let mut variants = Vec::new();
         loop {
             let start = self.start_node();
-            let variant = self.ident()?;
+            let name = self.ident()?;
+            let variant = if self.eat(K::LParen) {
+                let payload = *self.ty(1)?;
+                self.expect(K::RParen, ")")?;
+                VariantKind::Payload(Box::new(PayloadVariant { name, payload }))
+            } else {
+                VariantKind::Unit(name)
+            };
             let (variant, comma) = self.comma_node(start, variant);
             variants.push(variant);
             if !comma || self.at(&K::RBrace) { break; }
@@ -824,7 +831,16 @@ impl Parser<'_> {
                 let ty = self.named_type()?;
                 *hash = ty.hash.as_ref().map(|_| self.last.clone());
                 self.expect(K::ColonColon, "::")?;
-                Ok(Pattern::Variant(ty, self.ident()?))
+                let variant = self.ident()?;
+                if !self.eat(K::LParen) { return Ok(Pattern::Variant(ty, variant)); }
+                let binder = if self.eat(K::Underscore) {
+                    None
+                } else {
+                    self.binding = Some(self.span().clone());
+                    Some(self.ident()?)
+                };
+                self.expect(K::RParen, ")")?;
+                Ok(Pattern::VariantPayload(ty, variant, binder))
             }
             K::Some => {
                 self.bump();
@@ -1056,7 +1072,14 @@ impl Parser<'_> {
             let hash_span = hash.as_ref().map(|_| self.last.clone());
             self.expect(K::ColonColon, "::")?;
             let variant = self.ident()?;
-            let mut value = self.value(start, ExprKind::Variant(NamedType { name, hash }, variant), 1)?;
+            let named = NamedType { name, hash };
+            let mut value = if self.eat(K::LParen) {
+                let inner = self.expr(true, 1, depth + 1)?;
+                self.expect(K::RParen, ")")?;
+                self.value(start, ExprKind::VariantPayload(named, variant, inner.expr), inner.depth + 1)?
+            } else {
+                self.value(start, ExprKind::Variant(named, variant), 1)?
+            };
             value.expr.parts = hash_span.map(|span| Box::new(vec![span]));
             Ok(value)
         } else if self.at(&K::LBrace) && (structs || self.looks_like_struct()) {
