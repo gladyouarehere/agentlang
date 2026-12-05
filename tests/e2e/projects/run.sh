@@ -1,0 +1,25 @@
+#!/bin/sh
+# Multi-file project suite (DESIGN.md §10.1): the work queue of examples/work-queue, built from
+# its .alproj and from the hand-written single-file oracle tests/projects/work_queue/expected.al,
+# through the real agentlang CLI and agentlang-host. The scenarios are in projects.py:
+#
+#   oracle_hashes      pinned oracle hashes; `pack` (text and JSON) reproduces expected.al
+#   artifact_parity    canonical IR, hashes, generated C, source and bundle_hash equal for both
+#                      inputs; `build queue.alproj` writes queue.albundle next to the manifest
+#   entry_parity       a project-built and a single-file cell give the oracle's entry results
+#   live_edit          the documented member edit, applied with `apply <id> queue.alproj --base`:
+#                      same process, new behavior, queued jobs kept; stale base refused
+#   trap_site          a trap in the project-built cell reports the canonical-source site
+#   migration_restart  capacity 4 -> 8 with an explicit --migrate file on a --store cell, then
+#                      checkpoint, kill -9 and --restore: migrated queue and head preserved
+#   stale_base         a project edit against an old base leaves head, state and journal alone
+#   malformed_member   an unknown name in one member: authored span (member path, byte offsets,
+#                      Unicode line/col), no packed text, the running cell untouched
+#
+# Every host runs in this suite's private runtime directory and is stopped by common.sh's exit
+# trap. Inputs are copied into the temporary directory; the suite checks they are unchanged.
+. "${E2E_LIB:-../lib}/common.sh"
+e2e_init
+case $AGENTLANG in /*) ;; *) AGENTLANG=$(pwd)/$AGENTLANG ;; esac
+export AGENTLANG
+python3 -IB ./projects.py
