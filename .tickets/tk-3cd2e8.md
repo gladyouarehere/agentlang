@@ -5,7 +5,7 @@ status: open
 priority: medium
 title: Run ordinary project functions during a build and reuse their results in a live program
 created_at: 2026-12-05T17:57:16Z
-updated_at: 2026-12-05T18:11:18Z
+updated_at: 2026-12-05T18:14:06Z
 created_by: release-planning
 tags: compile-time, authoring
 depends_on:
@@ -19,6 +19,9 @@ Possible migration use: derive a field mapping from the old and new schemas whil
 
 Related: tk-df4f0f covers generating registrations from typed command declarations. For design background, see the [compile-time execution example](https://github.com/Ivo-Balbaert/The_Way_to_Jai/blob/main/book/04A_More_info_about_the_compiler.md) and [build example](https://github.com/Ivo-Balbaert/The_Way_to_Jai/blob/main/book/30A_Integrated_build_system.md).
 
+See also tk-41e2a7 for a compile-time field query and a game settings editor example.
+
 ## Log
 - 2026-12-05T17:57:16Z [release-planning] created
 - 2026-12-05T18:11:18Z [agent] updated
+- 2026-12-05T18:14:06Z [agent] updated

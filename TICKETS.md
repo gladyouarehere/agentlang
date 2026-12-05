@@ -43,6 +43,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-ee86bc](.tickets/tk-ee86bc.md) | open | medium | task | Open a Linux window and receive keyboard input |  |
 | [tk-ffbe81](.tickets/tk-ffbe81.md) | open | medium | task | Package a native library for use from agentlang |  |
 | [tk-3cd2e8](.tickets/tk-3cd2e8.md) | open | medium | idea | Run ordinary project functions during a build and reuse their results in a live program |  |
+| [tk-41e2a7](.tickets/tk-41e2a7.md) | open | medium | idea | Inspect declared fields at compile time to generate a typed property editor |  |
 
 ## Closed tickets
 
