@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -119,6 +120,19 @@ def journal_observation(store):
     return observed
 
 
+def raw_journals(store):
+    """The exact NDJSON that survived, read-only by the operator (oracle evidence)."""
+    observed = {}
+    for name, path in (("cell", os.path.join(store, "cell", "journal.ndjson")),
+                       ("control", os.path.join(store, "control", "ledger.ndjson"))):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                observed[name] = f.read()
+        except FileNotFoundError:
+            observed[name] = ""
+    return observed
+
+
 def build_id(path):
     out = subprocess.run(["readelf", "-n", path], check=True, capture_output=True, text=True).stdout
     for line in out.splitlines():
@@ -213,12 +227,13 @@ class RebootDemo:
         os.chown(d.home, *self.parse_ids(args.agent))
         os.chmod(d.home, 0o700)
 
-    def call(self, role, method, params=None, timeout=120):
+    def call_raw(self, role, method, params=None, timeout=120, agent_fd=None):
         d = self.demo
         if role == "agent":
-            fd = d.daemon["agent_end"].fileno()
+            fd = d.daemon["agent_end"].fileno() if agent_fd is None else agent_fd
             argv = [os.path.join(d.kit, "agentlang"), "--json", "managed", "--fd", str(fd), method]
-            env, cwd, pass_fd = d.agent_env(), d.home, fd
+            env, cwd, pass_fd = dict(d.agent_env()), d.home, fd
+            env["AGENT_FD"] = str(fd)
         else:
             argv = [os.path.join(d.bin, "agentlang"), "--json", "operator", "--socket",
                     os.path.join(d.runtime, "operator.sock"), method]
@@ -231,11 +246,17 @@ class RebootDemo:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
-        if proc.returncode != 0:
-            raise Failure(f"{role} {method} exited {proc.returncode}: {out[-1200:]} {err[-400:]}")
-        envelope = json.loads(out)
-        if not envelope.get("ok"):
-            raise Failure(f"{role} {method}: {json.dumps(envelope.get('error'))}")
+        try:
+            envelope = json.loads(out) if out.strip() else None
+        except ValueError:
+            envelope = None
+        return proc.returncode, envelope, err
+
+    def call(self, role, method, params=None, timeout=120):
+        rc, envelope, err = self.call_raw(role, method, params, timeout)
+        if rc != 0 or not envelope or not envelope.get("ok"):
+            detail = json.dumps(envelope.get("error")) if envelope else err[-1200:]
+            raise Failure(f"{role} {method} exited {rc}: {detail}")
         return envelope["result"]
 
     def facts(self):
@@ -325,6 +346,241 @@ class RebootDemo:
         observed["store_journals"] = journal_observation(self.demo.store)
         return observed
 
+    # --- v0.6 unclean cuts (tk-28459a) ------------------------------------------------
+
+    def bind_fixtures(self):
+        """Bind the oracle's marker cell, its ext4 path and its capability-free seed."""
+        sys.path.insert(0, os.path.join(self.src, "tests", "reboot"))
+        import oracle
+        self.exp = oracle.Expectations.load()
+        d = self.demo
+        d.cell = self.exp.cell
+        d.store = os.path.join(d.store_fs, self.exp.cell)
+        self.provision()
+        seed = os.path.join(d.op_dir, "seed.al")
+        tmp = seed + ".new"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(self.exp.source("seed"))
+        os.chmod(tmp, 0o400)
+        os.chown(tmp, *self.parse_ids(self.args.operator))
+        os.replace(tmp, seed)
+        d.seed = seed
+        return d
+
+    def observed(self, boot, op, reply, proposal=None):
+        item = {"boot": boot, "op": op, "reply": reply}
+        if proposal is not None:
+            item["proposal"] = proposal
+        return item
+
+    @staticmethod
+    def outcome(envelope):
+        if envelope is None:
+            return None
+        return envelope["result"] if envelope.get("ok") else envelope["error"]
+
+    def boot_facts(self, boot, observations, journals):
+        d = self.demo
+        uids = {}
+        for who in ("operator", "agent"):
+            proc = d.spawn(who, ["/usr/bin/id", "-u"], env={"PATH": "/usr/bin:/bin"},
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            out, _ = proc.communicate(timeout=10)
+            uids[who] = int(out.strip())
+        return {
+            "boot_id": boot, "uids": uids, "store": findmnt(d.store_fs),
+            "host_sha256": sha256_file(os.path.join(d.bin, "agentlang-host")),
+            "profile_sha256": sha256_file(os.path.join(d.bin, "agentlang-host.profile")),
+            "observations": observations, "journals": journals,
+        }
+
+    def proposal_params(self, role, head):
+        text = self.exp.source(role, head["ir_hash"], head["state_type_hash"])
+        params = {"base_commit": head["commit_id"], "base_ir_hash": head["ir_hash"], "source": text}
+        return params, self.exp.proposal_id(role, head["commit_id"], head["ir_hash"],
+                                            head["state_type_hash"])
+
+    def lost_submit(self, params):
+        """Send one real submit, discard exactly its reply, keep the daemon and stream."""
+        d = self.demo
+        cli_end, proxy = socket.socketpair()
+        fd = cli_end.fileno()
+        env = dict(d.agent_env())
+        env["AGENT_FD"] = str(fd)
+        proc = d.spawn("agent", [os.path.join(d.kit, "agentlang"), "--json", "managed",
+                                 "--fd", str(fd), "submit"],
+                       pass_fd=fd, env=env, cwd=d.home, stdin=subprocess.PIPE,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        cli_end.close()
+        daemon = d.daemon["agent_end"]
+        requests, replies = proxy.makefile("rb"), daemon.makefile("rb")
+        try:
+            proc.stdin.write(json.dumps(params))
+            proc.stdin.close()
+            while True:
+                request = requests.readline()
+                if not request:
+                    raise Failure("the agent client closed before submitting")
+                daemon.sendall(request)
+                reply = replies.readline()
+                if not reply:
+                    raise Failure("the daemon closed before answering")
+                if json.loads(request).get("method") == "submit":
+                    break  # the only lost reply
+                proxy.sendall(reply)
+            proxy.shutdown(socket.SHUT_WR)
+        finally:
+            requests.close()
+            replies.close()
+            proxy.close()
+        out, err = proc.communicate(timeout=120)
+        try:
+            envelope = json.loads(out) if out.strip() else None
+        except ValueError:
+            envelope = None
+        return proc.returncode, envelope, err
+
+    def wait_commit(self, proposal_id, timeout=120):
+        path = os.path.join(self.demo.store, "cell", "journal.ndjson")
+        note = "managed:" + proposal_id
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    for line in f:
+                        if not line.endswith("\n"):
+                            continue
+                        try:
+                            row = json.loads(line)
+                        except ValueError:
+                            continue
+                        if row.get("note") == note:
+                            return row
+            except FileNotFoundError:
+                pass
+            time.sleep(0.02)
+        raise Failure(f"no published commit for managed:{proposal_id}")
+
+    def seed_unclean(self, case, hold):
+        """One seed boot: act, record causal observations, and hold for the external cut."""
+        d = self.bind_fixtures()
+        self.demo.probe_sandbox()
+        self.demo.start_daemon(initial=True)
+        boot = open("/proc/sys/kernel/random/boot_id").read().strip()
+        observations = []
+        head = self.call("agent", "inspect")
+        source = self.call("agent", "source")
+        state = self.call("agent", "state")
+        observations += [self.observed(boot, "inspect", head),
+                         self.observed(boot, "source", source),
+                         self.observed(boot, "state", state)]
+        if case != "unclean_never_sent":
+            verify, repair_id = self.proposal_params("repair", head)
+            observations.append(self.observed(boot, "verify",
+                                              self.call("agent", "verify", verify), "repair"))
+            submit = dict(verify, nonce=self.exp.nonce("repair"))
+            if case == "unclean_lost_reply":
+                rc, envelope, err = self.lost_submit(submit)
+                error = self.outcome(envelope)
+                if rc != 3 or not error or error.get("code") != "E_TRANSPORT" \
+                        or error.get("details", {}).get("proposal_id") != repair_id:
+                    raise Failure(f"the submit reply was not lost as required ({rc}): {envelope} {err[-400:]}")
+                observations.append(self.observed(boot, "submit", error, "repair"))
+                self.wait_commit(repair_id)
+            else:
+                observations.append(self.observed(boot, "submit",
+                                                  self.call("agent", "submit", submit), "repair"))
+            repaired = self.call("agent", "inspect")
+            observations += [self.observed(boot, "inspect", repaired),
+                             self.observed(boot, "state", self.call("agent", "state"))]
+            if case == "unclean_pending":
+                verify, capability_id = self.proposal_params("capability", repaired)
+                rc, envelope, err = self.call_raw("agent", "proposal", {"proposal_id": capability_id})
+                unknown = self.outcome(envelope)
+                if rc != 4 or not unknown or unknown.get("details", {}).get("reason") != "unknown_proposal":
+                    raise Failure(f"the capability was not unknown before submit ({rc}): {envelope} {err[-400:]}")
+                observations.append(self.observed(boot, "proposal", unknown, "capability"))
+                observations.append(self.observed(boot, "verify",
+                                                  self.call("agent", "verify", verify), "capability"))
+                receipt = self.call("agent", "submit",
+                                    dict(verify, nonce=self.exp.nonce("capability")))
+                observations.append(self.observed(boot, "submit", receipt, "capability"))
+                observations.append(self.observed(boot, "inspect", self.call("agent", "inspect")))
+                observations.append(self.observed(boot, "checkpoint",
+                                                  self.call("operator", "checkpoint")))
+        result = self.boot_facts(boot, observations, raw_journals(d.store))
+        if hold:
+            print(json.dumps({"ok": True, "result": result}, sort_keys=True), flush=True)
+            while True:
+                time.sleep(60)
+        return result
+
+    def reopen_unclean(self, case):
+        """One reopen boot: capture the surviving prefix first, then query before mutating."""
+        d = self.bind_fixtures()
+        prior = raw_journals(d.store)
+        self.demo.probe_sandbox()
+        root = self.root_commit(prior["cell"])
+        repair_id = self.exp.proposal_id("repair", root["seq"], root["ir_hash"],
+                                         root["state_type_hash"])
+        repair = self.commit_with_note(prior["cell"], repair_id)
+        cap_base = repair or root
+        capability_id = self.exp.proposal_id("capability", cap_base["seq"], cap_base["ir_hash"],
+                                             cap_base["state_type_hash"])
+        unsent_id = self.exp.proposal_id("unsent", root["seq"], root["ir_hash"],
+                                         root["state_type_hash"])
+        self.demo.start_daemon(initial=False)
+        boot = open("/proc/sys/kernel/random/boot_id").read().strip()
+        observations = []
+        head = self.call("agent", "inspect")
+        observations += [self.observed(boot, "inspect", head),
+                         self.observed(boot, "source", self.call("agent", "source")),
+                         self.observed(boot, "state", self.call("agent", "state"))]
+        for role, pid in (("repair", repair_id), ("capability", capability_id),
+                          ("unsent", unsent_id)):
+            if role == "capability" and case != "unclean_pending":
+                continue
+            if role == "repair" and case == "unclean_never_sent":
+                continue
+            if role == "unsent" and case != "unclean_never_sent":
+                continue
+            rc, envelope, err = self.call_raw("agent", "proposal", {"proposal_id": pid})
+            reply = self.outcome(envelope)
+            if reply is None:
+                raise Failure(f"proposal {role} query returned nothing: {err[-400:]}")
+            observations.append(self.observed(boot, "proposal", reply, role))
+        self.demo.stop_daemon()
+        result = self.boot_facts(boot, observations, raw_journals(d.store))
+        result["prior"] = prior
+        return result
+
+    @staticmethod
+    def rows(raw):
+        rows = []
+        for line in raw.split("\n"):
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue  # a torn tail is not evidence
+            if isinstance(row, dict):
+                rows.append(row)
+        return rows
+
+    def root_commit(self, raw):
+        for row in self.rows(raw):
+            if row.get("type") == "commit" and row.get("parent") is None:
+                return row
+        raise Failure("the surviving cell journal has no root commit")
+
+    def commit_with_note(self, raw, proposal_id):
+        note = "managed:" + proposal_id
+        for row in self.rows(raw):
+            if row.get("type") == "commit" and row.get("note") == note:
+                return row
+        return None
+
 
 def inside(argv):
     """Run after the user/mount namespace re-exec, with the operator+agent UID map."""
@@ -335,14 +591,21 @@ def inside(argv):
     p.add_argument("--bin-dir", required=True)
     p.add_argument("--operator", required=True)
     p.add_argument("--agent", required=True)
-    p.add_argument("mode", choices=["bootstrap", "reopen"])
+    p.add_argument("mode", choices=["bootstrap", "reopen", "unclean-seed", "unclean-reopen"])
     p.add_argument("--expect-json", default="{}")
     p.add_argument("--hold", action="store_true")
     args = p.parse_args(argv)
     try:
         demo = RebootDemo(args)
-        result = demo.bootstrap() if args.mode == "bootstrap" else \
-            demo.reopen(json.loads(args.expect_json), args.hold)
+        expect = json.loads(args.expect_json)
+        if args.mode == "bootstrap":
+            result = demo.bootstrap()
+        elif args.mode == "reopen":
+            result = demo.reopen(expect, args.hold)
+        elif args.mode == "unclean-seed":
+            result = demo.seed_unclean(expect["case"], args.hold)
+        else:
+            result = demo.reopen_unclean(expect["case"])
     except Exception as e:
         error = {"ok": False, "error": str(e)}
         if os.environ.get("AGENTLANG_REBOOT_DEBUG") == "1":
@@ -383,7 +646,7 @@ def main(argv=None):
     p.add_argument("--work", required=True)
     p.add_argument("--host", required=True)
     p.add_argument("--bin-dir", required=True)
-    p.add_argument("mode", choices=["bootstrap", "reopen"])
+    p.add_argument("mode", choices=["bootstrap", "reopen", "unclean-seed", "unclean-reopen"])
     p.add_argument("--expect-json", default="{}")
     p.add_argument("--hold", action="store_true")
     args = p.parse_args(argv)
