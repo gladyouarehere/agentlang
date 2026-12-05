@@ -1002,7 +1002,11 @@ impl Parser<'_> {
         let mut focus = None;
         let kind = if self.eat(K::Semicolon) {
             focus = Some(Box::new(self.span().clone()));
-            ExprKind::Repeat(first.expr, self.integer()?)
+            if self.eat(K::Underscore) {
+                ExprKind::ContextRepeat(first.expr)
+            } else {
+                ExprKind::Repeat(first.expr, self.integer()?)
+            }
         } else {
             let mut elems = vec![*first.expr];
             while self.eat(K::Comma) && !self.at(&K::RBracket) {

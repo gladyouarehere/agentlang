@@ -653,6 +653,11 @@ impl<'a> Formatter<'a> {
                 self.integer(len);
                 self.text("]");
             }
+            ExprKind::ContextRepeat(value) => {
+                self.text("[");
+                self.expr(value, 0, false);
+                self.text("; _]");
+            }
             ExprKind::Cast {
                 truncate,
                 ty,

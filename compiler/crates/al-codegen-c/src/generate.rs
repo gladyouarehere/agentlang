@@ -67,11 +67,17 @@ pub(crate) fn internal(message: impl Into<String>) -> CodegenError {
 pub fn canonical_program(ir: &ProgramIr, platform: &Platform) -> Result<(ProgramIr, String), CodegenError> {
     let bytes = al_ir::emit(ir).map_err(|e| internal(format!("cannot encode the IR: {e}")))?;
     let mut canon = al_ir::parse(&bytes).map_err(|e| internal(format!("cannot decode the IR: {e}")))?;
+    let recorded = canon.expression_types.clone();
     let errors: Vec<_> = check_program(&mut canon, platform, &Options { warnings: false })
         .into_iter().filter(|d| d.severity == Severity::Error).collect();
     if let Some(first) = errors.first() {
         return Err(CodegenError::new("E_INTERNAL", "code generation requires a verified program",
             json!({"code": first.code, "message": first.message, "line": first.span.line, "col": first.span.col})));
+    }
+    // A recorded slot the checker does not derive (e.g. the extent of `[e; _]`) is never repaired silently.
+    if let Some(slot) = recorded.iter().zip(&canon.expression_types).position(|(r, c)| r != c) {
+        return Err(CodegenError::new("E_INTERNAL", "the IR's expression types disagree with the verified program",
+            json!({"slot": slot, "recorded": recorded[slot], "checked": canon.expression_types[slot]})));
     }
     let source = al_syntax::fmt_program(&canon.ast);
     Ok((canon, source))
