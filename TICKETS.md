@@ -11,6 +11,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-18cbf9](.tickets/tk-18cbf9.md) | open | high | task | Store, build and search UTF-8 strings |  |
 | [tk-544f6c](.tickets/tk-544f6c.md) | open | high | task | Play and change a game while it runs |  |
 | [tk-dd9165](.tickets/tk-dd9165.md) | open | high | task | Change a running HTTP service under traffic |  |
+| [tk-4aec06](.tickets/tk-4aec06.md) | open | high | bug | bench&#95;host.c does not build after the al&#95;platform&#95;resolve signature change (tk-5a6d09) |  |
 | [tk-01c8e4](.tickets/tk-01c8e4.md) | open | medium | task | Remove a measured bottleneck from a 1.0 workload |  |
 | [tk-0da902](.tickets/tk-0da902.md) | open | medium | task | Wait for Linux I/O between cell invocations |  |
 | [tk-11ee88](.tickets/tk-11ee88.md) | open | medium | task | Measure the speed of real Linux applications |  |
@@ -20,7 +21,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-469599](.tickets/tk-469599.md) | open | medium | task | Launch a child process with arguments and pipes |  |
 | [tk-4efdc1](.tickets/tk-4efdc1.md) | open | medium | task | Pass callable values with owned captured data |  |
 | [tk-556bd6](.tickets/tk-556bd6.md) | open | medium | task | Look up text keys in maps and sets |  |
-| [tk-62c2b7](.tickets/tk-62c2b7.md) | open | medium | task | Read command-line arguments and return an exit status |  |
 | [tk-64cf92](.tickets/tk-64cf92.md) | open | medium | task | Qualify the Linux language 1.0 release |  |
 | [tk-68832a](.tickets/tk-68832a.md) | open | medium | task | Import named libraries across local projects |  |
 | [tk-7e3303](.tickets/tk-7e3303.md) | open | medium | task | Accept and serve multiple loopback TCP clients |  |
@@ -247,6 +247,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-29800d](.tickets/tk-29800d.md) | cancelled | medium | task | Implement symbolic list and tree processing |  |
 | [tk-46b6af](.tickets/tk-46b6af.md) | done | medium | task | Locate and correct a source error from the terminal |  |
 | [tk-5a6d09](.tickets/tk-5a6d09.md) | done | medium | task | Read stdin and write binary-safe stdout and stderr |  |
+| [tk-62c2b7](.tickets/tk-62c2b7.md) | done | medium | task | Read command-line arguments and return an exit status |  |
 | [tk-89bcd8](.tickets/tk-89bcd8.md) | cancelled | medium | task | Close the Common Lisp application capability matrix |  |
 | [tk-ae7737](.tickets/tk-ae7737.md) | cancelled | medium | task | Establish an executable Common Lisp comparison corpus |  |
 | [tk-daf635](.tickets/tk-daf635.md) | cancelled | medium | task | Support extensible generic dispatch in live programs |  |
