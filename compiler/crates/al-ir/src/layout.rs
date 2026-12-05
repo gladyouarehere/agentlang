@@ -59,6 +59,8 @@ struct Edge<'a> {
 enum Shape<'a> {
     Struct(Vec<(&'a str, Edge<'a>)>),
     Enum(&'a [Variant]),
+    /// An enum with at least one payload variant (§10.6.2); payloads are value edges.
+    PayloadEnum(Vec<(&'a str, Option<Edge<'a>>)>),
     Array(Edge<'a>, u32),
     Option(Edge<'a>),
     Handle(Edge<'a>),
@@ -70,6 +72,7 @@ impl<'a> Shape<'a> {
         match self {
             Self::Struct(fields) => fields.get(index).map(|(_, ty)| ty),
             Self::Array(elem, _) | Self::Option(elem) | Self::Arena(elem) if index == 0 => Some(elem),
+            Self::PayloadEnum(variants) => variants.iter().filter_map(|(_, edge)| edge.as_ref()).nth(index),
             _ => None,
         }
     }
@@ -97,8 +100,36 @@ impl<'a> Shape<'a> {
                 }
                 Self::Enum(variants) => {
                     let mut layout = TypeLayout::new(name, "enum", 4, 4, true);
-                    layout.variants = variants.iter().map(|variant| variant.kind.clone()).collect();
+                    layout.variants = variants.iter().map(|variant| variant.kind.name().to_string()).collect();
                     let preimage = json!({"agentlang": "type/v1", "kind": "enum", "name": name, "variants": layout.variants});
+                    (layout, preimage)
+                }
+                Self::PayloadEnum(variants) => {
+                    // Tag `u32` at 0; every payload starts at the common `payload_offset`.
+                    let (mut align, mut size, mut copy) = (4, 0, true);
+                    let mut payloads = Vec::with_capacity(variants.len());
+                    for (_, edge) in variants {
+                        let Some(edge) = edge else { payloads.push(None); continue };
+                        let Some(ty) = table.get(&edge.name) else { return Ok(None) };
+                        align = align.max(ty.align);
+                        size = size.max(ty.size);
+                        copy &= ty.copy;
+                        payloads.push(Some((edge.name.clone(), ty)));
+                    }
+                    let payload_offset = align_up(4, align).ok_or_else(overflow)?;
+                    let total = payload_offset.checked_add(size).and_then(|end| align_up(end, align)).ok_or_else(overflow)?;
+                    let mut layout = TypeLayout::new(name, "payload_enum", total, align, copy);
+                    layout.payload_offset = Some(payload_offset);
+                    let mut preimage_variants = Vec::with_capacity(variants.len());
+                    for ((variant, _), payload) in variants.iter().zip(&payloads) {
+                        layout.variants.push((*variant).into());
+                        if let Some((ty_name, _)) = payload {
+                            layout.fields.push(FieldLayout { name: (*variant).into(), ty: ty_name.clone(), offset: payload_offset });
+                        }
+                        preimage_variants.push(json!({"name": variant, "payload": payload.as_ref().map(|(_, ty)| &ty.type_hash)}));
+                    }
+                    let preimage = json!({"agentlang": "type/v1", "kind": "payload_enum", "name": name, "copy": copy,
+                        "size": total, "align": align, "payload_offset": payload_offset, "variants": preimage_variants});
                     (layout, preimage)
                 }
                 Self::Handle(elem) => {
@@ -290,14 +321,24 @@ impl<'a> Graph<'a> {
     fn enumeration(&mut self, decl: &'a EnumDecl, span: &'a Span) {
         let mut seen = BTreeSet::new();
         let mut valid = true;
+        let mut payloads = Vec::with_capacity(decl.variants.len());
         for variant in &decl.variants {
-            if !seen.insert(&variant.kind) {
-                self.report("E_DUPLICATE_DEF", &variant.span, format!("Duplicate variant {} in {}", variant.kind, decl.name));
+            let name = variant.kind.name();
+            if !seen.insert(name) {
+                self.report("E_DUPLICATE_DEF", &variant.span, format!("Duplicate variant {name} in {}", decl.name));
                 valid = false;
+            }
+            match variant.kind.payload() {
+                None => payloads.push((name, None)),
+                Some(ty) => match self.ty(ty) {
+                    Some(edge) => payloads.push((name, Some(edge))),
+                    None => valid = false,
+                },
             }
         }
         if valid {
-            self.nodes.entry(decl.name.clone()).or_insert((Shape::Enum(&decl.variants), span));
+            let shape = if payloads.iter().any(|(_, edge)| edge.is_some()) { Shape::PayloadEnum(payloads) } else { Shape::Enum(&decl.variants) };
+            self.nodes.entry(decl.name.clone()).or_insert((shape, span));
         }
     }
 

@@ -290,6 +290,7 @@ fn validate_layout_kind(ty: &ManifestType) -> Result<(), String> {
     let (fields, variants, elem, count, payload) = match ty.kind.as_str() {
         "struct" => (true, false, false, false, false),
         "enum" => (false, true, false, false, false),
+        "payload_enum" => (true, true, false, false, true),
         "array" => (false, false, true, true, false),
         "option" => (false, false, true, false, true),
         "handle" | "arena" => (false, false, true, false, false),
@@ -302,6 +303,17 @@ fn validate_layout_kind(ty: &ManifestType) -> Result<(), String> {
         || ty.size == 0 || !ty.align.is_power_of_two() || ty.size % ty.align != 0
     {
         return Err(format!("invalid {} layout for {}", ty.kind, ty.name));
+    }
+    // One field per payload variant, in variant order, each at the common payload offset (§10.6.2).
+    if ty.kind == "payload_enum" {
+        let mut names = ty.variants.iter();
+        let ordered = ty.fields.iter().all(|f| names.any(|v| *v == f.name));
+        let unique = ty.variants.iter().enumerate().all(|(i, v)| !ty.variants[..i].contains(v));
+        if !ordered || !unique || ty.payload_offset.is_none_or(|at| at < 4)
+            || ty.fields.iter().any(|f| Some(f.offset) != ty.payload_offset)
+        {
+            return Err(format!("invalid {} layout for {}", ty.kind, ty.name));
+        }
     }
     Ok(())
 }

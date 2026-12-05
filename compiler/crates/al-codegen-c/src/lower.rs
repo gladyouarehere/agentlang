@@ -604,6 +604,10 @@ impl<'p, 'a> FnLower<'p, 'a> {
         let site = self.site_what(&s.span, self.header(s, body_start));
         let layout = self.ct().layout(&ty);
         let option = layout.kind == "option";
+        let tagged = option || layout.kind == "payload_enum";
+        // A consuming match owns the scrutinee value `v` (DESIGN.md §10.6.2): an arm that does not
+        // bind an owned payload destroys it when the arm begins; a binder takes the payload over.
+        let consumed = self.drops.consumed.contains(&s.span.start) && !self.ct().is_copy(&ty);
         // Every valid discriminant gets a case; anything else is TRAP_INVALID_STATE.
         let all: Vec<(u32, String)> = if option {
             vec![(1, "Some".into()), (0, "None".into())]
@@ -611,12 +615,12 @@ impl<'p, 'a> FnLower<'p, 'a> {
             layout.variants.iter().enumerate().map(|(i, v)| (i as u32, v.clone())).collect()
         };
         let mut covered: Vec<bool> = vec![false; all.len()];
-        let scrutinee = if option { format!("{v}.tag") } else { v.clone() };
+        let scrutinee = if tagged { format!("{v}.tag") } else { v.clone() };
         self.open(&format!("switch ({scrutinee}) {{"));
         for arm in arms {
             let (pattern, body) = &arm.kind;
             let wanted: Vec<usize> = match pattern {
-                Pattern::Variant(_, name) => all.iter().position(|(_, n)| n == name).into_iter().collect(),
+                Pattern::Variant(_, name) | Pattern::VariantPayload(_, name, _) => all.iter().position(|(_, n)| n == name).into_iter().collect(),
                 Pattern::Some(_) => vec![0],
                 Pattern::None => vec![1],
                 Pattern::Wildcard => (0..all.len()).filter(|i| !covered[*i]).collect(),
@@ -632,6 +636,19 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 let c = self.c_ty(&elem);
                 self.line(&format!("{c} {} = {v}.value;", names::local(x)));
                 self.bind(x, names::local(x), &elem);
+            }
+            let mut owns_payload = false;
+            if let Pattern::VariantPayload(_, name, Some(x)) = pattern {
+                let (index, payload) = self.ct().variant(&ty, name);
+                let Some(payload) = payload else { self.prog.fail(format!("{name} has no payload in {}", self.func)); return };
+                owns_payload = !self.ct().is_copy(payload);
+                let c = self.c_ty(payload);
+                self.line(&format!("{c} {} = {v}.payload.v{index};", names::local(x)));
+                self.bind(x, names::local(x), payload);
+            }
+            if consumed && !owns_payload {
+                let stmt = self.ct().drop_stmt(&ty, &v);
+                self.line(&stmt);
             }
             self.block_body(body);
             self.scopes.pop();
@@ -855,12 +872,12 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 Some(v) => v,
                 None => { self.prog.fail("a void call used as a value".into()); "0".into() }
             },
-            ExprKind::Variant(_, v) => {
+            ExprKind::Variant(_, v) if !self.ct().is_aggregate(&ty) => {
                 let layout = self.ct().layout(&ty);
                 let index = layout.variants.iter().position(|x| x == v).unwrap_or(0);
                 names::int_const("u32", index as i128).unwrap()
             }
-            ExprKind::Struct { .. } | ExprKind::Array(_) | ExprKind::Repeat(..) | ExprKind::ContextRepeat(_) | ExprKind::Some(_) | ExprKind::None => {
+            ExprKind::Variant(..) | ExprKind::VariantPayload(..) | ExprKind::Struct { .. } | ExprKind::Array(_) | ExprKind::Repeat(..) | ExprKind::ContextRepeat(_) | ExprKind::Some(_) | ExprKind::None => {
                 let t = self.decl_temp(&ty);
                 self.build(e, &t);
                 t
@@ -951,6 +968,21 @@ impl<'p, 'a> FnLower<'p, 'a> {
             ExprKind::Some(inner) => {
                 self.line(&format!("{dest}.tag = 1;"));
                 self.build(inner, &format!("{dest}.value"));
+            }
+            // A payload enum: zeroed, so inactive payload bytes are deterministic, then the payload
+            // of the variant is built in place and the tag written (DESIGN.md §10.6.2).
+            ExprKind::Variant(_, v) if self.ct().is_aggregate(&ty) => {
+                let (index, _) = self.ct().variant(&ty, v);
+                let c = self.c_ty(&ty);
+                self.line(&format!("{dest} = ({c}){{0}};"));
+                self.line(&format!("{dest}.tag = {};", names::int_const("u32", i128::from(index)).unwrap()));
+            }
+            ExprKind::VariantPayload(_, v, inner) => {
+                let (index, _) = self.ct().variant(&ty, v);
+                let c = self.c_ty(&ty);
+                self.line(&format!("{dest} = ({c}){{0}};"));
+                self.build(inner, &format!("{dest}.payload.v{index}"));
+                self.line(&format!("{dest}.tag = {};", names::int_const("u32", i128::from(index)).unwrap()));
             }
             ExprKind::None => {
                 let c = self.c_ty(&ty);

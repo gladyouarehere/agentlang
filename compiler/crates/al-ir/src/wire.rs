@@ -161,13 +161,13 @@ fn validate_types(ast: &Program, slots: &[Option<String>]) -> Result<(), String>
             }
             return;
         }
-        use ExprKind::{Array, Bool, Call, Cast, None as NoneExpr, Repeat, Some as SomeExpr, String, Struct, Variant};
+        use ExprKind::{Array, Bool, Call, Cast, None as NoneExpr, Repeat, Some as SomeExpr, String, Struct, Variant, VariantPayload};
         let valid = match &expr.kind {
             Bool(_) => ty == "bool",
             String(_) => ty == "str",
             Cast { ty: target, .. } => ty == type_name(target),
             Struct { name, .. } => name == ty,
-            Variant(named, _) => named.hash.as_ref().map_or_else(
+            Variant(named, _) | VariantPayload(named, ..) => named.hash.as_ref().map_or_else(
                 || named.name == ty,
                 |hash| ty.strip_prefix(&named.name).and_then(|t| t.strip_prefix('#')) == Some(hash.as_str()),
             ),
@@ -547,7 +547,7 @@ fn semantic_node(value: &mut Value, types: &TypeTable) -> Result<(), String> {
                 let name: QName = serde_json::from_value(callee.take()).map_err(|e| e.to_string())?;
                 *callee = qname(&name).into();
             }
-            Some("variant") => {
+            Some("variant" | "variant_payload") => {
                 let old = &mut node.get_mut("value").ok_or("missing variant arguments")?[0];
                 let name: NamedType = serde_json::from_value(old.take()).map_err(|e| e.to_string())?;
                 *old = named_hash(types, &name)?.into();

@@ -103,7 +103,7 @@ pub(crate) fn respell(spelling: &str, mut name: impl FnMut(&str, Option<&str>) -
     out
 }
 
-fn named(t: &TypeLayout) -> bool { matches!(t.kind.as_str(), "struct" | "enum") }
+fn named(t: &TypeLayout) -> bool { matches!(t.kind.as_str(), "struct" | "enum" | "payload_enum") }
 
 /// The C type key of the base-program named type `name` with full hash `hash`: the new program's
 /// type of that name if it has the same full hash, otherwise `Name#<full hash>`.
@@ -198,6 +198,10 @@ impl TypeSpace {
                     offset("tag", 0, ".tag");
                     offset("value", t.payload_offset.unwrap_or(0), ".value");
                 }
+                "payload_enum" => {
+                    offset("tag", 0, ".tag");
+                    offset("payload", t.payload_offset.unwrap_or(0), ".payload");
+                }
                 _ => {}
             }
         }
@@ -276,7 +280,7 @@ impl<'s, 'p, 'a> Emitter<'s, 'p, 'a> {
     fn old_label(&self, n: usize) -> String {
         let s = &self.part.plan.plan[n];
         respell(&s.from_type, |ident, _| match self.part.base.types.get(ident) {
-            Some(t) if matches!(t.kind.as_str(), "struct" | "enum") => format!("{ident}#{}", &t.type_hash[..8]),
+            Some(t) if named(t) => format!("{ident}#{}", &t.type_hash[..8]),
             _ => ident.into(),
         })
     }
@@ -341,6 +345,28 @@ impl<'s, 'p, 'a> Emitter<'s, 'p, 'a> {
                     let m = names::field(&f.name);
                     writeln!(b, "    {conv}(ctx, &old->{m}, &out->{m});").unwrap();
                 }
+            }
+            MigrationKind::DerivedEnum if new_layout.is_some_and(|t| t.kind == "payload_enum") => {
+                // Variants map by name; the active payload is converted by its plan entry (§10.6.2).
+                let (Some(a), Some(t)) = (old_layout, new_layout) else { return Err(shape("enum")) };
+                let site = self.site(n);
+                let tagged = a.kind == "payload_enum";
+                writeln!(b, "    *out = ({new_c}){{0}};\n    switch ({}) {{", if tagged { "old->tag" } else { "*old" }).unwrap();
+                for (i, v) in a.variants.iter().enumerate() {
+                    let to = t.variants.iter().position(|x| x == v).ok_or_else(|| shape("enum variant"))?;
+                    let tag = names::int_const("u32", to as i128).unwrap();
+                    let from = a.fields.iter().find(|f| tagged && f.name == *v);
+                    let into = t.fields.iter().find(|f| f.name == *v);
+                    match (from, into) {
+                        (None, None) => writeln!(b, "    case {i}u: out->tag = {tag}; break; /* {v} */").unwrap(),
+                        (Some(from), Some(into)) => {
+                            let conv = self.child(&from.ty, &into.ty);
+                            writeln!(b, "    case {i}u: /* {v} */\n        {conv}(ctx, &old->payload.v{i}, &out->payload.v{to});\n        out->tag = {tag};\n        break;").unwrap();
+                        }
+                        _ => return Err(shape("enum payload")),
+                    }
+                }
+                writeln!(b, "    default: al_trap(ctx, AL_TRAP_INVALID_STATE, {site}u);\n    }}").unwrap();
             }
             MigrationKind::DerivedEnum => {
                 let (Some(a), Some(t)) = (old_layout, new_layout) else { return Err(shape("enum")) };
@@ -412,6 +438,18 @@ impl<'s, 'p, 'a> Emitter<'s, 'p, 'a> {
                     writeln!(b, "    {g}(ctx, &old->{m}, &out->{m});").unwrap();
                 }
             },
+            "payload_enum" => {
+                // Deep-copy the active payload only; a Copy payload or a unit variant is assigned.
+                let site = self.site(n);
+                b.push_str("    switch (old->tag) {\n");
+                for (i, f) in ct.payload_members(t) {
+                    if ct.is_copy(&f.ty) { continue; }
+                    let g = self.clone_fn(&f.ty, n);
+                    writeln!(b, "    case {i}u:\n        *out = ({c}){{0}};\n        {g}(ctx, &old->payload.v{i}, &out->payload.v{i});\n        out->tag = old->tag;\n        break;").unwrap();
+                }
+                let count = t.variants.len();
+                writeln!(b, "    default:\n        if (!(old->tag < {count}u)) al_trap(ctx, AL_TRAP_INVALID_STATE, {site}u);\n        *out = *old;\n    }}").unwrap();
+            }
             "array" => {
                 let g = self.clone_fn(ct.elem(key), n);
                 let count = t.count.unwrap_or(0);

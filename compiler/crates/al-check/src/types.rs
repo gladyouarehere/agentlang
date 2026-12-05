@@ -94,6 +94,8 @@ pub(crate) struct Callee {
 pub(crate) struct Model {
     pub structs: BTreeMap<String, Vec<(String, Ty)>>,
     pub enums: BTreeMap<String, Vec<String>>,
+    /// The payload types of the payload variants of each payload enum (§10.6.2).
+    pub payloads: BTreeMap<String, BTreeMap<String, Ty>>,
     pub functions: BTreeMap<String, Callee>,
     pub state: Option<Ty>,
     pub types: TypeTable,
@@ -103,13 +105,13 @@ pub(crate) struct Model {
 
 impl Model {
     pub(crate) fn new(ir: &ProgramIr, old: bool) -> Self {
-        let mut model = Model { structs: BTreeMap::new(), enums: BTreeMap::new(), functions: BTreeMap::new(),
+        let mut model = Model { structs: BTreeMap::new(), enums: BTreeMap::new(), payloads: BTreeMap::new(), functions: BTreeMap::new(),
             state: None, types: ir.types.clone(), old };
         let FileKind::Program(items) = &ir.ast.kind else { return model };
         for item in items {
             match &item.kind {
-                ItemKind::Enum(e) if model.kind(&e.name) == Some("enum") => {
-                    model.enums.entry(e.name.clone()).or_insert_with(|| e.variants.iter().map(|v| v.kind.clone()).collect());
+                ItemKind::Enum(e) if matches!(model.kind(&e.name), Some("enum" | "payload_enum")) => {
+                    model.enums.entry(e.name.clone()).or_insert_with(|| e.variants.iter().map(|v| v.kind.name().to_string()).collect());
                 }
                 _ => {}
             }
@@ -119,6 +121,10 @@ impl Model {
                 ItemKind::Struct(s) if model.kind(&s.name) == Some("struct") && !model.structs.contains_key(&s.name) => {
                     let fields = s.fields.iter().map(|f| (f.kind.0.clone(), model.resolve(&f.kind.1))).collect();
                     model.structs.insert(s.name.clone(), fields);
+                }
+                ItemKind::Enum(e) if model.kind(&e.name) == Some("payload_enum") && !model.payloads.contains_key(&e.name) => {
+                    let payloads = e.variants.iter().filter_map(|v| Some((v.kind.name().to_string(), model.resolve(v.kind.payload()?)))).collect();
+                    model.payloads.insert(e.name.clone(), payloads);
                 }
                 ItemKind::Function(f) => model.declare(&f.signature),
                 ItemKind::Extern(e) => model.declare(&e.signature),
@@ -149,7 +155,7 @@ impl Model {
 
     /// A struct or enum of this program by name, or poison.
     pub(crate) fn named(&self, name: &str) -> Ty {
-        if self.structs.contains_key(name) || self.enums.contains_key(name) || matches!(self.kind(name), Some("struct" | "enum")) {
+        if self.structs.contains_key(name) || self.enums.contains_key(name) || matches!(self.kind(name), Some("struct" | "enum" | "payload_enum")) {
             let old = self.old.then(|| self.types[name].type_hash.clone());
             Ty::Named { name: name.into(), old }
         } else {
@@ -189,9 +195,21 @@ impl Model {
         }
     }
 
+    /// A C-like or payload enum: a `match` scrutinee.
     pub(crate) fn is_enum(&self, ty: &Ty) -> bool {
         matches!(ty, Ty::Named { name, .. } if self.enums.contains_key(name))
     }
+
+    /// An enum with at least one payload variant (§10.6.2).
+    pub(crate) fn is_payload_enum(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Named { name, .. } if self.payloads.contains_key(name))
+    }
+
+    /// A C-like enum: comparable with `==` and convertible to and from `u32`.
+    pub(crate) fn is_c_enum(&self, ty: &Ty) -> bool { self.is_enum(ty) && !self.is_payload_enum(ty) }
+
+    /// The declared payload type of a variant of an enum, `None` for a unit variant.
+    pub(crate) fn payload(&self, name: &str, variant: &str) -> Option<&Ty> { self.payloads.get(name)?.get(variant) }
 
 }
 

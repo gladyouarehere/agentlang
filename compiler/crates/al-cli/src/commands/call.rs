@@ -109,6 +109,21 @@ fn literal(types: &TypeTable, ty: &str, v: &RawValue, out: &mut String) -> Optio
             if !t.variants.contains(&variant) { return None; }
             write!(out, "{ty}::{variant}").ok()?;
         }
+        // A unit variant is its name; a payload variant `{"V": v}` names exactly one payload variant (§10.6.2).
+        "payload_enum" => match serde_json::from_str::<String>(v.get()) {
+            Ok(variant) => {
+                if !t.variants.contains(&variant) || t.fields.iter().any(|f| f.name == variant) { return None; }
+                write!(out, "{ty}::{variant}").ok()?;
+            }
+            Err(_) => {
+                let fields = fields(v)?;
+                let [(variant, payload)] = <[_; 1]>::try_from(fields.into_iter().collect::<Vec<_>>()).ok()?;
+                let field = t.fields.iter().find(|f| f.name == variant)?;
+                write!(out, "{ty}::{variant}(").ok()?;
+                literal(types, &field.ty, payload, out)?;
+                out.push(')');
+            }
+        },
         "array" => {
             let a: Vec<&RawValue> = serde_json::from_str(v.get()).ok()?;
             if a.len() != t.count? as usize { return None; }
@@ -197,3 +212,25 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
 #[cfg(test)]
 #[path = "../../tests/cli_modules/call_args.rs"]
 mod call_args;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn payload_variants_arrive_as_one_member_objects() {
+        let (ast, mut diagnostics) = al_syntax::parse_program("struct P { x: u8 } enum R { Ok(P), Err(i64), Empty }", "call.al");
+        let types = al_ir::layouts(&ast.unwrap(), &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let render = |json: &str| {
+            let mut out = String::new();
+            literal(&types, "R", &serde_json::from_str::<Box<RawValue>>(json).unwrap(), &mut out).map(|()| out)
+        };
+        assert_eq!(render(r#""Empty""#).as_deref(), Some("R::Empty"));
+        assert_eq!(render(r#"{"Err": -3}"#).as_deref(), Some("R::Err(-3i64)"));
+        assert_eq!(render(r#"{"Ok": {"x": 7}}"#).as_deref(), Some("R::Ok(P {x: 7u8,})"));
+        for invalid in [r#""Ok""#, r#""Missing""#, r#"{"Empty": 1}"#, r#"{"Err": 1, "Ok": {"x": 1}}"#, "{}", r#"{"Err": "x"}"#, "3", "null"] {
+            assert_eq!(render(invalid), None, "{invalid}");
+        }
+    }
+}

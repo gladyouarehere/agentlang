@@ -7,6 +7,8 @@ pub(crate) enum Event<'a> {
     Main,
     Expr(&'a al_syntax::Expr), Type(&'a al_syntax::Type), Old(&'a NamedType, &'a Span),
     Local(Option<&'a al_syntax::Type>), Range, Handle, Payload(usize),
+    /// A `Name::V(x)` binder, whose type is the payload of variant `V` of the scrutinee's enum.
+    VariantBinder(&'a str),
 }
 use Event::*;
 
@@ -85,9 +87,12 @@ fn stmt<'a>(s: &'a Stmt, f: Visit<'a, '_>) {
             // Some binders take the payload type of this scrutinee, not an arm expression.
             let payloads = arms.kind.iter().filter(|a| matches!(a.kind.0, Pattern::Some(_))).count();
             if payloads != 0 { f(Payload(payloads)); }
+            for arm in &arms.kind {
+                if let Pattern::VariantPayload(_, v, Some(_)) = &arm.kind.0 { f(VariantBinder(v)); }
+            }
             expr(value, f);
             for arm in &arms.kind {
-                if let Pattern::Variant(t, _) = &arm.kind.0 { f(Old(t, arm.part(0).unwrap_or(&arm.span))); }
+                if let Pattern::Variant(t, _) | Pattern::VariantPayload(t, ..) = &arm.kind.0 { f(Old(t, arm.part(0).unwrap_or(&arm.span))); }
                 block(&arm.kind.1, f);
             }
         }
@@ -107,6 +112,7 @@ fn expr<'a>(e: &'a al_syntax::Expr, f: Visit<'a, '_>) {
         E::Repeat(v, _) | E::ContextRepeat(v) | E::Some(v) | E::Migrate(v) | E::Field(v, _) | E::Move(v) | E::Unary(_, v) => expr(v, f),
         E::Binary(_, l, r) | E::Index(l, r) => { expr(l, f); expr(r, f); }
         E::Variant(t, _) => f(Old(t, e.part(0).unwrap_or(&e.span))),
+        E::VariantPayload(t, _, v) => { f(Old(t, e.part(0).unwrap_or(&e.span))); expr(v, f); }
         E::Integer(_) | E::Float(_) | E::String(_) | E::Bool(_) | E::Name(_) | E::None => {}
     }
 }

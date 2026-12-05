@@ -280,7 +280,7 @@ impl<'a> Body<'a> {
 
     fn owned_binding(&self, id: usize) -> bool {
         let b = &self.bindings[id];
-        matches!(b.kind, Kind::Let | Kind::Param(Mode::Move | Mode::Value)) && !b.ty.is_error() && !self.is_copy(&b.ty)
+        matches!(b.kind, Kind::Let | Kind::Pattern | Kind::Param(Mode::Move | Mode::Value)) && !b.ty.is_error() && !self.is_copy(&b.ty)
     }
 
     /// Live owned bindings of the scopes from `from` inward, in destruction order.
@@ -348,8 +348,8 @@ impl<'a> Body<'a> {
         if truncate { return from.is_int() && to.is_int(); }
         (from.is_numeric() && to.is_numeric())
             || (*from == Ty::BOOL && to.is_int())
-            || (self.type_model(from).is_enum(from) && *to == Ty::U32)
-            || (*from == Ty::U32 && self.type_model(to).is_enum(to))
+            || (self.type_model(from).is_c_enum(from) && *to == Ty::U32)
+            || (*from == Ty::U32 && self.type_model(to).is_c_enum(to))
     }
 
     fn type_layout(&self, ty: &Ty) -> Option<&TypeLayout> {
@@ -601,6 +601,10 @@ impl<'a> Body<'a> {
                 None
             }
         };
+        // A consuming match owns its scrutinee `move p`: it can bind owned payloads (§10.6.2).
+        let consuming = matches!(&value.kind, ExprKind::Move(inner) if matches!(inner.kind, ExprKind::Name(_)))
+            && !ty.is_error() && !self.is_copy(&ty);
+        if consuming { self.drops.consumed.insert(s.span.start); }
         let before = self.life.clone();
         let reachable = self.reachable;
         let mut paths = Vec::new();
@@ -614,7 +618,35 @@ impl<'a> Body<'a> {
                 (Pattern::Wildcard, _) => None,
                 (Pattern::Some(_), Ty::Option(t)) => { payload = Some((**t).clone()); Some("Some".to_string()) }
                 (Pattern::None, Ty::Option(_)) => Some("None".into()),
-                (Pattern::Variant(n, v), _) => self.pattern_variant(arm, n, v, &ty, &mut valid),
+                (Pattern::Variant(n, v), _) => {
+                    let case = self.pattern_variant(arm, n, v, &ty, &mut valid);
+                    if case.is_some() && let Some(declared) = self.type_model(&ty).payload(&n.name, v).map(Ty::spelling) {
+                        self.report("E_VARIANT_PAYLOAD", &arm_pattern(arm, n, v), format!("{}::{v} carries a {declared} payload; match it with {}::{v}(x) or {}::{v}(_)", n.name, n.name, n.name),
+                            json!({"enum": n.name, "variant": v, "payload": declared}));
+                    }
+                    case
+                }
+                (Pattern::VariantPayload(n, v, binder), _) => {
+                    let case = self.pattern_variant(arm, n, v, &ty, &mut valid);
+                    if case.is_some() {
+                        match self.type_model(&ty).payload(&n.name, v).cloned() {
+                            None => {
+                                self.report("E_VARIANT_PAYLOAD", &arm_pattern(arm, n, v), format!("{}::{v} is a unit variant; match it without parentheses", n.name),
+                                    json!({"enum": n.name, "variant": v, "payload": null}));
+                            }
+                            Some(p) if binder.is_some() && !consuming && !self.is_copy(&p) => {
+                                let name = binder.clone().unwrap_or_default();
+                                self.report("E_PARTIAL_MOVE", arm.diagnostic_span(),
+                                    format!("{name} would move the owned {} payload out of {}; match on move of a whole binding to own it, or write {}::{v}(_)",
+                                        p.spelling(), fmt_expr(value), n.name),
+                                    json!({"place": fmt_expr(value), "variant": v, "binding": name, "type": p.spelling()}));
+                                payload = Some(Ty::Error);
+                            }
+                            Some(p) => payload = Some(p),
+                        }
+                    }
+                    case
+                }
                 (_, Ty::Error) => None,
                 _ => {
                     valid = false;
@@ -632,7 +664,7 @@ impl<'a> Body<'a> {
             self.restore(&before);
             self.reachable = reachable;
             self.scopes.push(Vec::new());
-            if let Pattern::Some(name) = pattern {
+            if let Pattern::Some(name) | Pattern::VariantPayload(_, _, Some(name)) = pattern {
                 let t = payload.unwrap_or(Ty::Error);
                 self.frame_local(&t);
                 self.declare(name, t, Kind::Pattern, false, arm.diagnostic_span());
@@ -800,6 +832,7 @@ impl<'a> Body<'a> {
             }
             ExprKind::Call(q, args) => self.call(e, q, args, expected),
             ExprKind::Variant(n, v) => self.variant(e, n, v),
+            ExprKind::VariantPayload(n, v, inner) => self.variant_payload(e, n, v, inner),
             ExprKind::Struct { name, fields, rest } => self.struct_literal(e, name, fields, rest.as_deref()),
             ExprKind::Array(items) => self.array(e, items, expected),
             ExprKind::Repeat(item, count) => {
@@ -867,7 +900,9 @@ impl<'a> Body<'a> {
             ExprKind::Binary(op, l, r) => self.binary(e, *op, l, r, expected),
         };
         self.set(e, &ty);
-        if !ctx.in_place && needs_temp(e) { self.temp(&ty); }
+        // A unit variant of a payload enum is an aggregate built in a temporary, like a struct.
+        let aggregate_variant = matches!(e.kind, ExprKind::Variant(..)) && self.type_model(&ty).is_payload_enum(&ty);
+        if !ctx.in_place && (needs_temp(e) || aggregate_variant) { self.temp(&ty); }
         ty
     }
 
@@ -1009,7 +1044,7 @@ impl<'a> Body<'a> {
                 if !self.check(second, second_ty, first) || lt.is_error() { return Ty::Error; }
                 let wanted = if comparison {
                     let equality = matches!(op, Eq | Ne)
-                        && (lt == Ty::BOOL || matches!(lt, Ty::Handle(_)) || self.type_model(&lt).is_enum(&lt));
+                        && (lt == Ty::BOOL || matches!(lt, Ty::Handle(_)) || self.type_model(&lt).is_c_enum(&lt));
                     (!lt.is_numeric() && !equality).then_some(if matches!(op, Eq | Ne) {
                         "a number, bool, enum or handle type"
                     } else {
@@ -1058,10 +1093,47 @@ impl<'a> Body<'a> {
                 json!({"enum": n.name, "variant": v, "variants": []}));
             return Ty::Error;
         };
-        if variants.iter().any(|x| x == v) { return ty; }
+        if variants.iter().any(|x| x == v) {
+            if let Some(payload) = self.type_model(&ty).payload(&n.name, v).map(Ty::spelling) {
+                self.report("E_VARIANT_PAYLOAD", &e.span, format!("{}::{v} carries a {payload} payload; write {}::{v}(…)", n.name, n.name),
+                    json!({"enum": n.name, "variant": v, "payload": payload}));
+            }
+            return ty;
+        }
         self.report("E_UNKNOWN_VARIANT", &tail(&e.span, v.len()), format!("{} has no variant {v}", n.name),
             json!({"enum": n.name, "variant": v, "variants": variants}));
         Ty::Error
+    }
+
+    /// `Name::V(e)`: the payload is checked against the declared payload type like a by-value
+    /// argument, so an owned place must be moved (§10.6.2).
+    fn variant_payload(&mut self, e: &Expr, n: &NamedType, v: &str, inner: &'a Expr) -> Ty {
+        let ty = self.variant_type(n, e.part(0).unwrap_or(&e.span));
+        let hash_len = n.hash.as_ref().map_or(0, |h| h.len() + 1);
+        let variant_span = offset(&e.span, n.name.len() + hash_len + 2, v.len());
+        let variants = if ty.is_error() { None } else { self.enum_variants(&n.name, n.hash.is_some()).cloned() };
+        let known = variants.as_ref().is_some_and(|vs| vs.iter().any(|x| x == v));
+        let payload = if known { self.type_model(&ty).payload(&n.name, v).cloned() } else { None };
+        let found = self.value(inner, payload.as_ref(), STORE);
+        if ty.is_error() { return Ty::Error; }
+        let Some(variants) = variants else {
+            self.report("E_UNKNOWN_VARIANT", &variant_span, format!("{} is not an enum", n.name),
+                json!({"enum": n.name, "variant": v, "variants": []}));
+            return Ty::Error;
+        };
+        if !known {
+            self.report("E_UNKNOWN_VARIANT", &variant_span, format!("{} has no variant {v}", n.name),
+                json!({"enum": n.name, "variant": v, "variants": variants}));
+            return Ty::Error;
+        }
+        match payload {
+            Some(payload) => { self.check(inner, &found, &payload); }
+            None => {
+                self.report("E_VARIANT_PAYLOAD", &e.span, format!("{}::{v} is a unit variant and carries no payload", n.name),
+                    json!({"enum": n.name, "variant": v, "payload": null}));
+            }
+        }
+        ty
     }
 
     fn struct_literal(&mut self, e: &'a Expr, name: &str, fields: &'a [(String, Expr)], rest: Option<&str>) -> Ty {
@@ -1238,7 +1310,7 @@ impl<'a> Body<'a> {
         self.set(place, &ty);
         if ty.is_error() { return ty; }
         let kind = self.bindings[id].kind;
-        if !matches!(kind, Kind::Let | Kind::Param(Mode::Move | Mode::Value)) {
+        if !matches!(kind, Kind::Let | Kind::Pattern | Kind::Param(Mode::Move | Mode::Value)) {
             self.report("E_PARTIAL_MOVE", &e.span, format!("Cannot move out of borrowed {name}"), json!({"place": name}));
             return ty;
         }
@@ -1271,7 +1343,7 @@ impl<'a> Body<'a> {
     fn read_place(&mut self, e: &Expr, ty: &Ty, ctx: Ctx) {
         if !ctx.consume || ty.is_error() || self.is_copy(ty) { return; }
         let movable = match &e.kind {
-            ExprKind::Name(n) => self.lookup(n).is_some_and(|id| matches!(self.bindings[id].kind, Kind::Let | Kind::Param(Mode::Move))),
+            ExprKind::Name(n) => self.lookup(n).is_some_and(|id| matches!(self.bindings[id].kind, Kind::Let | Kind::Pattern | Kind::Param(Mode::Move))),
             _ => false,
         };
         if movable {
@@ -1692,6 +1764,11 @@ fn between(from: &Span, to: &Span) -> Span {
     Span { end: to.start, end_line: to.line, end_col: to.col, ..from.clone() }
 }
 
+/// The `Name::V` part of an arm's variant pattern.
+fn arm_pattern(arm: &al_syntax::MatchArm, n: &NamedType, v: &str) -> Span {
+    offset(&arm.span, 0, n.name.len() + n.hash.as_ref().map_or(0, |h| h.len() + 1) + 2 + v.len())
+}
+
 /// `len` ASCII characters starting `chars` after the start of a single-line token sequence.
 fn offset(span: &Span, chars: usize, len: usize) -> Span {
     Span { start: span.start + chars, end: span.start + chars + len, col: span.col + chars, end_line: span.line,
@@ -1724,7 +1801,7 @@ fn collect_names(b: &Block, names: &mut BTreeSet<String>) {
             StmtKind::While { body, .. } => collect_names(body, names),
             StmtKind::For { name, body, .. } => { names.insert(name.clone()); collect_names(body, names); }
             StmtKind::Match { arms, .. } => for arm in &arms.kind {
-                if let Pattern::Some(n) = &arm.kind.0 { names.insert(n.clone()); }
+                if let Pattern::Some(n) | Pattern::VariantPayload(_, _, Some(n)) = &arm.kind.0 { names.insert(n.clone()); }
                 collect_names(&arm.kind.1, names);
             },
             _ => {}

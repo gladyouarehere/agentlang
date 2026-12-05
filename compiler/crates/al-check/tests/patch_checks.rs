@@ -741,3 +741,74 @@ fn copying_an_old_value_requires_the_same_type_identity_not_just_the_same_size()
     assert_eq!(diagnostic.details["expected"], "CounterState");
     assert_eq!(diagnostic.details["found"], format!("CounterState#{}", live.base.manifest.state_type_hash));
 }
+
+#[test]
+fn payload_enum_derivation_maps_variants_by_name_and_converts_payloads() {
+    let case = Case::load("payload_enum_added_variant");
+    let outcome = case.verify();
+    root(&outcome, &case.live, MigrationKind::DerivedStruct);
+    assert_eq!(ordered_steps(outcome.plan.as_ref().unwrap())[..2], [
+        ("u64", "u64", MigrationKind::Identity),
+        ("Job", "Job", MigrationKind::DerivedEnum),
+    ]);
+
+    // The payload struct gains a field: its migrate block converts the active payload.
+    let case = Case::load("payload_enum_payload_gains_field");
+    let outcome = case.verify();
+    root(&outcome, &case.live, MigrationKind::DerivedStruct);
+    let steps = ordered_steps(outcome.plan.as_ref().unwrap());
+    assert!(steps.contains(&("Task", "Task", MigrationKind::User)), "{steps:?}");
+    assert!(steps.contains(&("Job", "Job", MigrationKind::DerivedEnum)), "{steps:?}");
+    assert!(steps.contains(&("[Job; 2]", "[Job; 2]", MigrationKind::Array)), "{steps:?}");
+    // Without it, the variant whose payload cannot be converted is listed.
+    let without_user = format!("{}\n}}", case.source.split_once("    migrate Task#").unwrap().0);
+    let outcome = case.live.verify(&without_user, &case.file, &[]);
+    let details = &rejected(&outcome, "E_MIGRATE_UNDERIVABLE").details;
+    assert_eq!(details["variants"], json!(["Running"]), "{details}");
+
+    // A C-like enum that keeps its unit variants becomes a payload enum by derivation.
+    let case = Case::load("enum_gains_payload_variant");
+    let outcome = case.verify();
+    root(&outcome, &case.live, MigrationKind::DerivedStruct);
+    assert!(ordered_steps(outcome.plan.as_ref().unwrap()).contains(&("Mode", "Mode", MigrationKind::DerivedEnum)));
+}
+
+#[test]
+fn unmappable_payload_variants_are_listed() {
+    for (name, variants) in [("payload_enum_removed_variant", json!(["Waiting"])), ("payload_enum_unit_gains_payload", json!(["Waiting"]))] {
+        let case = Case::load(name);
+        let outcome = case.verify();
+        let d = rejected(&outcome, "E_MIGRATE_UNDERIVABLE");
+        assert_eq!(d.details["variants"], variants, "{name}: {}", d.details);
+        let cause = &d.details["causes"][0];
+        assert_eq!((cause["from_type"].as_str(), cause["variants"].clone()), (Some("Job"), variants.clone()), "{name}: {}", d.details);
+    }
+
+    // The root state itself: E_PATCH_MISSING_MIGRATE, also when a payload is dropped.
+    let base = "enum Job { Waiting, Running(u64) }\ncell jobs { state: Job; caps: []; }\n\
+        fn jobs.init() -> Job { return Job::Running(1u64); }\nfn jobs.step(inout s: Job, dt: f64) -> void {}\n";
+    let live = Live::new(base, "base.al");
+    let patch = format!("patch jobs base #{} {{\n    enum Job {{ Waiting, Running }}\n    fn jobs.init() -> Job {{ return Job::Running; }}\n}}", live.base.ir_hash);
+    let outcome = live.verify(&patch, "patch.al", &[]);
+    let d = rejected(&outcome, "E_PATCH_MISSING_MIGRATE");
+    assert_eq!(d.details["variants"], json!(["Running"]), "{}", d.details);
+    assert!(d.message.contains("unmappable variants: Running"), "{}", d.message);
+}
+
+#[test]
+fn migrate_bodies_copy_old_payloads_but_cannot_bind_owned_ones() {
+    let case = Case::load("migrate_binds_owned_payload");
+    let outcome = case.verify();
+    let d = rejected(&outcome, "E_PARTIAL_MOVE");
+    assert_eq!(d.details["binding"], "values");
+
+    let base = "enum Job { Waiting, Failed(u32) }\ncell jobs { state: Job; caps: []; }\n\
+        fn jobs.init() -> Job { return Job::Failed(3u32); }\nfn jobs.step(inout s: Job, dt: f64) -> void {}\n";
+    let live = Live::new(base, "base.al");
+    let hash = &live.ir.types["Job"].type_hash;
+    let patch = format!("patch jobs base #{} {{\n    enum Job {{ Waiting, Failed(u64) }}\n    fn jobs.init() -> Job {{ return Job::Failed(3u64); }}\n\
+        migrate Job#{hash} -> Job (old) {{\n        match old {{\n            Job#{hash}::Failed(code) => {{ return Job::Failed(cast<u64>(code)); }},\n\
+        Job#{hash}::Waiting => {{ return Job::Waiting; }},\n        }}\n    }}\n}}", live.base.ir_hash);
+    let outcome = live.verify(&patch, "patch.al", &[]);
+    root(&outcome, &live, MigrationKind::User);
+}
