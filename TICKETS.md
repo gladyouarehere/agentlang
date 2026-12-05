@@ -8,7 +8,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
-| [tk-32da62](.tickets/tk-32da62.md) | open | high | task | Read explicit, bounded .alproj manifests without following member links |  |
 | [tk-6e1188](.tickets/tk-6e1188.md) | open | high | task | Use the same checked project for pack, check, ir, build, run and apply |  |
 | [tk-923848](.tickets/tk-923848.md) | open | high | task | Qualify v0.3.0 on the integrated tree or record a specific no-go |  |
 | [tk-c04512](.tickets/tk-c04512.md) | open | high | task | Derive an ordinary replayable patch offline from two checked programs |  |
@@ -106,6 +105,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-76f647](.tickets/tk-76f647.md) | done | high | task | &#91;v0.2 S6&#93; Prove the managed release boundary and recovery in real processes |  |
 | [tk-e8b7d7](.tickets/tk-e8b7d7.md) | done | high | task | &#91;v0.2 S3&#93; Run the single-cell supervisor and commit ordinary source patches |  |
 | [tk-f2c1f7](.tickets/tk-f2c1f7.md) | done | high | task | &#91;v0.2 S7&#93; Qualify and document the integrated v0.2 release candidate |  |
+| [tk-32da62](.tickets/tk-32da62.md) | done | high | task | Read explicit, bounded .alproj manifests without following member links |  |
 | [tk-d2c6db](.tickets/tk-d2c6db.md) | done | high | task | Compose complete source fragments without losing comments or diagnostic locations |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
