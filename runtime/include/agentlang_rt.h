@@ -65,8 +65,10 @@ enum {
     AL_K_I8, AL_K_I16, AL_K_I32, AL_K_I64,
     AL_K_U8, AL_K_U16, AL_K_U32, AL_K_U64, AL_K_USIZE,
     AL_K_F32, AL_K_F64,
-    AL_K_ENUM, AL_K_STRUCT, AL_K_ARRAY, AL_K_OPTION, AL_K_HANDLE, AL_K_ARENA
+    AL_K_ENUM, AL_K_STRUCT, AL_K_ARRAY, AL_K_OPTION, AL_K_HANDLE, AL_K_ARENA,
+    AL_K_PAYLOAD_ENUM /* u32 tag at 0; fields[i] per variant, type UINT32_MAX for a unit variant (DESIGN.md §10.6.2) */
 };
+_Static_assert(AL_K_ARENA == 18 && AL_K_PAYLOAD_ENUM == 19, "agentlang ABI 1 type kinds");
 
 enum { AL_UNIT_EVAL = 1, AL_UNIT_EXEC = 2 };
 
