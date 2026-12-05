@@ -1,11 +1,11 @@
 ---
 id: tk-272fbd
 type: task
-status: open
+status: done
 priority: high
 title: Prove a source-only fixed-array migration under two distinct UIDs
 created_at: 2026-12-05T03:50:53Z
-updated_at: 2026-12-05T03:50:53Z
+updated_at: 2026-12-05T04:49:16Z
 created_by: codex
 tags: v0.4, managed
 depends_on: tk-3d5f50, tk-28a925
@@ -25,3 +25,5 @@ Use a nonempty wrapped queue with distinct values and verify exact state/order a
 
 ## Log
 - 2026-12-05T03:50:53Z [codex] created
+- 2026-12-05T04:39:26Z [claude] claimed (ttl=2h)
+- 2026-12-05T04:49:16Z [claude] done: Integrated in 00d61bc (scenario commit 6eef6fe): tests/e2e/managed/array_extents.py, registered in qualify.py (report lists 'scenarios'), README entry. make test-managed: ok, 257 checks, scenarios boundary/limits/recovery/projects/array_extents. AGENTLANG_HOST=runtime/build/asan/agentlang-host make test-managed: ok, 257 checks. Real distinct UIDs (operator 1000 / agent 100000 in the namespace map), host /proc exe checked. Pre-existing flake in recovery.checkpoint_lag (3 of 5 baseline runs on 5e5662b) filed as tk-880976.
