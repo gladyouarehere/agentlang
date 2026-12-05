@@ -96,6 +96,9 @@ class Demo:
         self.bin = os.path.join(self.op_dir, "bin")
         self.store_fs = os.path.join(self.op_dir, "store")
         self.store = os.path.join(self.store_fs, CELL)
+        # The cell and operator seed that a fresh store bootstraps from; the demo serves the counter.
+        self.cell = CELL
+        self.seed = os.path.join(self.op_dir, "counter.al")
         self.runtime = os.path.join(self.op_dir, "run")
         self.logs = os.path.join(self.op_dir, "log")
         self.kit = os.path.join(self.work, "kit")
@@ -236,10 +239,10 @@ class Demo:
         """Launches agentlangd with a NEW connected stream: a fresh daemon needs a fresh agent channel."""
         self.generation += 1
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-        argv = [os.path.join(self.bin, "agentlangd"), "--cell", CELL, "--store", self.store,
+        argv = [os.path.join(self.bin, "agentlangd"), "--cell", self.cell, "--store", self.store,
                 "--runtime-dir", self.runtime, "--agent-fd", str(theirs.fileno())]
         if initial:
-            argv += ["--initial", os.path.join(self.op_dir, "counter.al")]
+            argv += ["--initial", self.seed]
         log_path = os.path.join(self.logs, f"agentlangd-{self.generation}.log")
         log("launcher", "operator$ " + " ".join(argv).replace(self.work, "$WORK"))
         for attempt in range(50):

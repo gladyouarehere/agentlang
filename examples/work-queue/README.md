@@ -74,6 +74,40 @@ With v0.2.0, make the same change in the single-file program from one `source --
 
 The capacity is part of the state layout. Changing it needs a patch with an explicit `migrate` block for `QueueState`.
 
+## Managed editing: operator and agent
+
+Under the managed service ([DESIGN.md §8.5.1](../../DESIGN.md#851-managed-single-cell-updates-v02-release-contract), [§10.1](../../DESIGN.md#101-v03-reproducible-multi-file-programs)), the operator and the agent work on separate copies of the project and never share a path. Only patch text crosses the agent's stream.
+
+**Operator.** Pack the project, then bootstrap the service from the ordinary canonical `.al`. The packed text is exactly `expected.al`. `agentlangd` reads neither the manifest nor the members.
+
+```sh
+agentlang pack queue.alproj > work_queue.al
+agentlangd --cell work_queue --store "$STORE" --runtime-dir "$RUN" --agent-fd "$FD" --initial work_queue.al
+```
+
+**Agent.** Edit the members in a workspace that only the agent can read. Each change starts from **one** `source` reply. Its text is the `diff` base. Its `commit_id` and `ir_hash` are the base of the request. Do not pair an old edit with a newer `commit_id`. Even with the same `ir_hash`, a newer commit can hold different state.
+
+```sh
+fd=$AGENT_FD
+echo '{}' | agentlang --json managed --fd "$fd" source > reply.json
+jq -j .result.text reply.json > base.al
+# ... edit ws/cell.al or ws/queue/operations.al ...
+agentlang --json diff base.al ws/queue.alproj > derived.json   # offline: no grant, receipt or install
+jq -n --slurpfile r reply.json --slurpfile d derived.json --arg nonce "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" \
+  '{base_commit: $r[0].result.commit_id, base_ir_hash: $r[0].result.ir_hash, source: $d[0].result.text, nonce: $nonce}' \
+  | agentlang --json managed --fd "$fd" submit
+```
+
+- Before `submit`, use `verify` with the same object without `nonce`. It checks the candidate and reports `added_caps` without building or installing anything.
+- Check that the `result.base_ir_hash` of `diff` equals the saved `ir_hash`. Capabilities declared in the edited project are only a ceiling for this local check: `diff` never grants them.
+- A patch without added capabilities commits directly. The receipt has `status: "committed"`, the new `commit_id` and `generation`.
+- A patch that declares a new capability, such as `caps: [log]` with `extern "C" fn al_log_i64`, stays `pending`. Head, grants and state stay unchanged until the operator runs `review` and then `approve` with that exact `proposal_id`. `deny` makes it terminal with `E_CAP_NOT_GRANTED`. Another nonce produces another proposal, and approving the first one does not cover it.
+- A request whose pair is no longer the live head fails with `E_PATCH_STALE_BASE`. This includes a same-hash repair that committed in between. No receipt is recorded and nothing changes. Fetch one new `source` reply and derive again.
+- A manifest or a path in place of patch text is a compiler diagnostic (exit 1). The service never opens agent files.
+- The service has no `pack`, `diff` or `apply`, and no entry calls. The agent observes a change through `state`, for example by editing `step`.
+
+`make test-managed` runs exactly this flow with two real UIDs, see [`tests/e2e/managed/projects.py`](../../tests/e2e/managed/projects.py).
+
 ## Oracle
 
 [`tests/projects/work_queue/oracle.py`](../../tests/projects/work_queue/oracle.py) runs the single-file program on the real standalone host. It compares each step with [`expectations.json`](../../tests/projects/work_queue/expectations.json) and covers:

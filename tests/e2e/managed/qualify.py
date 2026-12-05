@@ -10,7 +10,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 EXAMPLE = ROOT / 'examples/managed-counter'
 sys.path[:0] = [str(EXAMPLE), str(HERE)]  # -I: import only from these operator-selected paths
-from launcher import Demo, DemoError, main
+from launcher import CELL, Demo, DemoError, main
 
 
 def qualify():
@@ -105,7 +105,7 @@ class Client:
 
 class Suite(Demo):
     def run_demo(self):
-        import boundary, recovery, limits
+        import boundary, recovery, limits, projects
         self.check_namespace()
         g = Client(self)
         # Failed admission must not clean up files the launcher did not create.
@@ -120,8 +120,11 @@ class Suite(Demo):
         self.provision()
         self.probe_sandbox()
         g.check('production host qualification record', Path(self.bin, 'agentlang-host.profile').stat().st_size > 0)
-        for scenario in (boundary, limits, recovery):
+        for scenario in (boundary, limits, recovery, projects):
             self.store = os.path.join(self.store_fs, scenario.__name__)
+            self.cell, self.seed = CELL, os.path.join(self.op_dir, 'counter.al')
+            if hasattr(scenario, 'prepare'):
+                scenario.prepare(g)  # an operator-selected seed for this scenario's fresh store
             self.start_daemon(initial=True)
             scenario.run(g)
             self.stop_daemon()
