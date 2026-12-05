@@ -26,7 +26,7 @@ import traceback
 CELL = "counter"
 TOOLS = ("bwrap", "cc", "nm", "objdump", "newuidmap", "unshare", "setpriv", "mount", "findmnt", "readelf")
 TRUSTED = ("agentlang", "agentlangd", "agentlang-build-job", "agentlang-build-worker")
-MARKER = "marker"
+MARKER = "boot-marker"
 
 
 class Failure(Exception):
@@ -117,6 +117,24 @@ def journal_observation(store):
                           "records": len(lines), "last_seq": last.get("seq"),
                           "partial": bool(observed_partial)}
     return observed
+
+
+def journal_text(store):
+    """The raw complete-prefix journals the independent oracle parses itself."""
+    captured = {}
+    for name, relative in (("cell", os.path.join("cell", "journal.ndjson")),
+                           ("control", os.path.join("control", "ledger.ndjson"))):
+        try:
+            with open(os.path.join(store, relative), "rb") as f:
+                captured[name] = f.read().decode("utf-8")
+        except FileNotFoundError:
+            captured[name] = ""
+    return captured
+
+
+def boot_id():
+    with open("/proc/sys/kernel/random/boot_id") as f:
+        return f.read().strip()
 
 
 def build_id(path):
@@ -325,6 +343,115 @@ class RebootDemo:
         observed["store_journals"] = journal_observation(self.demo.store)
         return observed
 
+    # --- the orderly cold-restart scenario (tests/reboot/clean.py) ----------------------
+
+    def fixture_path(self, name):
+        return os.path.join(self.src, "tests", "reboot", "fixtures", name)
+
+    def fixture_doc(self):
+        with open(self.fixture_path("expectations.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def marker_setup(self):
+        """Provision without the demo's tmpfs and select the marker cell fixtures."""
+        self.provision()
+        d = self.demo
+        d.cell = "marker"
+        d.store = os.path.join(d.store_fs, d.cell)
+        d.seed = os.path.join(d.op_dir, "seed.al")
+        self._install(self.fixture_path("seed.al"), d.seed, 0o400)
+
+    def patch_source(self, name, base_ir, state_hash):
+        with open(self.fixture_path(name), encoding="utf-8") as f:
+            text = f.read()
+        text = text.replace("{{ir_hash}}", base_ir) \
+                   .replace("{{type_hash:MarkState}}", state_hash)
+        if "{{" in text:
+            raise Failure(f"unbound placeholder in {name}")
+        return text
+
+    def observed(self, boot, op, reply, role=None, decision=None):
+        item = {"boot": boot, "op": op, "reply": reply}
+        if role is not None:
+            item["proposal"] = role
+        if decision is not None:
+            item["decision"] = decision
+        return item
+
+    def clean_seed(self):
+        """Seed once, submit the checked repair and capability edit, checkpoint, stop."""
+        self.marker_setup()
+        doc = self.fixture_doc()
+        d = self.demo
+        self.demo.probe_sandbox()
+        self.demo.start_daemon(initial=True)
+        boot = boot_id()
+        observed = []
+        head = self.call("agent", "inspect")
+        source = self.call("agent", "source")
+        observed += [self.observed(boot, "inspect", head),
+                     self.observed(boot, "source", source),
+                     self.observed(boot, "state", self.call("agent", "state"))]
+        if head.get("status") != "ready" or head.get("commit_id") is None:
+            raise Failure(f"the seed did not reach a ready head: {head}")
+        if head.get("granted") != doc["seed"]["grants"]:
+            raise Failure(f"the seed started with grants {head.get('granted')}")
+        repair = {"base_commit": head["commit_id"], "base_ir_hash": source["ir_hash"],
+                  "source": self.patch_source("repair.al", source["ir_hash"], head["state_type_hash"])}
+        observed.append(self.observed(boot, "verify", self.call("agent", "verify", repair), "repair"))
+        receipt = self.call("agent", "submit", dict(repair, nonce=doc["nonces"]["repair"]))
+        observed.append(self.observed(boot, "submit", receipt, "repair"))
+        repair_head = self.call("agent", "inspect")
+        repair_source = self.call("agent", "source")
+        observed += [self.observed(boot, "inspect", repair_head),
+                     self.observed(boot, "state", self.call("agent", "state"))]
+        capability = {"base_commit": repair_head["commit_id"], "base_ir_hash": repair_source["ir_hash"],
+                      "source": self.patch_source("log.al", repair_source["ir_hash"],
+                                                  repair_head["state_type_hash"])}
+        observed.append(self.observed(boot, "verify", self.call("agent", "verify", capability),
+                                      "capability"))
+        pending = self.call("agent", "submit", dict(capability, nonce=doc["nonces"]["capability"]))
+        observed.append(self.observed(boot, "submit", pending, "capability"))
+        observed.append(self.observed(boot, "inspect", self.call("agent", "inspect")))
+        approved = self.call("operator", "approve", {"proposal_id": pending["proposal_id"]})
+        observed.append(self.observed(boot, "decision", approved, "capability", "approved"))
+        observed.append(self.observed(boot, "proposal", self.call(
+            "agent", "proposal", {"proposal_id": pending["proposal_id"]}), "capability"))
+        checkpoint = self.call("operator", "checkpoint")
+        observed.append(self.observed(boot, "checkpoint", checkpoint))
+        head = self.call("agent", "inspect")
+        observed += [self.observed(boot, "inspect", head),
+                     self.observed(boot, "state", self.call("agent", "state"))]
+        evidence = self.evidence("seed", head, source)
+        marker_append(d.store_fs, boot, "clean-seed")
+        self.demo.stop_daemon()
+        return {"evidence": evidence, "observations": observed,
+                "journals": journal_text(d.store), "checkpoint": checkpoint}
+
+    def clean_reopen(self, expect):
+        """Reopen the same store without --initial and look receipts up read-only."""
+        self.marker_setup()
+        d = self.demo
+        self.demo.probe_sandbox()
+        self.demo.start_daemon(initial=False)
+        boot = boot_id()
+        head = self.call("agent", "inspect")
+        source = self.call("agent", "source")
+        observed = [self.observed(boot, "inspect", head),
+                    self.observed(boot, "source", source),
+                    self.observed(boot, "state", self.call("agent", "state"))]
+        for role in ("repair", "capability"):
+            pid = (expect or {}).get(role + "_id")
+            if not pid:
+                raise Failure(f"the controller did not supply the {role} proposal id")
+            observed.append(self.observed(boot, "proposal", self.call(
+                "agent", "proposal", {"proposal_id": pid}), role))
+        evidence = self.evidence("reopen", head, source)
+        marker_append(d.store_fs, boot, "clean-reopen")
+        self.demo.stop_daemon()
+        return {"evidence": evidence, "observations": observed,
+                "journals": journal_text(d.store)}
+
 
 def inside(argv):
     """Run after the user/mount namespace re-exec, with the operator+agent UID map."""
@@ -335,14 +462,20 @@ def inside(argv):
     p.add_argument("--bin-dir", required=True)
     p.add_argument("--operator", required=True)
     p.add_argument("--agent", required=True)
-    p.add_argument("mode", choices=["bootstrap", "reopen"])
+    p.add_argument("mode", choices=["bootstrap", "reopen", "clean-seed", "clean-reopen"])
     p.add_argument("--expect-json", default="{}")
     p.add_argument("--hold", action="store_true")
     args = p.parse_args(argv)
     try:
         demo = RebootDemo(args)
-        result = demo.bootstrap() if args.mode == "bootstrap" else \
-            demo.reopen(json.loads(args.expect_json), args.hold)
+        if args.mode == "bootstrap":
+            result = demo.bootstrap()
+        elif args.mode == "reopen":
+            result = demo.reopen(json.loads(args.expect_json), args.hold)
+        elif args.mode == "clean-seed":
+            result = demo.clean_seed()
+        else:
+            result = demo.clean_reopen(json.loads(args.expect_json))
     except Exception as e:
         error = {"ok": False, "error": str(e)}
         if os.environ.get("AGENTLANG_REBOOT_DEBUG") == "1":
@@ -383,7 +516,7 @@ def main(argv=None):
     p.add_argument("--work", required=True)
     p.add_argument("--host", required=True)
     p.add_argument("--bin-dir", required=True)
-    p.add_argument("mode", choices=["bootstrap", "reopen"])
+    p.add_argument("mode", choices=["bootstrap", "reopen", "clean-seed", "clean-reopen"])
     p.add_argument("--expect-json", default="{}")
     p.add_argument("--hold", action="store_true")
     args = p.parse_args(argv)

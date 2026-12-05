@@ -412,7 +412,7 @@ def _parse_ledger(raw, where, allow_torn):
         need(match is not None, f"{where}: row {index} is not [seq,event,digest]")
         prefix = line[: match.start()]
         need(
-            sha256_hex(prefix.encode("utf-8")) == match.group(1),
+            sha256_hex((prefix + "]").encode("utf-8")) == match.group(1),
             f"{where}: row {index} digest does not cover its bytes",
         )
         try:
@@ -1434,8 +1434,8 @@ def _ndjson(rows):
 
 
 def _ledger_line(index, event):
-    body = json.dumps([index, event], separators=(",", ":"), ensure_ascii=False)[:-1]
-    return body + ',"' + sha256_hex(body.encode("utf-8")) + '"]'
+    body = json.dumps([index, event], separators=(",", ":"), ensure_ascii=False)
+    return body[:-1] + ',"' + sha256_hex(body.encode("utf-8")) + '"]'
 
 
 def _commit(
