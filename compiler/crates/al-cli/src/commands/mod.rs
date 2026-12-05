@@ -26,6 +26,7 @@ mod pack;
 mod patch;
 mod prepare;
 mod prepare_base;
+mod repl;
 mod pause;
 mod resume;
 mod rollback;
@@ -62,6 +63,7 @@ pub const COMMANDS: &[&Command] = &[
     &unit::EVAL,
     &unit::EXEC,
     &call::COMMAND,
+    &repl::COMMAND,
     &verify::COMMAND,
     &patch::COMMAND,
     &apply::COMMAND,

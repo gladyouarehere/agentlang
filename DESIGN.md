@@ -1103,6 +1103,7 @@ agentlang state <target> [--path P] [--limit N] [--offset N] [--depth N]
 agentlang eval <target> '<expr>'              # typed, pure query against live state
 agentlang exec <target> '<stmts>' [--returns T]             # verified one-shot state transaction
 agentlang call <target> <fn> [json-args...]   # invoke an entry function
+agentlang repl <target> [program.al]          # interactive session over these commands (§8.6.1)
 agentlang verify <target> <patch.al>          # dry-run a patch against the live program
 agentlang patch <target> <patch.al> [--probation-ticks N] [--deadline-ms N] [--snapshot full|none] [--grant caps] [--note TEXT]
 agentlang apply <target> <program.al> (--base HASH | --assume-current) [--migrate m.al] [--dry-run] [--emit-patch FILE]
@@ -1266,6 +1267,30 @@ typedef struct al_unit_descriptor {
 ```
 
 Interactive expressions and edits pass verification before execution.
+
+#### 8.6.1 Interactive session: `agentlang repl` (A64)
+
+`agentlang repl <target> [program.al | project.alproj]` attaches to one running process and reads one command per line from standard input until `:quit` (also `:exit`, `:q`) or end of input. It resolves the target once; every later line addresses that socket, so another process with the same cell name cannot take over the session. Empty lines and lines starting with `//` are skipped.
+
+| Line | Runs |
+|---|---|
+| `<expr>` (no leading colon), `:eval <expr>` | `eval <socket> <expr>` |
+| `:exec [--returns T] <stmts>` | `exec` |
+| `:call <fn> [json-args...]` | `call`; the arguments are a sequence of JSON values, so a string may contain spaces |
+| `:state [path] [--limit N] [--offset N] [--depth N]` | `state`, the first word as `--path` |
+| `:source` | `source` |
+| `:source <file.al>` | writes the running canonical source to the file (temporary file and `rename`) |
+| `:apply [program] [--migrate FILE] [patch options]` | `apply <program> --base <session base>` |
+| `:inspect`, `:history`, `:tick [N]`, `:pause`, `:resume` | the command of the same name |
+| `:help` | lists these forms |
+
+Each line runs exactly as the standalone command of §8.3 against that process: the same verification, request, diagnostics and errors. The session adds no host method, no authority and no gate bypass. A line that fails — a usage error, a diagnostic, a refused or rolled-back request, an unreachable process — is reported and the session continues, so the author can correct the input in the same session.
+
+**Exact base.** The session holds an optional *program* file and a *base* hash. At attach the base is the live `ir_hash`. A program named at attach must check and have exactly that `ir_hash`; otherwise the session does not start (`E_PATCH_STALE_BASE`, exit 1, `details.expected`, `details.actual`, `details.program`). `:source FILE` takes the text and its `ir_hash` from one `source` reply and makes FILE the program and that hash the base; FILE is one `.al` file, not a project manifest (`E_USAGE`). `:apply` defaults to the session program; `--base` and `--assume-current` are `E_USAGE` in a session. A committed `:apply` makes the applied file the program and the committed `ir_hash` the base; a diagnostic, a refusal or `--dry-run` changes neither. A change by another writer after attach is therefore `E_PATCH_STALE_BASE`, never silently reverted; after reviewing the live program, `:source FILE` rebases the session. Without a program, the first `:apply FILE` uses the hash read at attach, as `--assume-current` at attach would.
+
+**Output.** In text mode each line prints exactly what its standalone command prints in text mode: results on stdout, diagnostics and errors on stderr. The attach line and warnings about the program go to stderr, and the prompt `<cell>> ` goes to stderr only when standard input is a terminal. In JSON mode there is no prompt and the session prints exactly one envelope when it ends: `command` is `"repl"`, and `result` has `cell_name`, `pid`, `socket`, `program`, `base_ir_hash`, `lines`, `failed` and `entries`. Each entry is the §8.3 envelope of that line's command plus `line` (the 1-based input line number) and `input`. A session that ends with `:quit` or end of input exits 0 whatever its lines reported; read `failed` and the entries. An attach failure exits with its error's code, and a read error on standard input is `E_IO` (exit 3). Ending the session never stops or changes the process. An agent that needs each reply before choosing the next command runs the separate commands instead.
+
+**Admission (§2.3).** (1–2) No runtime mechanism: units and patches are the existing ones. (3) No new representation. (4) Effects and grants follow the existing `exec`, `call` and `apply` paths. (5) One envelope per line with registered codes, collected into one session envelope; no new code. (6) No new operation or trap. (7) Each mutation is recorded exactly as its standalone command records it.
 
 ### 8.7 JSON Value Encoding
 
@@ -1613,3 +1638,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A61 | Admit the main block, the `println` built-in, the `stdout` capability, run-once programs and the host output descriptor (§§4.5, 4.7, 8.3, 8.4, 8.5, 10.6.1). | The first 1.0 workload is a one-line program. It needs a short program form, console output with an explicit grant and a defined output channel that does not mix with the CLI's JSON envelope, while existing cells keep their lifecycle. |
 | A62 | Admit `Bytes`, an owned growable byte buffer: the built-ins `bytes_new`, `bytes_push`, `bytes_len`, `bytes_get`, `bytes_set` and `bytes_clear`, layout kind `bytes`, reflection kind `AL_K_BYTES`, three host services appended to `al_host_api_t`, the JSON encoding `{"len", "hex"}` and the ALSTATE1 byte-buffer encoding (§§4.1, 4.7, 4.8, 7.1, 7.7, 7.8, 8.7, 10.6.2). | Command-line tools, servers and games store and migrate binary data in live state, and strings, streams and sequences build on a byte buffer. A fixed array cannot grow and an arena addresses elements by handle. Appending the services keeps existing bundles and hosts valid. |
 | A63 | Admit data-carrying enum variants: declaration, construction, payload patterns, owned payload moves, tag/union layout and hash, the additive reflection kind, JSON, checkpoint and derived migration by variant name (§§4.1, 4.5, 4.7, 4.9, 7.1, 7.8, 8.4, 8.7, 10.6.3). | Parsers, I/O results and job states need a typed success or error value. Sentinel fields and parallel enums let a program read a payload that does not belong to the active case, and a live migration could not see which case was stored. |
+| A64 | Admit the interactive session `agentlang repl`: one attached process, one command per line over the existing `eval`, `exec`, `call`, `state`, `source`, `apply` and control commands, an exact base carried between edits, and one session envelope in JSON mode (§§8.3, 8.6.1). | The interactive programming workload of §10.6 inspects, evaluates, edits and recovers from a failed edit in one terminal session. Separate invocations made the author carry the target and the edited base by hand, which invites an edit against a stale program. |

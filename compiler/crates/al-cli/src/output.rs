@@ -209,25 +209,31 @@ impl Ctx {
     pub fn has_errors(&self) -> bool { self.diagnostics.iter().any(|d| d.severity == Severity::Error) }
 }
 
-/// An intentionally closed pipe is not an error; a failed artifact write is.
-pub fn emit(ctx: &Ctx, command: &str, outcome: &Outcome) -> u8 {
+/// The §8.3 envelope of `outcome` as one line of JSON text, with `extra` members added first
+/// (an interactive session tags each envelope with its input line).
+pub fn envelope_text(ctx: &Ctx, command: &str, outcome: &Outcome, extra: Map<String, Value>) -> String {
     let remote = outcome.as_ref().err().filter(|f| f.exit == EXIT_DIAGNOSTICS)
         .and_then(|f| f.details.get("diagnostics"));
-    let written = if ctx.json {
-        let mut envelope = Map::new();
-        envelope.insert("ok".into(), Value::Bool(outcome.is_ok()));
-        envelope.insert("command".into(), Value::String(command.into()));
-        match outcome {
-            Ok(s) => { envelope.insert("result".into(), s.result.clone()); }
-            Err(f) => {
-                envelope.insert("error".into(), json!({"code": f.code, "message": f.message, "details": f.details}));
-            }
+    let mut envelope = extra;
+    envelope.insert("ok".into(), Value::Bool(outcome.is_ok()));
+    envelope.insert("command".into(), Value::String(command.into()));
+    match outcome {
+        Ok(s) => { envelope.insert("result".into(), s.result.clone()); }
+        Err(f) => {
+            envelope.insert("error".into(), json!({"code": f.code, "message": f.message, "details": f.details}));
         }
-        envelope.insert("diagnostics".into(), remote.cloned().unwrap_or_else(|| json!(&ctx.diagnostics)));
-        let kept = outcome.as_ref().map_or(&[][..], |s| &s.kept[..]);
-        let text = encode_envelope(&envelope, kept).unwrap_or_else(|_| {
-            r#"{"ok":false,"command":"","error":{"code":"E_INTERNAL","message":"cannot encode the result","details":{}},"diagnostics":[]}"#.into()
-        });
+    }
+    envelope.insert("diagnostics".into(), remote.cloned().unwrap_or_else(|| json!(&ctx.diagnostics)));
+    let kept = outcome.as_ref().map_or(&[][..], |s| &s.kept[..]);
+    encode_envelope(&envelope, kept).unwrap_or_else(|_| {
+        r#"{"ok":false,"command":"","error":{"code":"E_INTERNAL","message":"cannot encode the result","details":{}},"diagnostics":[]}"#.into()
+    })
+}
+
+/// An intentionally closed pipe is not an error; a failed artifact write is.
+pub fn emit(ctx: &Ctx, command: &str, outcome: &Outcome) -> u8 {
+    let written = if ctx.json {
+        let text = envelope_text(ctx, command, outcome, Map::new());
         let mut out = io::stdout().lock();
         writeln!(out, "{text}").and_then(|()| out.flush())
     } else {
