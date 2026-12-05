@@ -1,5 +1,21 @@
 # Release verification
 
+## v0.2 post-release audit
+
+The audit covered the integrated range `7396601..9897d03` (43 commits including merges). The corrected code and regression tests are at `e1f416b64a7ffb0eb7c819426c62b0974a8b72ab`. This record is separate from the original v0.2.0 qualification below; it does not change the product version or the supported platform.
+
+| Checks on the corrected code | Result |
+|---|---|
+| `make test-managed`, default production host | 174 checks passed, none skipped. Real operator UID 1000, agent UID 100000; no single-UID fallback. |
+| `AGENTLANG_HOST=runtime/build/asan/agentlang-host make test-managed` | 174 checks passed with the ASan/UBSan production host, none skipped. |
+| `examples/managed-counter/run.sh` | `Demo complete` with the two distinct UIDs. The restricted runner separately refused before startup with `NoNewPrivs: 1`; it did not count as a gate pass. |
+| Focused Cargo tests, `--locked` | `al-cli` library, CLI and nine managed integration targets: 127 passed. `al-syntax` library, roundtrip and robustness: 23; `al-ir` pipeline and manifest: 16; `al-check` platform: 5. |
+| Native RPC `control_fd_invalid`, `control_fd`, `control_fd_inflight`, `wire` | All four passed with each qualified host: GCC, GCC with ASan/UBSan, and Clang. |
+| Standalone v1 E2E paths | `conformance`, `counter`, `store`, `apply` passed. |
+| Bounded receipt/restart model and evidence index | All 9 mutants detected, 11 replay traces matched; 576 references checked, 0 unresolved. |
+
+New regression cases distinguish an unconfirmed dispatch from a pre-dispatch refusal, reject a stale or same-height forked host journal, preserve an active daemon's scratch and the caller's workspace, and keep source text retrievable across the ABI. See [DESIGN.md amendments A48–A49](../../DESIGN.md#11-amendment-log-revision-2). No new latency measurements, physical power-cut tests, or other target qualifications are claimed.
+
 ## v0.2.0 release — qualified
 
 **Decision: v0.2.0 is release-qualified on the x86-64 Linux/glibc profile below, for the managed single-cell contract of [`DESIGN.md` §8.5.1](../../DESIGN.md#851-managed-single-cell-updates-v02-release-contract) only.** Every check ran on tree `38f1c570903e78693f7f518a29be06069065c80f` in a clean linked worktree; its code is identical to candidate `75442a2d7ce569b330b258cbf5ca4236855b40e2` (the later commits change only this file and add the raw timing file). Product version 0.2.0 (`compiler/Cargo.toml`); runtime ABI remains 1; no language, IR, checkpoint or standalone RPC v1 change.
