@@ -117,11 +117,19 @@ pub enum ItemKind {
     Extern(Extern),
     /// Top-level statements: the main block of a run-once program (DESIGN.md §10.6.1).
     Main(Block),
+    /// `import name;` in a project member: brings library `name` into scope (DESIGN.md §10.6.4).
+    /// Composition removes it; it never reaches a checked program.
+    Import(String),
 }
+
+fn is_false(value: &bool) -> bool { !*value }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StructDecl {
+    /// `pub` (DESIGN.md §10.6.4): visible outside its module. Absent from `ir/v1` when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub public: bool,
     pub name: String,
     pub fields: Vec<Field>,
 }
@@ -129,6 +137,8 @@ pub struct StructDecl {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnumDecl {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub public: bool,
     pub name: String,
     pub variants: Vec<Variant>,
 }
@@ -186,6 +196,8 @@ pub struct Signature {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Function {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub public: bool,
     pub signature: Signature,
     pub body: Box<Block>,
 }

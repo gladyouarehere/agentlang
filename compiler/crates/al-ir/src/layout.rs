@@ -462,7 +462,7 @@ fn layouts_for_target(ast: &Program, diagnostics: &mut Vec<Diagnostic>, little_e
                 ItemKind::Cell { members, .. } => for member in members {
                     if let CellMemberKind::State(name) = &member.kind { graph.resolve(name, &member.span); }
                 },
-                ItemKind::Main(_) => {}
+                ItemKind::Main(_) | ItemKind::Import(_) => {}
             }
         },
         FileKind::Patch(patch) => for item in &patch.kind.items {

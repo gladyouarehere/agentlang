@@ -1,0 +1,13 @@
+{
+  "ticks_before": 2,
+  "request": {},
+  "verify": "ok",
+  "apply": {
+    "ok": true,
+    "state_after": {
+      "tally": {
+        "words": 14
+      }
+    }
+  }
+}

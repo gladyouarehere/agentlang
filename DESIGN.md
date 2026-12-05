@@ -264,11 +264,14 @@ To stop a `step` that does not return, the host raises `TRAP_INTERRUPT` / `TRAP_
 ```ebnf
 program        := (item | main_block)* EOF ;   (* main_block: §10.6.1 *)
 main_block     := stmt+ ;
-item           := struct_decl | enum_decl | cell_decl | fn_decl | extern_decl | patch_decl ;
+item           := "pub"? (struct_decl | enum_decl | fn_decl)   (* pub, import: §10.6.4 *)
+                | cell_decl | extern_decl | patch_decl | import_decl ;
+import_decl    := "import" IDENT ";" ;
+decl_name      := IDENT ("::" IDENT)? ;                   (* module::item, §10.6.4 *)
 
-struct_decl    := "struct" IDENT "{" (field ("," field)* ","?)? "}" ;
+struct_decl    := "struct" decl_name "{" (field ("," field)* ","?)? "}" ;
 field          := IDENT ":" type ;
-enum_decl      := "enum" IDENT "{" variant ("," variant)* ","? "}" ;
+enum_decl      := "enum" decl_name "{" variant ("," variant)* ","? "}" ;
 variant        := IDENT ("(" type ")")? ;            (* payload: §10.6.3 *)
 
 cell_decl      := "cell" IDENT "{" cell_member* "}" ;
@@ -279,19 +282,19 @@ ident_list     := IDENT ("," IDENT)* ","? ;
 
 fn_decl        := "fn" qname "(" params? ")" caps_clause? "->" ret_type block ;
 extern_decl    := "extern" STRING "fn" IDENT "(" params? ")" caps_clause? "->" ret_type ";" ;
-qname          := IDENT ("." IDENT)? ;
+qname          := IDENT ("." IDENT | "::" IDENT)? ;
 caps_clause    := "caps" "[" ident_list? "]" ;
 params         := param ("," param)* ","? ;
 param          := ("in" | "inout" | "move")? IDENT ":" type ;
 ret_type       := "void" | type ;
 
 patch_decl     := "patch" IDENT "base" HASH "{" patch_item* "}" ;
-patch_item     := struct_decl | enum_decl | fn_decl | extern_decl
+patch_item     := "pub"? (struct_decl | enum_decl | fn_decl) | extern_decl
                 | migrate_decl | cell_member | remove_item ;
-migrate_decl   := "migrate" IDENT HASH "->" IDENT "(" IDENT ")" block ;
-remove_item    := "remove" ("fn" qname | "struct" IDENT | "enum" IDENT | "extern" IDENT | "invariants") ";" ;
+migrate_decl   := "migrate" decl_name HASH "->" decl_name "(" IDENT ")" block ;
+remove_item    := "remove" ("fn" qname | "struct" decl_name | "enum" decl_name | "extern" IDENT | "invariants") ";" ;
 
-type           := PRIM | "str" | "Bytes" | IDENT HASH?
+type           := PRIM | "str" | "Bytes" | decl_name HASH?
                 | "[" type ";" INT "]"
                 | "Arena" "<" type ">" | "Handle" "<" type ">" | "Option" "<" type ">" ;
 
@@ -307,7 +310,7 @@ for_stmt       := "for" IDENT "in" for_iter block ;
 for_iter       := cond ".." cond | "handles" "(" "in" place ")" ;
 match_stmt     := "match" cond "{" match_arm+ "}" ;
 match_arm      := pattern "=>" block ","? ;
-pattern        := IDENT HASH? "::" IDENT ("(" (IDENT | "_") ")")? | "Some" "(" IDENT ")" | "None" | "_" ;
+pattern        := decl_name HASH? "::" IDENT ("(" (IDENT | "_") ")")? | "Some" "(" IDENT ")" | "None" | "_" ;
 return_stmt    := "return" expr? ";" ;
 break_stmt     := "break" ";" ;
 continue_stmt  := "continue" ";" ;
@@ -675,7 +678,7 @@ Generated C must be a correct translation for *every* valid program, on every su
 
 - **Headers:** only `agentlang_rt.h` (which itself includes `<float.h> <stdatomic.h> <stdbool.h> <stddef.h> <stdint.h>`). No libc calls are written by the generator; the C compiler may emit calls to the few helpers listed under *Symbols*. Everything else goes through the host API or import slots.
 - **Arithmetic:** every integer operation, shift, cast, index, and division goes through the checked inline helpers of `agentlang_rt.h` (§7.1), never a raw C operator on a narrower-than-`int` or signed operand. Operands and arguments are sequenced into temporaries so that C's unspecified evaluation order cannot be observed.
-- **Names:** every user identifier is mangled with a prefix so no user name can collide with a C keyword or reserved identifier, and the mapping is injective: types `al_t_<Name>`, free functions `al_fn_<name>`, cell functions `al_ce_<len>_<cell>_<name>` (`<len>` is the length of the cell name, so `fn counter.step` and a free `fn counter_step` cannot collide), fields `f_<name>`, locals `v_<name>`; compiler temporaries use a prefix no user name can have (`t<N>_`).
+- **Names:** every user identifier is mangled with a prefix so no user name can collide with a C keyword or reserved identifier, and the mapping is injective: types `al_t_<Name>`, free functions `al_fn_<name>`, cell functions `al_ce_<len>_<cell>_<name>` (`<len>` is the length of the cell name, so `fn counter.step` and a free `fn counter_step` cannot collide), module types `al_tm_<len>_<module>_<Name>` and module functions `al_fm_<len>_<module>_<name>` (§10.6.4; base-program module types in a migration `al_om_<len>_<module>_<Name>_<hash8>`), fields `f_<name>`, locals `v_<name>`; compiler temporaries use a prefix no user name can have (`t<N>_`).
 - **Symbols:** compiled with `-fvisibility=hidden`; the only exported symbol is `al_cell_describe` (or `al_unit_describe`). The only permitted undefined symbols are `memcpy memmove memset memcmp __stack_chk_fail` and the toolchain's weak start-up symbols. This is asserted by a build-time test.
 - **Flags:** `-std=c17 -O2 -fPIC -shared -fvisibility=hidden -fno-strict-aliasing -ffp-contract=off -Wall -Wextra -Wpedantic -Werror`.
 - **Native stack qualification:** For each final object (including wrappers, migration and eval/exec units), bound two distances for every checked activation: from its sampled frame address to its lowest native stack access, and to the next checked callee's frame address. Both must fit **F = 256 KiB**. Include spills, outgoing arguments, aggregate return storage, alignment, red zones, saved registers and return addresses. Fold unchecked generated helpers into their caller. Treat the guard's dispatch to the first wrapper as a checked call too. Inlining is allowed only if the resulting check intervals satisfy the same bounds; unchecked recursive cycles are not allowed.
@@ -1153,8 +1156,9 @@ Positions are 1-based; columns count Unicode scalar values. Trap names appear in
 |---|---|
 | Lexer | `E_LEX_UNEXPECTED_CHAR`, `E_LEX_INVALID_UTF8`, `E_LEX_UNTERMINATED_STRING`, `E_LEX_BAD_ESCAPE`, `E_LEX_BAD_NUMBER`, `E_LEX_BAD_HASH`, `E_LEX_BLOCK_COMMENT` (`/* */` does not exist) |
 | Parser | `E_PARSE_UNEXPECTED_TOKEN` (generic, with the expected tokens), `E_PARSE_TOO_DEEP`, `E_PARSE_EXPR_STMT`, `E_PARSE_CHAINED_COMPARISON`, `E_PARSE_STRUCT_LITERAL_IN_COND`, `E_PARSE_MISSING_RETURN_TYPE` (`-> void` is mandatory), `E_PARSE_LET_NEEDS_INIT`, `E_PARSE_NO_INCREMENT` (`x++`), `E_PARSE_TAIL_EXPR` (a block's last expression without `return`), `E_PARSE_CELL_MEMBER_SEP` (`,` instead of `;`), `E_NO_REFERENCE_TYPES` (`&T`, `&mut T`, `*T`, `&x` arguments), `E_NO_UPDATE_POINT_STMT`, `E_FILE_KIND` (a file is either a program or exactly one `patch`) |
+| Project composition (`al-syntax`) | `E_IMPORT_MISSING` (an import of an unlisted library, a use of a module the project does not import, or `import` in a single file), `E_IMPORT_CYCLE`, `E_MODULE_ITEM` (a cell, cell function, extern or top-level statements in a library, a qualified declaration in a project member, `pub` outside a module), §10.6.4 |
 | Declarations (`al-ir`) | `E_UNKNOWN_TYPE`, `E_DUPLICATE_DEF`, `E_EMPTY_STRUCT`, `E_ARRAY_LEN_ZERO`, `E_OPTION_ELEM_NOT_COPY`, `E_STR_NOT_STORABLE`, `E_TARGET_UNSUPPORTED` |
-| Types (`al-check`) | `E_TYPE_MISMATCH`, `E_TYPE_ANNOTATION_NEEDED`, `E_CAST_INVALID`, `E_UNKNOWN_NAME`, `E_UNKNOWN_VARIANT`, `E_DUPLICATE_FIELD`, `E_ARG_COUNT`, `E_ARG_MODE_MISMATCH`, `E_MATCH_DUPLICATE_ARM`, `E_BREAK_OUTSIDE_LOOP`, `E_DIV_ZERO_CONST`, `E_INDEX_OOB_CONST`, `E_CELL_COUNT`, `E_HOOK_SIG`, `E_MIGRATE_ONLY_SYNTAX`, `E_NOT_COPY` (a by-value use of an `Owned` type where `move` cannot apply), `E_MAIN_SPLIT` (a declaration, or a project member boundary, between two runs of top-level statements, §10.6.1), `E_VARIANT_PAYLOAD` (a variant constructed or matched with a payload it does not declare, or without the payload it declares, §10.6.3) |
+| Types (`al-check`) | `E_TYPE_MISMATCH`, `E_TYPE_ANNOTATION_NEEDED`, `E_CAST_INVALID`, `E_UNKNOWN_NAME`, `E_UNKNOWN_VARIANT`, `E_DUPLICATE_FIELD`, `E_ARG_COUNT`, `E_ARG_MODE_MISMATCH`, `E_MATCH_DUPLICATE_ARM`, `E_BREAK_OUTSIDE_LOOP`, `E_DIV_ZERO_CONST`, `E_INDEX_OOB_CONST`, `E_CELL_COUNT`, `E_HOOK_SIG`, `E_MIGRATE_ONLY_SYNTAX`, `E_NOT_COPY` (a by-value use of an `Owned` type where `move` cannot apply), `E_MAIN_SPLIT` (a declaration, or a project member boundary, between two runs of top-level statements, §10.6.1), `E_VARIANT_PAYLOAD` (a variant constructed or matched with a payload it does not declare, or without the payload it declares, §10.6.3), `E_PRIVATE_ITEM` (a non-`pub` module declaration used outside its module, a root declaration used in a module, or a private type exposed by a `pub` declaration, §10.6.4) |
 | Ownership | `E_MOVE_REQUIRED` (an `Owned` place used as a value without `move`) |
 | Mutability | `E_MUTATE_IN` covers every write or `inout` borrow through something immutable, including assignment to an immutable `let` |
 | Units and tools | `E_UNIT_STALE_BASE`, `E_EVAL_RESULT_NOT_COPY`, `E_CALL_ARG`, `E_CALL_ARG_UNSUPPORTED`, `E_APPLY_BASE_REQUIRED`, `E_APPLY_MIGRATE_FILE`, `E_APPLY_UNREPRESENTABLE`, `E_CC_FAILED`, `E_INTERNAL`, `E_USAGE` |
@@ -1389,7 +1393,7 @@ agentlang/
 
 **Release criterion:** edit a multi-file application locally, produce the same checked program as its single-file equivalent, then change the running cell using only an ordinary source patch. The deliverable is an authoring toolchain for **one cell**, not namespaces, imports, a package registry or separately linked compilation units.
 
-**Project input.** An explicitly supplied `.alproj` is a UTF-8 JSON object, for example `{"format":"agentlang.project/v1","sources":["types.al","queue/operations.al","cell.al"]}`. Both keys are required exactly once; there are no other keys. `sources` has 1–256 distinct strings in declaration order. Each directory component and the final filename stem match `[A-Za-z0-9_-]+`, separated by `/`, with literal `.al` as the suffix. Membership is explicit: no absolute paths, `.`/`..`, backslashes, globs, nested manifests, directory scanning or lookup relative to the process cwd.
+**Project input.** An explicitly supplied `.alproj` is a UTF-8 JSON object, for example `{"format":"agentlang.project/v1","sources":["types.al","queue/operations.al","cell.al"]}`. Both keys are required exactly once; there are no other keys. Format `agentlang.project/v2` additionally accepts `name` and `libraries` (§10.6.4, A65); a v2 manifest without them composes exactly like v1. `sources` has 1–256 distinct strings in declaration order. Each directory component and the final filename stem match `[A-Za-z0-9_-]+`, separated by `/`, with literal `.al` as the suffix. Membership is explicit: no absolute paths, `.`/`..`, backslashes, globs, nested manifests, directory scanning or lookup relative to the process cwd.
 
 Open the selected manifest as a regular file, not a symlink at its final component. Resolve each member relative to that manifest's directory, refusing symlinks at **every** member component and non-regular leaves without blocking or reopening a checked name unsafely. Limit the manifest to **65,536 bytes** and the sum of raw member bytes to **8 MiB**, inclusive, on actual reads. Read each member once per program input; all later stages use those bytes. There is no atomic snapshot promise if another process edits several files concurrently. These local limits do not change the single-file compiler or the tighter managed wire/source limits.
 
@@ -1569,6 +1573,38 @@ with one union member `v<discriminant>` per payload variant, and asserts `sizeof
 
 ---
 
+#### 10.6.4 Named libraries and modules (A65)
+
+**Program.** A word counter and a log filter share text helpers. Each lives in its own project; the helpers live in a third project that both list. Two libraries, and the program itself, may each declare a private `helper` without a clash:
+
+```text
+// textlib/textlib.alproj: {"format":"agentlang.project/v2","name":"text","sources":["text.al"]}
+pub fn count(spaces: u64) -> u64 { return helper(spaces); }
+fn helper(spaces: u64) -> u64 { return spaces + 1; }
+
+// wc/wc.alproj: {"format":"agentlang.project/v2","sources":["wc.al"],"libraries":["../textlib/textlib.alproj"]}
+import text;
+fn helper() -> u64 { return 4; }
+if text::count(helper()) > 3 { println("several words"); }
+```
+
+**Manifests.** Format `agentlang.project/v2` accepts the v1 keys and two optional keys; `agentlang.project/v1` is unchanged and rejects both (`reason: "schema"`).
+- `name`: an identifier `[A-Za-z_][A-Za-z0-9_]*`. A project with a name is a *library*. A library is not a complete program: selecting its manifest as program input is `E_USAGE` with `reason: "library"`.
+- `libraries`: 0–64 distinct relative paths to library manifests, each `(".." | segment) ("/" (".." | segment))* "/"? segment ".alproj"` with `segment = [A-Za-z0-9_-]+`; no absolute path, `.`, empty segment or backslash (`reason: "path"`, `"duplicate"`, `"limit"` with `limit: "library_count"`). Unlike a member, a library path may leave the project through `..`; it is resolved relative to the listing manifest's directory with the member rules of §10.1 (no link at any component, a regular leaf, read once). A listed manifest without `name` is `reason: "library"` at the listing manifest, with `index`.
+- A program input reads its manifest and every listed library manifest transitively; one manifest file (device and inode) reached through several paths is read once, and at most 64 library projects are read (`limit: "library_count"`). Two different manifests with the same `name`, or one list that reaches the same name twice, is `E_USAGE` with `reason: "conflict"` or `"duplicate"`. All members of all projects share the 8 MiB source budget. Every manifest and member is a recorded input for the alias checks of `build` and `apply --emit-patch`.
+
+**Imports.** `import NAME;` is a top-level declaration of a project member (`import` is contextual: it is a declaration only when followed by an identifier and `;`). It makes library `NAME` available in **every member of the same project**, and only there; repeated imports are allowed. `NAME` must be the name of a library listed by that project's own manifest, otherwise `E_IMPORT_MISSING` at the declaration, with `details: {"module", "available"}`. A use of `NAME::…` in a project that does not import `NAME` is `E_IMPORT_MISSING` at the use. Imports form an acyclic graph: an import that closes a cycle is `E_IMPORT_CYCLE` at that declaration, with `details.cycle` the library names from the first repeated library back to it. Only imported libraries are composed; a listed but unimported library is read and parsed but contributes nothing. A single file imports nothing: `import` there is `E_IMPORT_MISSING` from the checker with `available: []`.
+
+**Composition.** Each library reachable through imports is copied into the program once as the *module* `NAME`: its struct, enum and free-function declarations are renamed `NAME::item`, every reference in it to its own declarations is qualified the same way, and its `import` declarations are removed (their comments are carried like end-of-file comments, §10.1). Modules come first, in depth-first post-order of import declarations in member order, then the program's own items. A library contains only structs, enums and free functions: a cell, a cell function, an extern declaration or top-level statements in a library, and a module-qualified declaration name in any project member, are `E_MODULE_ITEM` with `details: {"module", "item"}` (`item` is `cell`, `cell_function`, `extern`, `main` or `qualified_name`).
+
+**Canonical form.** The composed program is an ordinary single-file program; `pack` emits it and it checks to the same IR. A module declaration is spelled with its qualified name and an optional contextual `pub`: `pub fn text::count(spaces: u64) -> u64 { return text::helper(spaces); }`. Qualified names appear wherever a declaration or type is named: `struct text::Tally`, `text::Tally { words: 0 }`, `text::Kind::Word(n)` in expressions and patterns, `remove fn text::helper;` and `migrate text::Tally#… -> text::Tally (old)` in patches. A module path has one level (`module::item`); `a::b::c` is variant `c` of enum `a::b`. `a::b(e)` with a single by-value argument is spelled like a payload variant: lowering reads it as a call of `a::b` when the program declares function `a::b` and no enum `a`, so canonical IR names a call and the canonical source of that IR reparses to it. Library names, manifests and paths never reach the IR: moving a library checkout and updating only the listing path preserves packed source, canonical IR, every hash and generated C.
+
+**Visibility.** A declaration named `m::x` belongs to module `m`; every other declaration (including cells, cell functions, externs and the main block) belongs to the root. A reference from one module, or the root, to a declaration of another module requires that declaration to be `pub`; root declarations are never visible in a module, so a library cannot depend on the program that imports it. A violation is `E_PRIVATE_ITEM` at the reference, with `details: {"name", "module", "from"}`. A `pub` struct field type, enum payload, parameter or return type naming a non-`pub` type of the same module is `E_PRIVATE_ITEM` with `details.exposed_by`. `pub` on a root declaration or a cell function is `E_MODULE_ITEM` with `item: "pub"`. A module name equal to a root declaration name (type, function, extern or cell) is `E_DUPLICATE_DEF` at the root declaration; so is a declaration in a project member named like a library that project imports, or like the project's own library name. `a::b(e)` therefore has one reading. In IR, `pub` is the field `"public": true` on a struct, enum or function declaration and is absent when false, so every existing program keeps its hashes.
+
+**Live edits.** `diff` and `apply` treat module declarations like any other: changing a library function yields `fn text::helper(…)` in the derived patch, a hand-written patch may replace, add or remove qualified declarations, and the checker applies the visibility rules to the merged program. A patch replaces a declaration whole, including `pub`. Imports are not part of a patch; they are checked when the edited project is composed.
+
+**Admission (§2.3).** (1–2) No runtime allocation, borrow, entry or update point is added: composition is static copying. (3) One canonical IR; a library is copied by content into each program that imports it, so two programs may hold different versions of a library without skew, and a module type keeps its usual layout, Live Schema IDL entry and type hash under its qualified name. (4) A library declares no extern and no cell; its effects remain the `caps` of its functions, granted to the importing program as before. (5) Composition and visibility failures are registered diagnostics at the authored member location. (6) No new operation or trap. (7) Import order and manifest graph are explicit; state, checkpoints and replay do not depend on the authoring tree. Generated C mangles module names injectively (§6).
+
 ## 11. Amendment Log (Revision 2)
 
 Revision 1 was the initial canon. Revision 2 changed the following. *Verified* means the mechanism or failure was reproduced in a throwaway C experiment with gcc 16 and clang 23 before being written down.
@@ -1639,3 +1675,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A62 | Admit `Bytes`, an owned growable byte buffer: the built-ins `bytes_new`, `bytes_push`, `bytes_len`, `bytes_get`, `bytes_set` and `bytes_clear`, layout kind `bytes`, reflection kind `AL_K_BYTES`, three host services appended to `al_host_api_t`, the JSON encoding `{"len", "hex"}` and the ALSTATE1 byte-buffer encoding (§§4.1, 4.7, 4.8, 7.1, 7.7, 7.8, 8.7, 10.6.2). | Command-line tools, servers and games store and migrate binary data in live state, and strings, streams and sequences build on a byte buffer. A fixed array cannot grow and an arena addresses elements by handle. Appending the services keeps existing bundles and hosts valid. |
 | A63 | Admit data-carrying enum variants: declaration, construction, payload patterns, owned payload moves, tag/union layout and hash, the additive reflection kind, JSON, checkpoint and derived migration by variant name (§§4.1, 4.5, 4.7, 4.9, 7.1, 7.8, 8.4, 8.7, 10.6.3). | Parsers, I/O results and job states need a typed success or error value. Sentinel fields and parallel enums let a program read a payload that does not belong to the active case, and a live migration could not see which case was stored. |
 | A64 | Admit the interactive session `agentlang repl`: one attached process, one command per line over the existing `eval`, `exec`, `call`, `state`, `source`, `apply` and control commands, an exact base carried between edits, and one session envelope in JSON mode (§§8.3, 8.6.1). | The interactive programming workload of §10.6 inspects, evaluates, edits and recovers from a failed edit in one terminal session. Separate invocations made the author carry the target and the edited base by hand, which invites an edit against a stale program. |
+| A65 | Admit named libraries and one-level modules: manifest format `agentlang.project/v2` with `name` and `libraries`, the contextual `import` and `pub` declarations, module-qualified names `module::item` in canonical source, IR field `public`, composition, visibility and module name mangling, and the diagnostics `E_IMPORT_MISSING`, `E_IMPORT_CYCLE`, `E_MODULE_ITEM` and `E_PRIVATE_ITEM` (§§4.5, 6, 8.4, 10.1, 10.6.4). | The everyday tools workload of §10.6 builds and reuses local libraries across projects. A v0.3 project could only append files into one namespace, so two helpers with the same name collided and every program had to copy shared code. Copying each library into the IR by content keeps one content-addressed program per cell and needs no linker, registry or runtime change. |

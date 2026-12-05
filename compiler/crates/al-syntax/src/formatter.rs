@@ -207,6 +207,11 @@ impl<'a> Formatter<'a> {
                         }
                         ItemKind::Function(function) => f.function(function),
                         ItemKind::Extern(decl) => f.extern_decl(decl),
+                        ItemKind::Import(name) => {
+                            f.text("import ");
+                            f.text(name.as_str());
+                            f.text(";");
+                        }
                         ItemKind::Main(_) => {}
                     });
                 }
@@ -234,6 +239,7 @@ impl<'a> Formatter<'a> {
     }
 
     fn struct_decl(&mut self, decl: &'a StructDecl, end: &'a [Comment]) {
+        if decl.public { self.text("pub "); }
         self.text("struct ");
         self.text(decl.name.as_str());
         self.text(" ");
@@ -247,6 +253,7 @@ impl<'a> Formatter<'a> {
     }
 
     fn enum_decl(&mut self, decl: &'a EnumDecl, end: &'a [Comment]) {
+        if decl.public { self.text("pub "); }
         self.text("enum ");
         self.text(decl.name.as_str());
         self.text(" ");
@@ -329,6 +336,7 @@ impl<'a> Formatter<'a> {
     }
 
     fn function(&mut self, function: &'a Function) {
+        if function.public { self.text("pub "); }
         self.signature(&function.signature);
         self.text(" ");
         self.block(&function.body);

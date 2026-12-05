@@ -84,7 +84,8 @@ pub fn parse(bytes: &[u8]) -> Result<ProgramIr, String> {
     let value = parse_json(bytes)?;
     let (tree, slots) = wire::decode(&value)?;
     let source = al_syntax::fmt_program(&tree);
-    let (ast, _) = al_syntax::parse_program(&source, "source.al");
+    let (mut ast, _) = al_syntax::parse_program(&source, "source.al");
+    if let Some(ast) = &mut ast { al_syntax::resolve_module_calls(ast); }
     let ast = ast.filter(|ast| ast == &tree).ok_or("IR tree has no canonical surface representation")?;
     let (mut ir, errors) = lower(ast);
     if let Some(e) = errors.first() { return Err(format!("{}: {}", e.code, e.message)); }

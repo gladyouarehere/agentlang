@@ -2,6 +2,8 @@
 //! member bytes belong to the lexer.
 
 use std::collections::HashSet;
+
+use std::os::unix::fs::MetadataExt;
 use std::ffi::CString;
 use std::fmt::Display;
 use std::fs::{File, Metadata};
@@ -9,15 +11,20 @@ use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 
+use al_syntax::ProjectUnit;
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 
 use crate::output::{EXIT_USAGE, Failure};
 
 const FORMAT: &str = "agentlang.project/v1";
+/// A project that may name itself as a library and list the libraries it imports (DESIGN.md §10.6.4).
+const FORMAT_V2: &str = "agentlang.project/v2";
 const MAX_MANIFEST_BYTES: usize = 65_536;
 const MAX_SOURCES: usize = 256;
 const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+/// Entries of one `libraries` list, and distinct library projects in one program input.
+const MAX_LIBRARIES: usize = 64;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +33,17 @@ struct Manifest<'a> {
     // Decode each entry at its own index, including errors on non-string values.
     #[serde(borrow)]
     sources: Vec<&'a RawValue>,
+    #[serde(default, borrow)]
+    name: Option<&'a RawValue>,
+    #[serde(default, borrow)]
+    libraries: Option<Vec<&'a RawValue>>,
+}
+
+/// A decoded project manifest: member spellings, the library name, and listed library paths.
+struct Descriptor {
+    sources: Vec<String>,
+    name: Option<String>,
+    libraries: Vec<String>,
 }
 
 fn invalid(path: &str, reason: &str, message: impl Display) -> Failure {
@@ -37,44 +55,89 @@ fn limit(path: &str, bound: &str, message: impl Display) -> Failure {
     invalid(path, "limit", message).with_detail("limit", bound.into())
 }
 
-fn source_names(path: &str, bytes: &[u8]) -> Result<Vec<String>, Failure> {
+fn spelled(part: &str) -> bool {
+    !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// A library name is an identifier: it qualifies the library's declarations (`name::item`).
+fn library_name(name: &str) -> bool {
+    name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn strings(path: &str, key: &str, raws: Vec<&RawValue>) -> Result<Vec<String>, Failure> {
+    raws.into_iter().enumerate().map(|(index, raw)| serde_json::from_str(raw.get()).map_err(|_| {
+        invalid(path, "schema", format_args!("{key}[{index}] must be a string")).with_detail("index", index.into())
+    })).collect()
+}
+
+fn duplicates(path: &str, key: &str, names: &[String]) -> Result<(), Failure> {
+    let mut seen = HashSet::with_capacity(names.len());
+    for (index, name) in names.iter().enumerate() {
+        if !seen.insert(name) {
+            return Err(invalid(path, "duplicate", format_args!("{key}[{index}] repeats {name}"))
+                .with_detail("index", index.into()));
+        }
+    }
+    Ok(())
+}
+
+fn descriptor(path: &str, bytes: &[u8]) -> Result<Descriptor, Failure> {
     let text = std::str::from_utf8(bytes).map_err(|e| invalid(path, "schema", e))?;
     // Serde also accepts positional arrays for a derived struct; the manifest is an object.
     if !text.trim_start().starts_with('{') {
         return Err(invalid(path, "schema", "expected a JSON object"));
     }
     let manifest: Manifest = serde_json::from_str(text).map_err(|e| invalid(path, "schema", e))?;
-    if manifest.format != FORMAT {
-        return Err(invalid(path, "schema", format_args!("expected format {FORMAT}")));
+    let v2 = manifest.format == FORMAT_V2;
+    if !v2 && manifest.format != FORMAT {
+        return Err(invalid(path, "schema", format_args!("expected format {FORMAT} or {FORMAT_V2}")));
+    }
+    if !v2 && (manifest.name.is_some() || manifest.libraries.is_some()) {
+        return Err(invalid(path, "schema", format_args!("name and libraries require format {FORMAT_V2}")));
     }
     let count = manifest.sources.len();
     if !(1..=MAX_SOURCES).contains(&count) {
         let error = limit(path, "source_count", format_args!("expected 1–{MAX_SOURCES} sources"));
         return Err(if count == 0 { error } else { error.with_detail("index", MAX_SOURCES.into()) });
     }
-    let mut names = Vec::with_capacity(count);
-    for (index, raw) in manifest.sources.into_iter().enumerate() {
-        let name: String = serde_json::from_str(raw.get()).map_err(|_| {
-            invalid(path, "schema", format_args!("sources[{index}] must be a string"))
-                .with_detail("index", index.into())
-        })?;
-        let valid = name.strip_suffix(".al").is_some_and(|stem| stem.split('/').all(|part| {
-            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        }));
-        if !valid {
+    let sources = strings(path, "sources", manifest.sources)?;
+    for (index, name) in sources.iter().enumerate() {
+        if !name.strip_suffix(".al").is_some_and(|stem| stem.split('/').all(spelled)) {
             return Err(invalid(path, "path", format_args!("invalid .al path at sources[{index}]"))
                 .with_detail("index", index.into()));
         }
-        names.push(name);
     }
-    let mut seen = HashSet::with_capacity(count);
-    for (index, name) in names.iter().enumerate() {
-        if !seen.insert(name) {
-            return Err(invalid(path, "duplicate", format_args!("sources[{index}] repeats {name}"))
+    duplicates(path, "sources", &sources)?;
+    let name = match manifest.name {
+        None => None,
+        Some(raw) => {
+            let name: String = serde_json::from_str(raw.get()).map_err(|_| invalid(path, "schema", "name must be a string"))?;
+            if !library_name(&name) {
+                return Err(invalid(path, "schema", "name must be an identifier ([A-Za-z_][A-Za-z0-9_]*)"));
+            }
+            Some(name)
+        }
+    };
+    let libraries = strings(path, "libraries", manifest.libraries.unwrap_or_default())?;
+    if libraries.len() > MAX_LIBRARIES {
+        return Err(limit(path, "library_count", format_args!("expected at most {MAX_LIBRARIES} libraries"))
+            .with_detail("index", MAX_LIBRARIES.into()));
+    }
+    // A listed library is a relative manifest path that may leave the project through `..`.
+    for (index, library) in libraries.iter().enumerate() {
+        let valid = library.strip_suffix(".alproj").is_some_and(|stem| {
+            let mut parts: Vec<&str> = stem.split('/').collect();
+            let leaf = parts.pop().unwrap_or_default();
+            spelled(leaf) && parts.iter().all(|part| *part == ".." || spelled(part))
+        });
+        if !valid {
+            return Err(invalid(path, "path", format_args!("invalid .alproj path at libraries[{index}]"))
                 .with_detail("index", index.into()));
         }
     }
-    Ok(names)
+    duplicates(path, "libraries", &libraries)?;
+    Ok(Descriptor { sources, name, libraries })
 }
 
 fn open_at(dir: &File, name: &str, flags: libc::c_int) -> io::Result<File> {
@@ -108,41 +171,129 @@ fn read_at(root: &File, mut name: &str, budget: usize) -> io::Result<(Vec<u8>, M
     Ok((bytes, metadata))
 }
 
-/// Returns `(diagnostic label, original bytes)` in manifest order, ready for `parse_project`.
+/// Returns the root project's `(diagnostic label, original bytes)` in manifest order.
 /// The caller selects the manifest; no other program input is discovered or reopened.
+#[cfg(test)]
 pub fn read_project(path: &str) -> Result<Vec<(String, Vec<u8>)>, Failure> {
-    read_project_recorded(path, |_, _| {})
+    let mut units = read_project_recorded(path, |_, _| {})?;
+    Ok(std::mem::take(&mut units[0].members))
 }
 
+/// The selected manifest's directory spelling (including its separator) and leaf.
+fn split(path: &str) -> (&str, &str) { path.split_at(path.rfind('/').map_or(0, |slash| slash + 1)) }
+
+/// Read the program project at `path` and every library it lists, transitively. Unit 0 is the
+/// program. A library is identified by its manifest file, so one reached through several paths is
+/// read once; two different manifests with the same name are a conflict.
 pub(crate) fn read_project_recorded(
     path: &str, mut record: impl FnMut(&str, Metadata),
-) -> Result<Vec<(String, Vec<u8>)>, Failure> {
-    // Keep the supplied directory spelling (including its separator) for member diagnostics.
-    let (parent, leaf) = path.split_at(path.rfind('/').map_or(0, |slash| slash + 1));
-    let manifest_io = |e| Failure::io(path, "read", &e);
+) -> Result<Vec<ProjectUnit>, Failure> {
+    let (parent, leaf) = split(path);
     let root = File::options().read(true).custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-        .open(if parent.is_empty() { "." } else { parent }).map_err(manifest_io)?;
-    let (bytes, metadata) = read_at(&root, leaf, MAX_MANIFEST_BYTES).map_err(manifest_io)?;
-    if bytes.len() > MAX_MANIFEST_BYTES {
-        return Err(limit(path, "manifest_bytes", format_args!("manifest exceeds {MAX_MANIFEST_BYTES} bytes")));
+        .open(if parent.is_empty() { "." } else { parent }).map_err(|e| Failure::io(path, "read", &e))?;
+    let mut reader = Reader { units: Vec::new(), labels: Vec::new(), files: Vec::new(), remaining: MAX_SOURCE_BYTES, record: &mut record };
+    let (descriptor, _) = reader.unit(&root, parent, leaf, path)?;
+    if descriptor.name.is_some() {
+        return Err(invalid(path, "library", "a library is not a complete program; import it from a program project"));
     }
-    let names = source_names(path, &bytes)?;
-    record(path, metadata);
-    let mut members = Vec::with_capacity(names.len());
-    let mut remaining = MAX_SOURCE_BYTES;
-    for (index, name) in names.into_iter().enumerate() {
-        let result = read_at(&root, &name, remaining);
-        let label = if parent.is_empty() { name } else { format!("{parent}{name}") };
-        let (bytes, metadata) = result.map_err(|e| Failure::io(label.as_str(), "read", &e))?;
-        if bytes.len() > remaining {
-            return Err(limit(path, "source_bytes", format_args!("sources exceed {MAX_SOURCE_BYTES} bytes at index {index}"))
-                .with_detail("index", index.into()));
+    // Breadth-first over listed libraries: (unit, directory, directory spelling, listed paths).
+    let mut pending = vec![(0usize, root, parent.to_owned(), path.to_owned(), descriptor.libraries)];
+    while let Some((unit, dir, dir_label, manifest, libraries)) = pending.pop() {
+        let mut names: Vec<(String, usize)> = Vec::new();
+        for (index, library) in libraries.iter().enumerate() {
+            let (lib_parent, lib_leaf) = split(library);
+            let label = format!("{dir_label}{library}");
+            let io = |e| Failure::io(label.as_str(), "read", &e);
+            let lib_dir = if lib_parent.is_empty() { dir.try_clone().map_err(io)? }
+                else { open_dir(&dir, lib_parent.trim_end_matches('/')).map_err(io)? };
+            let lib_label = format!("{dir_label}{lib_parent}");
+            let known = reader.identify(&lib_dir, lib_leaf).map_err(io)?;
+            let lib = match known {
+                Some(existing) => existing,
+                None => {
+                    if reader.units.len() > MAX_LIBRARIES {
+                        return Err(limit(&manifest, "library_count",
+                            format_args!("expected at most {MAX_LIBRARIES} library projects")).with_detail("index", index.into()));
+                    }
+                    let (descriptor, lib) = reader.unit(&lib_dir, &lib_label, lib_leaf, &label)?;
+                    let Some(name) = descriptor.name.clone() else {
+                        return Err(invalid(&manifest, "library", format_args!("libraries[{index}] {label} names no library"))
+                            .with_detail("index", index.into()));
+                    };
+                    if let Some(other) = reader.units.iter().position(|u| u.name.as_deref() == Some(&name)) {
+                        return Err(invalid(&label, "conflict",
+                            format_args!("another library manifest is also named {name}"))
+                            .with_detail("name", name.into()).with_detail("other", reader.labels[other].clone().into()));
+                    }
+                    reader.units[lib].name = Some(name);
+                    pending.push((lib, lib_dir, lib_label, label.clone(), descriptor.libraries));
+                    lib
+                }
+            };
+            let name = reader.units[lib].name.clone().expect("a library has a name");
+            if names.iter().any(|(n, _)| *n == name) {
+                return Err(invalid(&manifest, "duplicate", format_args!("libraries[{index}] repeats library {name}"))
+                    .with_detail("index", index.into()));
+            }
+            names.push((name, lib));
+            reader.units[unit].libraries.push(lib);
         }
-        remaining -= bytes.len();
-        record(&label, metadata);
-        members.push((label, bytes));
     }
-    Ok(members)
+    Ok(reader.units)
+}
+
+struct Reader<'r, R> {
+    units: Vec<ProjectUnit>,
+    /// Manifest label and `(device, inode)` of each unit.
+    labels: Vec<String>,
+    files: Vec<(u64, u64)>,
+    remaining: usize,
+    record: &'r mut R,
+}
+
+impl<R: FnMut(&str, Metadata)> Reader<'_, R> {
+    /// The unit already read from the manifest `leaf` in `dir`, if any.
+    fn identify(&self, dir: &File, leaf: &str) -> io::Result<Option<usize>> {
+        let entry = open_at(dir, leaf, 0)?;
+        let metadata = entry.metadata()?;
+        Ok(self.files.iter().position(|&id| id == (metadata.dev(), metadata.ino())))
+    }
+
+    /// Read one manifest and its members into a new unit.
+    fn unit(&mut self, dir: &File, parent: &str, leaf: &str, path: &str) -> Result<(Descriptor, usize), Failure> {
+        let manifest_io = |e| Failure::io(path, "read", &e);
+        let (bytes, metadata) = read_at(dir, leaf, MAX_MANIFEST_BYTES).map_err(manifest_io)?;
+        if bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(limit(path, "manifest_bytes", format_args!("manifest exceeds {MAX_MANIFEST_BYTES} bytes")));
+        }
+        let descriptor = descriptor(path, &bytes)?;
+        let id = (metadata.dev(), metadata.ino());
+        (self.record)(path, metadata);
+        let mut members = Vec::with_capacity(descriptor.sources.len());
+        for (index, name) in descriptor.sources.iter().enumerate() {
+            let result = read_at(dir, name, self.remaining);
+            let label = format!("{parent}{name}");
+            let (bytes, metadata) = result.map_err(|e| Failure::io(label.as_str(), "read", &e))?;
+            if bytes.len() > self.remaining {
+                return Err(limit(path, "source_bytes", format_args!("sources exceed {MAX_SOURCE_BYTES} bytes at index {index}"))
+                    .with_detail("index", index.into()));
+            }
+            self.remaining -= bytes.len();
+            (self.record)(&label, metadata);
+            members.push((label, bytes));
+        }
+        self.units.push(ProjectUnit { name: None, members, libraries: Vec::new() });
+        self.labels.push(path.to_owned());
+        self.files.push(id);
+        Ok((descriptor, self.units.len() - 1))
+    }
+}
+
+/// Open a relative directory path one component at a time, refusing links like a member path.
+fn open_dir(root: &File, path: &str) -> io::Result<File> {
+    let mut dir = root.try_clone()?;
+    for part in path.split('/') { dir = open_at(&dir, part, libc::O_DIRECTORY)?; }
+    Ok(dir)
 }
 
 #[cfg(test)]
@@ -226,7 +377,12 @@ mod tests {
             br#"["agentlang.project/v1",["a.al"]]"#,
             br#"{"format":"agentlang.project/v1"}"#,
             br#"{"sources":["a.al"]}"#,
-            br#"{"format":"agentlang.project/v2","sources":["a.al"]}"#,
+            br#"{"format":"agentlang.project/v3","sources":["a.al"]}"#,
+            br#"{"format":"agentlang.project/v1","sources":["a.al"],"name":"lib"}"#,
+            br#"{"format":"agentlang.project/v1","sources":["a.al"],"libraries":[]}"#,
+            br#"{"format":"agentlang.project/v2","sources":["a.al"],"name":"1lib"}"#,
+            br#"{"format":"agentlang.project/v2","sources":["a.al"],"name":7}"#,
+            br#"{"format":"agentlang.project/v2","sources":["a.al"],"libraries":"x.alproj"}"#,
             br#"{"format":1,"sources":["a.al"]}"#,
             br#"{"format":"agentlang.project/v1","sources":"a.al"}"#,
             br#"{"format":"agentlang.project/v1","sources":["a.al"],"extra":0}"#,
@@ -366,5 +522,77 @@ mod tests {
         for expected in [fifo_manifest, fifo] {
             assert_io(rx.recv_timeout(Duration::from_secs(5)).expect("FIFO read blocked"), &expected);
         }
+    }
+
+    fn v2(path: &Path, value: serde_json::Value) {
+        let mut value = value;
+        value["format"] = FORMAT_V2.into();
+        fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+    }
+
+    fn units(path: &Path) -> Result<Vec<ProjectUnit>, Failure> {
+        read_project_recorded(path.to_str().unwrap(), |_, _| {})
+    }
+
+    #[test]
+    fn libraries_are_read_transitively_once_per_manifest_file() {
+        let tmp = Scratch::new("project-libraries").unwrap();
+        for dir in ["app", "text", "nums"] { fs::create_dir(tmp.0.join(dir)).unwrap(); }
+        v2(&tmp.0.join("app/app.alproj"), json!({"sources": ["main.al"], "libraries": ["../nums/nums.alproj", "../text/text.alproj"]}));
+        v2(&tmp.0.join("nums/nums.alproj"), json!({"name": "nums", "sources": ["n.al"], "libraries": ["../text/text.alproj"]}));
+        v2(&tmp.0.join("text/text.alproj"), json!({"name": "text", "sources": ["t.al"]}));
+        for (file, text) in [("app/main.al", "a"), ("nums/n.al", "n"), ("text/t.al", "t")] { fs::write(tmp.0.join(file), text).unwrap(); }
+        let mut recorded = Vec::new();
+        let path = tmp.0.join("app/app.alproj");
+        let units = read_project_recorded(path.to_str().unwrap(), |label, _| recorded.push(label.to_owned())).unwrap();
+        assert_eq!(units.len(), 3, "text is listed twice but read once");
+        assert_eq!(units[0].name, None);
+        let names: Vec<_> = units[0].libraries.iter().map(|&i| units[i].name.clone().unwrap()).collect();
+        assert_eq!(names, ["nums", "text"]);
+        let nums = units[0].libraries[0];
+        assert_eq!(units[nums].libraries, [units[0].libraries[1]]);
+        let text = &units[units[0].libraries[1]];
+        let app = tmp.0.join("app");
+        assert_eq!(text.members, [(format!("{}/../text/t.al", app.display()), b"t".to_vec())]);
+        // Every manifest and member is a recorded input exactly once.
+        assert_eq!(recorded.len(), 6, "{recorded:?}");
+    }
+
+    #[test]
+    fn library_names_paths_and_roles_are_validated() {
+        let tmp = Scratch::new("project-library-errors").unwrap();
+        fs::create_dir(tmp.0.join("lib")).unwrap();
+        fs::create_dir(tmp.0.join("other")).unwrap();
+        fs::write(tmp.0.join("a.al"), "a").unwrap();
+        fs::write(tmp.0.join("lib/l.al"), "l").unwrap();
+        fs::write(tmp.0.join("other/o.al"), "o").unwrap();
+        let path = tmp.0.join("app.alproj");
+        for bad in ["/abs.alproj", "./x.alproj", "x.al", "a//b.alproj", "../.alproj", "a/./b.alproj", "..", "a\\b.alproj", "lib/"] {
+            v2(&path, json!({"sources": ["a.al"], "libraries": ["lib/lib.alproj", bad]}));
+            usage(&path, "path", Some(1));
+        }
+        v2(&path, json!({"sources": ["a.al"], "libraries": ["lib/lib.alproj", "lib/lib.alproj"]}));
+        usage(&path, "duplicate", Some(1));
+
+        // A library is not a program, and a listed manifest must name a library.
+        let lib = tmp.0.join("lib/lib.alproj");
+        v2(&lib, json!({"name": "text", "sources": ["l.al"]}));
+        let e = units(&lib).map(|_| ()).unwrap_err();
+        assert_eq!((e.code.as_str(), e.details["reason"].as_str()), ("E_USAGE", Some("library")));
+        v2(&tmp.0.join("other/other.alproj"), json!({"sources": ["o.al"]}));
+        v2(&path, json!({"sources": ["a.al"], "libraries": ["lib/lib.alproj", "other/other.alproj"]}));
+        usage(&path, "library", Some(1));
+
+        // Two manifests with the same name conflict; one manifest listed twice under two spellings repeats it.
+        v2(&tmp.0.join("other/other.alproj"), json!({"name": "text", "sources": ["o.al"]}));
+        let e = units(&path).map(|_| ()).unwrap_err();
+        assert_eq!((e.code.as_str(), e.details["reason"].as_str(), e.details["name"].as_str()), ("E_USAGE", Some("conflict"), Some("text")));
+        v2(&path, json!({"sources": ["a.al"], "libraries": ["lib/lib.alproj", "other/../lib/lib.alproj"]}));
+        usage(&path, "duplicate", Some(1));
+
+        // A link anywhere on a library path is refused like a member link.
+        symlink(tmp.0.join("lib"), tmp.0.join("linked")).unwrap();
+        v2(&path, json!({"sources": ["a.al"], "libraries": ["linked/lib.alproj"]}));
+        assert_io(units(&path).map(|_| ()).unwrap_err(), &tmp.0.join("linked/lib.alproj"));
     }
 }

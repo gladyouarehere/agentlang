@@ -113,7 +113,7 @@ fn name(kind: &ItemKind) -> Option<String> {
     Some(match kind {
         ItemKind::Struct(s) => s.name.clone(), ItemKind::Enum(e) => e.name.clone(),
         ItemKind::Function(f) => qname(&f.signature.name), ItemKind::Extern(e) => qname(&e.signature.name),
-        ItemKind::Cell { .. } | ItemKind::Main(_) => return None,
+        ItemKind::Cell { .. } | ItemKind::Main(_) | ItemKind::Import(_) => return None,
     })
 }
 

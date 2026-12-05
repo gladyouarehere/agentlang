@@ -7,22 +7,35 @@
 //! | Kind | Spelling |
 //! |---|---|
 //! | struct / enum type | `al_t_<Name>` |
+//! | struct / enum type `m::Name` of a module (§10.6.4) | `al_tm_<len(m)>_<m>_<Name>` |
 //! | free function | `al_fn_<name>` |
+//! | free function `m::f` of a module | `al_fm_<len(m)>_<m>_<f>` |
 //! | cell function `c.f` | `al_ce_<len(c)>_<c>_<f>` |
 //! | field | `f_<name>` |
 //! | local or parameter | `v_<name>` |
 //! | compiler temporary | `t<N>_` (no user name is mangled to this shape) |
-//! | struct / enum of the base program in a migration | `al_o_<Name>_<hash8>` |
+//! | struct / enum of the base program in a migration | `al_o_<Name>_<hash8>`, `al_om_<len(m)>_<m>_<Name>_<hash8>` |
 //! | conversion of migration plan entry `n` | `al_m_<n>` |
 //! | everything else the generator invents | `al_g_…` |
 
 use std::fmt::Write;
 
-pub fn type_name(name: &str) -> String { format!("al_t_{name}") }
+pub fn type_name(name: &str) -> String {
+    match name.split_once("::") {
+        Some((module, item)) => format!("al_tm_{}_{module}_{item}", module.len()),
+        None => format!("al_t_{name}"),
+    }
+}
 
 /// A struct or enum of the base program read by a migration: `al_o_<Name>_<hash8>`. Names are
 /// unique within one program, so the prefix only serves the reader; `al_o_` cannot meet `al_t_`.
-pub fn old_type_name(name: &str, hash: &str) -> String { format!("al_o_{name}_{}", &hash[..hash.len().min(8)]) }
+pub fn old_type_name(name: &str, hash: &str) -> String {
+    let hash = &hash[..hash.len().min(8)];
+    match name.split_once("::") {
+        Some((module, item)) => format!("al_om_{}_{module}_{item}_{hash}", module.len()),
+        None => format!("al_o_{name}_{hash}"),
+    }
+}
 
 /// The conversion of migration plan entry `n` (ticket tk-c935fa).
 pub fn migration(n: usize) -> String { format!("al_m_{n}") }
@@ -30,7 +43,10 @@ pub fn migration(n: usize) -> String { format!("al_m_{n}") }
 pub fn fn_name(qualified: &str) -> String {
     match qualified.split_once('.') {
         Some((cell, member)) => format!("al_ce_{}_{cell}_{member}", cell.len()),
-        None => format!("al_fn_{qualified}"),
+        None => match qualified.split_once("::") {
+            Some((module, item)) => format!("al_fm_{}_{module}_{item}", module.len()),
+            None => format!("al_fn_{qualified}"),
+        },
     }
 }
 

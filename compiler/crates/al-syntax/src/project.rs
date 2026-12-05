@@ -5,11 +5,9 @@
 //! members' items into one ordinary [`Program`]: no new syntax kind, source
 //! marker or file name reaches the tree that is formatted, lowered or hashed.
 
-use std::mem::take;
-
-use crate::ast::{Comment, FileKind, Node, Patch, Program};
+use crate::ast::{FileKind, Patch, Program};
 use crate::diag::{Diagnostic, Span};
-use crate::parser::parse_program;
+use crate::modules::{Composer, ProjectUnit, parse_modules};
 
 /// Parse ordered project members, each given as its diagnostic label (the
 /// manifest parent joined with the member spelling) and its raw source bytes,
@@ -26,23 +24,8 @@ where
     F: AsRef<str>,
     B: AsRef<[u8]>,
 {
-    let mut fragments = Vec::new();
-    let mut diagnostics = Vec::new();
-    for (file, source) in members {
-        match parse_program(source, file.as_ref()) {
-            (Some(Node { kind: FileKind::Patch(patch), .. }), _) => diagnostics.push(patch_member(&patch)),
-            (Some(fragment), _) => fragments.push(fragment),
-            (None, errors) => diagnostics.extend(errors),
-        }
-    }
-    let mut fragments = fragments.into_iter();
-    match fragments.next() {
-        Some(first) if diagnostics.is_empty() => match compose_program(first, fragments) {
-            Ok(program) => (Some(program), diagnostics),
-            Err(errors) => (None, errors),
-        },
-        _ => (None, diagnostics),
-    }
+    let members = members.into_iter().map(|(file, source)| (file.as_ref().to_owned(), source.as_ref().to_vec())).collect();
+    parse_modules(&[ProjectUnit { name: None, members, libraries: Vec::new() }], 0)
 }
 
 /// Compose independently parsed fragments, in order, into one program.
@@ -61,38 +44,20 @@ where
 /// A patch is not a program fragment: each one is rejected with `E_FILE_KIND`
 /// at its `patch` keyword in its own member.
 pub fn compose_program(first: Program, rest: impl IntoIterator<Item = Program>) -> Result<Program, Vec<Diagnostic>> {
-    let mut items = Vec::new();
-    let mut carried: Vec<Comment> = Vec::new();
+    let mut composer = Composer::default();
     let mut errors = Vec::new();
-    let mut eof = first.span.clone();
     for fragment in std::iter::once(first).chain(rest) {
-        eof = fragment.span.clone();
-        let Node { kind, trivia, .. } = fragment;
-        match kind {
-            FileKind::Program(fragment_items) => {
-                for (index, mut item) in fragment_items.into_iter().enumerate() {
-                    if index == 0 && !carried.is_empty() {
-                        carried.append(&mut item.trivia.leading);
-                        item.trivia.leading = take(&mut carried);
-                    }
-                    items.push(item);
-                }
-                carried.extend(trivia.leading);
-                carried.extend(trivia.end);
-            }
-            FileKind::Patch(patch) => errors.push(patch_member(&patch)),
-        }
+        if let FileKind::Patch(patch) = &fragment.kind { errors.push(patch_member(patch)); }
+        composer.append(fragment);
     }
     if !errors.is_empty() {
         return Err(errors);
     }
-    let mut program = Node::new(FileKind::Program(items), eof.at_end());
-    program.trivia.end = carried;
-    Ok(program)
+    Ok(composer.finish().expect("at least one fragment"))
 }
 
 /// `E_FILE_KIND` at the `patch` keyword that begins a member's declaration.
-fn patch_member(patch: &Patch) -> Diagnostic {
+pub(crate) fn patch_member(patch: &Patch) -> Diagnostic {
     let span = &patch.span;
     let keyword = Span { end: span.start + 5, end_line: span.line, end_col: span.col + 5, ..span.clone() };
     let mut diag = Diagnostic::error("E_FILE_KIND", keyword, "Expected a complete program, not a patch");

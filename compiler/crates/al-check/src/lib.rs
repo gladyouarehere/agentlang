@@ -6,6 +6,7 @@ mod caps;
 mod consts;
 pub mod diff;
 mod migrate;
+mod modules;
 mod own;
 mod patch;
 mod platform;
@@ -48,6 +49,7 @@ pub fn check_program(ir: &mut ProgramIr, platform: &Platform, options: &Options)
         return vec![error("E_FILE_KIND", &ir.ast.span, "Expected a complete program, not a patch", json!({"expected":"program"}))];
     }
     let mut diagnostics = check_structure(ir);
+    diagnostics.extend(modules::check_modules(ir));
     diagnostics.extend(check_capabilities(ir, platform));
     diagnostics.extend(elaborate(ir, options.warnings));
     if !options.warnings { diagnostics.retain(|d| d.severity == Severity::Error); }
@@ -386,6 +388,7 @@ macro_rules! codes {
 codes![
     (E_CELL_COUNT, "Wrong cell count", "A complete program declares exactly one cell, or none when it has top-level statements (a main block).", "fn answer() -> i64 { return 42; }", "Declare one cell and its required hooks, or write the program as top-level statements without a cell."),
     (E_MAIN_SPLIT, "Split main block", "Top-level statements form one contiguous main block; a declaration or project member boundary cannot separate them.", "println(\"a\");\nfn f() -> void {}\nprintln(\"b\");", "Move the declaration before or after all top-level statements."),
+    (E_PRIVATE_ITEM, "Item not visible here", "A declaration of a module is visible outside that module only when it is pub, a public declaration exposes only public types of its module, and root declarations are never visible inside a module.", "fn text::helper() -> u64 { return 1; }\nprintln(u64_to_str(text::helper()));", "Declare the item pub in its library, or call a public function of the module instead."),
     (E_HOOK_SIG, "Invalid lifecycle hook contract", "The cell needs one root state and matching init and step functions; destroy is optional.", "fn c.step(in s: State, dt: f64) -> void {}", "Use the expected hook signature for the cell's state."),
     (E_MISSING_RETURN, "Missing return path", "A non-void function must return on every path; a loop may execute zero times.", "fn f(b: bool) -> i64 { if b { return 1; } }", "Return a value on the path that falls through."),
     (E_BREAK_OUTSIDE_LOOP, "Loop control outside a loop", "Break and continue require an enclosing while or for loop.", "fn f() -> void { continue; }", "Remove the statement or move it into a loop."),

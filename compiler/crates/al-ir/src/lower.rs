@@ -55,7 +55,9 @@ fn signature_hash(s: &Signature, types: &TypeTable) -> Option<String> {
         "return": type_id(types, &s.ret.as_ref().map(type_name).unwrap_or_else(|| "void".into()))?, "caps":caps})))
 }
 
-pub fn lower(ast: Program) -> (ProgramIr, Vec<Diagnostic>) {
+pub fn lower(mut ast: Program) -> (ProgramIr, Vec<Diagnostic>) {
+    // `m::f(e)` is a call when the program declares function `m::f` (DESIGN.md §10.6.4).
+    al_syntax::resolve_module_calls(&mut ast);
     let mut diagnostics = Vec::new();
     let types = layout::layouts(&ast, &mut diagnostics);
     let mut signatures = BTreeMap::new();
@@ -77,7 +79,7 @@ pub fn lower(ast: Program) -> (ProgramIr, Vec<Diagnostic>) {
                 ItemKind::Cell { name, .. } => declare(name.clone(), false, None, &item.span),
                 ItemKind::Function(f) => declare(qname(&f.signature.name), false, Some(&f.signature), &item.span),
                 ItemKind::Extern(e) => declare(qname(&e.signature.name), false, Some(&e.signature), &item.span),
-                ItemKind::Main(_) => {}
+                ItemKind::Main(_) | ItemKind::Import(_) => {}
             }
         },
         FileKind::Patch(patch) => for item in &patch.kind.items {

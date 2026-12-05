@@ -64,10 +64,10 @@ pub fn derive_patch(live: &ProgramIr, edited: &ProgramIr, migrations: &[PatchIte
     let mut changed = Vec::new();
     let mut added = Vec::new();
     let mut removed = Vec::new();
-    let mut old_defs: BTreeMap<_, _> = old.iter().filter(|item| !matches!(item.kind, ItemKind::Cell { .. } | ItemKind::Main(_)))
+    let mut old_defs: BTreeMap<_, _> = old.iter().filter(|item| !matches!(item.kind, ItemKind::Cell { .. } | ItemKind::Main(_) | ItemKind::Import(_)))
         .map(|item| (item_name(item), item)).collect();
 
-    for item in new.iter().filter(|item| !matches!(item.kind, ItemKind::Cell { .. } | ItemKind::Main(_))) {
+    for item in new.iter().filter(|item| !matches!(item.kind, ItemKind::Cell { .. } | ItemKind::Main(_) | ItemKind::Import(_))) {
         let key = item_name(item);
         let previous = old_defs.remove(&key);
         if let Some(previous) = previous {
@@ -79,7 +79,7 @@ pub fn derive_patch(live: &ProgramIr, edited: &ProgramIr, migrations: &[PatchIte
                     live.signatures.get(&key) == edited.signatures.get(&key)
                         && base.fn_body_hashes.get(&key) == target.fn_body_hashes.get(&key)
                 }
-                ItemKind::Cell { .. } | ItemKind::Main(_) => unreachable!(),
+                ItemKind::Cell { .. } | ItemKind::Main(_) | ItemKind::Import(_) => unreachable!(),
             };
             if same_hashes && item == previous { continue; }
             changed.push(key);
@@ -91,7 +91,7 @@ pub fn derive_patch(live: &ProgramIr, edited: &ProgramIr, migrations: &[PatchIte
             ItemKind::Enum(decl) => PatchItemKind::Enum(decl.clone()),
             ItemKind::Function(decl) => PatchItemKind::Function(decl.clone()),
             ItemKind::Extern(decl) => PatchItemKind::Extern(decl.clone()),
-            ItemKind::Cell { .. } | ItemKind::Main(_) => unreachable!(),
+            ItemKind::Cell { .. } | ItemKind::Main(_) | ItemKind::Import(_) => unreachable!(),
         };
         edits.push(located(item, kind));
     }
@@ -102,7 +102,7 @@ pub fn derive_patch(live: &ProgramIr, edited: &ProgramIr, migrations: &[PatchIte
             ItemKind::Enum(_) => Removal::Enum(key.clone()),
             ItemKind::Function(decl) => Removal::Function(decl.signature.name.clone()),
             ItemKind::Extern(_) => Removal::Extern(key.clone()),
-            ItemKind::Cell { .. } | ItemKind::Main(_) => unreachable!(),
+            ItemKind::Cell { .. } | ItemKind::Main(_) | ItemKind::Import(_) => unreachable!(),
         };
         edits.push(synthetic(&item.span, PatchItemKind::Remove(kind)));
         removed.push(key);
@@ -196,6 +196,7 @@ fn item_name(item: &Item) -> String {
         ItemKind::Extern(decl) => qname(&decl.signature.name),
         ItemKind::Cell { name, .. } => name.clone(),
         ItemKind::Main(_) => al_ir::MAIN_BLOCK.into(),
+        ItemKind::Import(name) => format!("import {name}"),
     }
 }
 

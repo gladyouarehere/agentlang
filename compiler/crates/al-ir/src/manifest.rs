@@ -419,7 +419,7 @@ pub(crate) fn manifest(
             }
             ItemKind::Struct(decl) => { type_decls.insert(decl.name.as_str(), item); }
             ItemKind::Enum(decl) => { type_decls.insert(decl.name.as_str(), item); }
-            ItemKind::Cell { .. } | ItemKind::Main(_) => {}
+            ItemKind::Cell { .. } | ItemKind::Main(_) | ItemKind::Import(_) => {}
         }
     }
     if crate::uses_println(&ir.ast) && !imports.iter().any(|i| i.name == crate::STDOUT_IMPORT) {

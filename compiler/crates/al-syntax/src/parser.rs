@@ -205,13 +205,24 @@ impl<'s> Parser<'s> {
         self.unexpected(&["string literal"])
     }
 
-    fn named_type(&mut self) -> Parsed<NamedType> {
+    /// A declaration or type name: `name` or the module-qualified `module::name` (§10.6.4).
+    fn decl_name(&mut self) -> Parsed<String> {
         let name = self.ident()?;
+        if !matches!((self.peek(), self.nth(1)), (K::ColonColon, K::Ident(_))) { return Ok(name); }
+        self.bump();
+        Ok(format!("{name}::{}", self.ident()?))
+    }
+
+    fn named_type(&mut self) -> Parsed<NamedType> {
+        let name = self.decl_name()?;
         let hash = if matches!(self.peek(), K::Hash(_)) { Some(self.hash()?) } else { None };
         Ok(NamedType { name, hash })
     }
 
     fn qname(&mut self, qualified: bool) -> Parsed<QName> {
+        if qualified && matches!((self.nth(1), self.nth(2)), (K::ColonColon, K::Ident(_))) {
+            return Ok(QName { name: self.decl_name()?, member: None });
+        }
         let name = self.ident()?;
         let member = if qualified && self.eat(K::Dot) { Some(self.ident()?) } else { None };
         Ok(QName { name, member })
@@ -228,6 +239,17 @@ impl<'s> Parser<'s> {
 
     fn item_start(&self) -> bool {
         matches!(self.peek(), K::Struct | K::Enum | K::Cell | K::Fn | K::Extern | K::Patch)
+            || self.public_start() || self.import_start()
+    }
+
+    /// The contextual `pub` before a struct, enum or function declaration (§10.6.4).
+    fn public_start(&self) -> bool {
+        self.word("pub") && matches!(self.nth(1), K::Struct | K::Enum | K::Fn)
+    }
+
+    /// The contextual `import name;` declaration of a project member (§10.6.4).
+    fn import_start(&self) -> bool {
+        self.word("import") && matches!((self.nth(1), self.nth(2)), (K::Ident(_), K::Semicolon))
     }
 
     /// A token that begins a statement; anything else at top level is reported as before.
@@ -249,7 +271,7 @@ impl<'s> Parser<'s> {
                 }
                 first_is_patch.get_or_insert(is_patch);
             }
-            if !is_patch && self.statement_start() {
+            if !is_patch && !self.public_start() && !self.import_start() && self.statement_start() {
                 // Top-level statements: one main-block item per run (DESIGN.md §10.6.1).
                 if first_is_patch == Some(true) {
                     self.report("E_FILE_KIND", self.span().clone(), "A file contains program items or one patch, not both");
@@ -281,21 +303,43 @@ impl<'s> Parser<'s> {
     }
 
     fn declaration_focus(&self) -> Option<Box<Span>> {
-        let n = match self.peek() {
+        let public = usize::from(self.public_start());
+        let n = match self.nth(public) {
             K::Struct | K::Enum | K::Cell | K::Fn | K::Migrate => 1,
             K::Extern => 3,
+            _ if self.import_start() => 1,
             _ => return None,
         };
-        Some(Box::new(self.tokens.get(self.idx + n)?.token.span.clone()))
+        let first = &self.tokens.get(self.idx + public + n)?.token.span;
+        // A module-qualified name is focused as a whole: `text::helper`.
+        let last = match (self.tokens.get(self.idx + public + n + 1), self.tokens.get(self.idx + public + n + 2)) {
+            (Some(sep), Some(name)) if sep.token.kind == K::ColonColon && matches!(name.token.kind, K::Ident(_)) => &name.token.span,
+            _ => first,
+        };
+        Some(Box::new(first.through(last)))
+    }
+
+    /// Consume a contextual `pub` and report whether it was present.
+    fn public(&mut self) -> bool {
+        let public = self.public_start();
+        if public { self.bump(); }
+        public
     }
 
     fn item(&mut self) -> Parsed<Item> {
         let start = self.start_node();
         let focus = self.declaration_focus();
         let mut cap_locations = None;
+        let public = self.public();
         let (kind, end) = match self.peek() {
-            K::Struct => { let (decl, end) = self.struct_decl()?; (ItemKind::Struct(decl), end) }
-            K::Enum => { let (decl, end) = self.enum_decl()?; (ItemKind::Enum(decl), end) }
+            _ if self.import_start() => {
+                self.bump();
+                let name = self.ident()?;
+                self.expect(K::Semicolon, ";")?;
+                (ItemKind::Import(name), Vec::new())
+            }
+            K::Struct => { let (decl, end) = self.struct_decl(public)?; (ItemKind::Struct(decl), end) }
+            K::Enum => { let (decl, end) = self.enum_decl(public)?; (ItemKind::Enum(decl), end) }
             K::Cell => {
                 self.bump();
                 let name = self.ident()?;
@@ -317,7 +361,7 @@ impl<'s> Parser<'s> {
                 let end = self.close_brace()?;
                 (ItemKind::Cell { name, members }, end)
             }
-            K::Fn => (ItemKind::Function(self.function(&mut cap_locations)?), Vec::new()),
+            K::Fn => (ItemKind::Function(self.function(public, &mut cap_locations)?), Vec::new()),
             K::Extern => (ItemKind::Extern(self.external(&mut cap_locations)?), Vec::new()),
             _ => return self.unexpected(&["struct", "enum", "cell", "fn", "extern", "patch"]),
         };
@@ -337,9 +381,9 @@ impl<'s> Parser<'s> {
         Ok(end)
     }
 
-    fn struct_decl(&mut self) -> Parsed<(StructDecl, Vec<Comment>)> {
+    fn struct_decl(&mut self, public: bool) -> Parsed<(StructDecl, Vec<Comment>)> {
         self.expect(K::Struct, "struct")?;
-        let name = self.ident()?;
+        let name = self.decl_name()?;
         self.expect(K::LBrace, "{")?;
         let mut fields = Vec::new();
         while !self.at(&K::RBrace) {
@@ -352,12 +396,12 @@ impl<'s> Parser<'s> {
             if !comma { break; }
         }
         let end = self.close_brace()?;
-        Ok((StructDecl { name, fields }, end))
+        Ok((StructDecl { public, name, fields }, end))
     }
 
-    fn enum_decl(&mut self) -> Parsed<(EnumDecl, Vec<Comment>)> {
+    fn enum_decl(&mut self, public: bool) -> Parsed<(EnumDecl, Vec<Comment>)> {
         self.expect(K::Enum, "enum")?;
-        let name = self.ident()?;
+        let name = self.decl_name()?;
         self.expect(K::LBrace, "{")?;
         let mut variants = Vec::new();
         loop {
@@ -375,7 +419,7 @@ impl<'s> Parser<'s> {
             if !comma || self.at(&K::RBrace) { break; }
         }
         let end = self.close_brace()?;
-        Ok((EnumDecl { name, variants }, end))
+        Ok((EnumDecl { public, name, variants }, end))
     }
 
     fn cell_member(&mut self, locations: &mut Option<Box<CapLocations>>) -> Parsed<CellMemberKind> {
@@ -412,10 +456,10 @@ impl<'s> Parser<'s> {
         Ok(caps)
     }
 
-    fn function(&mut self, locations: &mut Option<Box<CapLocations>>) -> Parsed<Function> {
+    fn function(&mut self, public: bool, locations: &mut Option<Box<CapLocations>>) -> Parsed<Function> {
         let signature = self.signature(true, locations)?;
         let body = self.block(1)?;
-        Ok(Function { signature, body })
+        Ok(Function { public, signature, body })
     }
 
     fn external(&mut self, locations: &mut Option<Box<CapLocations>>) -> Parsed<Extern> {
@@ -499,17 +543,18 @@ impl<'s> Parser<'s> {
         let focus = self.declaration_focus();
         let mut cap_locations = None;
         let mut migrate_hash = None;
+        let public = self.public();
         let (kind, end) = match self.peek() {
-            K::Struct => { let (decl, end) = self.struct_decl()?; (PatchItemKind::Struct(decl), end) }
-            K::Enum => { let (decl, end) = self.enum_decl()?; (PatchItemKind::Enum(decl), end) }
-            K::Fn => (PatchItemKind::Function(self.function(&mut cap_locations)?), Vec::new()),
+            K::Struct => { let (decl, end) = self.struct_decl(public)?; (PatchItemKind::Struct(decl), end) }
+            K::Enum => { let (decl, end) = self.enum_decl(public)?; (PatchItemKind::Enum(decl), end) }
+            K::Fn => (PatchItemKind::Function(self.function(public, &mut cap_locations)?), Vec::new()),
             K::Extern => (PatchItemKind::Extern(self.external(&mut cap_locations)?), Vec::new()),
             K::Migrate => {
                 self.bump();
-                let old = NamedType { name: self.ident()?, hash: Some(self.hash()?) };
+                let old = NamedType { name: self.decl_name()?, hash: Some(self.hash()?) };
                 migrate_hash = Some(self.last.clone());
                 self.expect(K::Arrow, "->")?;
-                let new = self.ident()?;
+                let new = self.decl_name()?;
                 self.expect(K::LParen, "(")?;
                 let binding = self.ident()?;
                 self.expect(K::RParen, ")")?;
@@ -534,8 +579,8 @@ impl<'s> Parser<'s> {
         self.bump(); // contextual remove
         let target = match self.peek() {
             K::Fn => { self.bump(); Removal::Function(self.qname(true)?) }
-            K::Struct => { self.bump(); Removal::Struct(self.ident()?) }
-            K::Enum => { self.bump(); Removal::Enum(self.ident()?) }
+            K::Struct => { self.bump(); Removal::Struct(self.decl_name()?) }
+            K::Enum => { self.bump(); Removal::Enum(self.decl_name()?) }
             K::Extern => { self.bump(); Removal::Extern(self.ident()?) }
             _ if self.word("invariants") => { self.bump(); Removal::Invariants }
             _ => return self.unexpected(&["fn", "struct", "enum", "extern", "invariants"]),
@@ -829,7 +874,14 @@ impl Parser<'_> {
     fn pattern(&mut self, hash: &mut Option<Span>) -> Parsed<Pattern> {
         match self.peek() {
             K::Ident(_) => {
-                let ty = self.named_type()?;
+                let mut name = self.ident()?;
+                // `module::Enum::Variant` (§10.6.4): the type is qualified when a third segment follows.
+                if matches!((self.peek(), self.nth(1), self.nth(2)), (K::ColonColon, K::Ident(_), K::ColonColon | K::Hash(_))) {
+                    self.bump();
+                    name = format!("{name}::{}", self.ident()?);
+                }
+                let hash_value = if matches!(self.peek(), K::Hash(_)) { Some(self.hash()?) } else { None };
+                let ty = NamedType { name, hash: hash_value };
                 *hash = ty.hash.as_ref().map(|_| self.last.clone());
                 self.expect(K::ColonColon, "::")?;
                 let variant = self.ident()?;
@@ -1062,7 +1114,16 @@ impl Parser<'_> {
 
     fn named_expr(&mut self, structs: bool, depth: usize) -> Parsed<Value> {
         let start = self.span().clone();
-        let name = self.ident()?;
+        let mut name = self.ident()?;
+        if matches!((self.peek(), self.nth(1)), (K::ColonColon, K::Ident(_))) {
+            if matches!(self.nth(2), K::ColonColon | K::Hash(_)) {
+                // `module::Enum::Variant`: a variant of a module-qualified enum (§10.6.4).
+                self.bump();
+                name = format!("{name}::{}", self.ident()?);
+            } else {
+                return self.path_expr(start, name, structs, depth);
+            }
+        }
         if self.at(&K::LParen) || matches!((self.peek(), self.nth(1), self.nth(2)), (K::Dot, K::Ident(_), K::LParen)) {
             let member = if self.eat(K::Dot) { Some(self.ident()?) } else { None };
             self.expect(K::LParen, "(")?;
@@ -1090,6 +1151,32 @@ impl Parser<'_> {
         } else {
             self.value(start, ExprKind::Name(name), 1)
         }
+    }
+
+    /// `a::b` followed by `(`, `{` or neither. `a::b(e)` with one by-value argument keeps the
+    /// payload-variant reading; `resolve_module_calls` makes it a call once `a::b` is known to be
+    /// a function. Other argument lists can only be a call of the module function `a::b`.
+    fn path_expr(&mut self, start: Span, first: String, structs: bool, depth: usize) -> Parsed<Value> {
+        self.bump();
+        let second = self.ident()?;
+        if self.eat(K::LParen) {
+            let call = self.call(start.clone(), QName { name: format!("{first}::{second}"), member: None }, depth)?;
+            let Value { expr, depth: tree_depth, .. } = call;
+            let Node { kind: ExprKind::Call(name, mut args), parts, .. } = *expr else { unreachable!("call() builds a call") };
+            if let [Arg { mode: Mode::Value, .. }] = args.as_slice() {
+                let arg = args.pop().expect("one argument");
+                return self.value(start, ExprKind::VariantPayload(NamedType { name: first, hash: None }, second, arg.value), tree_depth);
+            }
+            let mut value = self.value(start, ExprKind::Call(name, args), tree_depth)?;
+            value.expr.parts = parts;
+            return Ok(value);
+        }
+        if self.at(&K::LBrace) && (structs || self.looks_like_struct()) {
+            let literal = self.struct_expr(start, format!("{first}::{second}"), depth)?;
+            if !structs { self.report_struct_in_condition(&literal.expr.span); }
+            return Ok(literal);
+        }
+        self.value(start, ExprKind::Variant(NamedType { name: first, hash: None }, second), 1)
     }
 
     fn report_struct_in_condition(&mut self, span: &Span) {

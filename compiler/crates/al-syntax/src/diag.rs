@@ -105,6 +105,9 @@ codes![
     (E_NO_UPDATE_POINT_STMT, "Update point is not a statement", "Update points occur between entry invocations when no cell frames or borrows are live.", "update_point;", "Split the work across multiple entry invocations."),
     (E_BORROW_ESCAPE, "Borrow mode in a type position", "A borrow mode belongs before a parameter name, not inside a type.", "let x: in T = y;", "Keep a value here or declare a second-class borrowed parameter."),
     (E_FILE_KIND, "Program and patch declarations cannot be mixed", "A source file is either a program or exactly one patch declaration.", "struct S {} patch c base #12345678 {}", "Place the single patch in a separate file."),
+    (E_IMPORT_MISSING, "Missing import", "A module is used without an import declaration in the same project, or an import names no library listed by the project manifest; a single file imports nothing.", "import text;", "List the library in the manifest's libraries and add import name; to the project that uses it."),
+    (E_IMPORT_CYCLE, "Cyclic import", "Libraries form an acyclic graph: a library cannot import itself directly or through other libraries.", "// text imports util, util imports text\nimport text;", "Move the shared declarations into a third library that both import."),
+    (E_MODULE_ITEM, "Item not allowed in a module", "A library contains only structs, enums and free functions, no cell, main block, extern or cell function; a project member declares no module-qualified name; pub marks only module declarations.", "pub fn f() -> void {}", "Remove the item or move it into the root program; let the library name qualify its declarations."),
 ];
 
 #[cfg(test)]
