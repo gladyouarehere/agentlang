@@ -258,10 +258,26 @@ fn same_ir_repair_is_reconciled_at_each_surviving_sync_prefix() {
     let (error, code) = launch(&f, CELL, STORE, RUN, &[]).err().expect("corrupt control ledger must refuse startup");
     assert_eq!((error["error"]["code"].as_str(), code), (Some("E_STORE_CORRUPT"), 4), "{error}");
     assert_eq!(f.ledger(STORE), corrupt_ledger);
+}
 
-    after.install(&f, &after.ledger, &after.journal);
+#[test]
+fn missing_live_proposal_source_reports_corruption() {
+    if !sandbox() { return; }
+    let mut f = Fixture::new();
+    let mut d = bootstrap(&f);
+    let params = d.proposal(&mut f, GRANT);
+    let receipt = d.ok("submit", params);
+    assert_eq!(receipt["status"], "pending");
+    let target = json!({"proposal_id": receipt["proposal_id"]});
+    let ledger = f.ledger(STORE);
     let object = fs::read_dir(f.path(&format!("{STORE}/control/objects"))).unwrap().next().unwrap().unwrap().path();
     fs::remove_file(object).unwrap();
+    let review = d.operator("review", target.clone());
+    assert_eq!(error_code(&review), "E_STORE_CORRUPT", "{review}");
+    let approval = d.operator("approve", target);
+    assert_eq!(error_code(&approval), "E_CELL_BUSY", "{approval}");
+    assert_eq!(f.ledger(STORE), ledger);
+    d.stop();
     let (error, code) = launch(&f, CELL, STORE, RUN, &[]).err().expect("a referenced source is missing");
     assert_eq!((error["error"]["code"].as_str(), code), (Some("E_STORE_CORRUPT"), 4), "{error}");
 }

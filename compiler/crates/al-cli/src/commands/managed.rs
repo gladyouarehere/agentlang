@@ -48,10 +48,19 @@ fn service_error(error: RpcError) -> Failure {
     Failure::new(exit, error.code, error.message, Value::Object(error.details))
 }
 
-fn exchange(io: &mut BufReader<UnixStream>, req: &Request, frame: &[u8]) -> Result<Reply, Failure> {
+fn check_error_proposal(error: &RpcError, expected: Option<&Hash>) -> Result<(), Failure> {
+    if let Some(id) = expected
+        && let Some(reply_id) = error.details.get("proposal_id")
+        && reply_id.as_str() != Some(id.as_str()) {
+        return Err(transport("error for a different proposal"));
+    }
+    Ok(())
+}
+
+fn exchange(io: &mut BufReader<UnixStream>, req: &Request, frame: &[u8]) -> Result<wire::Reply, Failure> {
     io.get_mut().write_all(frame).map_err(transport)?;
     let line = wire::read_response_line(io).map_err(transport)?.ok_or_else(|| transport("EOF before reply"))?;
-    req.decode_reply(&line).map_err(transport)?.map_err(service_error)
+    req.decode_reply(&line).map_err(transport)
 }
 
 fn run(endpoint: Endpoint, args: &Args) -> Outcome {
@@ -76,7 +85,12 @@ fn run(endpoint: Endpoint, args: &Args) -> Outcome {
     let expected = match &req.method {
         Method::Agent(AgentMethod::Submit(p)) => {
             let inspect = Request { id: format!("{}-inspect", req.id), method: Method::Agent(AgentMethod::Inspect(EmptyParams {})) };
-            let Reply::Agent(AgentResult::Inspect(info)) = exchange(&mut io, &inspect, &inspect.encode().map_err(transport)?)?
+            let reply = exchange(&mut io, &inspect, &inspect.encode().map_err(transport)?)
+                .and_then(|r| r.map_err(service_error)).map_err(|mut f| {
+                    f.message = format!("submit was not sent: preliminary inspect failed: {}", f.message);
+                    f
+                })?;
+            let Reply::Agent(AgentResult::Inspect(info)) = reply
                 else { unreachable!("decode_reply validates the result against the request") };
             Some(p.proposal_id(&info.cell))
         }
@@ -84,20 +98,45 @@ fn run(endpoint: Endpoint, args: &Args) -> Outcome {
             => Some(p.proposal_id.clone()),
         _ => None,
     };
-    exchange(&mut io, &req, &frame).and_then(|reply| outcome(reply, expected.as_ref())).map_err(|mut f| {
-        if let Some(id) = expected { f = f.with_detail("proposal_id", json!(id)); }
-        f
-    })
+    exchange(&mut io, &req, &frame)
+        .and_then(|reply| outcome(reply, expected.as_ref()))
+        .map_err(|mut f| {
+            if f.code == "E_TRANSPORT" {
+                let guidance = match &req.method {
+                    Method::Agent(AgentMethod::Submit(_)) =>
+                        "; use managed proposal to look up this ID (on a fresh delegated channel if the stream was lost or corrupted); keep the original params and nonce",
+                    Method::Agent(AgentMethod::Proposal(_)) =>
+                        "; repeat the lookup on a fresh delegated channel if the stream was lost or corrupted",
+                    Method::Operator(OperatorMethod::Approve(_) | OperatorMethod::Deny(_)) =>
+                        "; check this proposal's receipt before making another decision",
+                    Method::Operator(OperatorMethod::Checkpoint(_) | OperatorMethod::Resume(_)) =>
+                        "; inspect the service before repeating this operation",
+                    _ => "",
+                };
+                f.message.push_str(guidance);
+            }
+            if let Some(id) = expected { f = f.with_detail("proposal_id", json!(id)); }
+            f
+        })
 }
 
-fn outcome(mut reply: Reply, expected: Option<&Hash>) -> Outcome {
+fn outcome(reply: wire::Reply, expected: Option<&Hash>) -> Outcome {
+    let mut reply = match reply {
+        Ok(reply) => reply,
+        Err(error) => {
+            check_error_proposal(&error, expected)?;
+            return Err(service_error(error));
+        }
+    };
     match &reply {
         Reply::Agent(AgentResult::Proposal(r) | AgentResult::Submit(r)) |
         Reply::Operator(OperatorResult::Approve(r) | OperatorResult::Deny(r)) => {
             if expected != Some(r.proposal_id()) { return Err(transport("receipt for a different proposal")); }
-            if !matches!(reply, Reply::Agent(AgentResult::Proposal(_))) &&
-                let Receipt::Denied { error, .. } | Receipt::Failed { error, .. } | Receipt::NotCommitted { error, .. } = r {
-                return Err(service_error(error.clone()));
+            if let Receipt::Denied { error, .. } | Receipt::Failed { error, .. } | Receipt::NotCommitted { error, .. } = r {
+                check_error_proposal(error, expected)?;
+                if !matches!(reply, Reply::Agent(AgentResult::Proposal(_))) {
+                    return Err(service_error(error.clone()));
+                }
             }
         }
         _ => (),

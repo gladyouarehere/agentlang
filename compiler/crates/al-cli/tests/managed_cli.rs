@@ -91,7 +91,7 @@ fn sequential_commands_keep_the_delegated_stream_and_pending_is_not_committed() 
 
 #[test]
 fn uncertain_submit_can_be_queried_without_resubmitting() {
-    for corruption in ["EOF", "partial", "malformed", "wrong_id", "wrong_receipt"] {
+    for corruption in ["EOF", "partial", "malformed", "wrong_id", "wrong_receipt", "wrong_error", "wrong_receipt_error"] {
         let (client, mut server) = pair();
         let (fresh, mut recovery) = pair();
         let job = thread::spawn(move || {
@@ -102,7 +102,15 @@ fn uncertain_submit_can_be_queried_without_resubmitting() {
                 "partial" => server.get_mut().write_all(b"{\"ok\":true").unwrap(),
                 "malformed" => server.get_mut().write_all(b"bad\n").unwrap(),
                 "wrong_id" => respond(&mut server, json!("other"), json!({"ok":true,"result":denied()})),
-                _ => respond(&mut server, id, json!({"ok":true,"result":{"proposal_id":"0".repeat(64),"status":"pending"}})),
+                "wrong_receipt" => respond(&mut server, id, json!({"ok":true,"result":{"proposal_id":"0".repeat(64),"status":"pending"}})),
+                "wrong_error" => respond(&mut server, id, json!({"ok":false,"error":{
+                    "code":"E_STORE_WRITE","message":"not written","details":{"proposal_id":"0".repeat(64)}
+                }})),
+                _ => {
+                    let mut receipt = denied();
+                    receipt["error"]["details"]["proposal_id"] = json!("0".repeat(64));
+                    respond(&mut server, id, json!({"ok":true,"result":receipt}));
+                }
             }
             drop(server);
             let id = read_req(&mut recovery, "proposal", &json!({"proposal_id":proposal()}));
@@ -111,10 +119,45 @@ fn uncertain_submit_can_be_queried_without_resubmitting() {
         let lost = cli(&["managed", "submit"], Some(&client), &params().to_string(), None, 3);
         assert_eq!(lost["error"]["code"], "E_TRANSPORT");
         assert_eq!(lost["error"]["details"], json!({"proposal_id":proposal()}));
+        let guidance = lost["error"]["message"].as_str().unwrap();
+        assert!(guidance.contains("managed proposal") && guidance.contains("fresh delegated channel") && guidance.contains("original params and nonce"));
         let found = cli(&["managed", "proposal"], Some(&fresh), &lost["error"]["details"].to_string(), None, 0);
         assert_eq!(found["result"]["commit_id"], 9);
         job.join().unwrap();
     }
+}
+
+#[test]
+fn failed_preliminary_inspect_does_not_report_a_possible_submission() {
+    let (client, mut server) = pair();
+    let job = thread::spawn(move || {
+        read_req(&mut server, "inspect", &json!({}));
+    });
+    let lost = cli(&["managed", "submit"], Some(&client), &params().to_string(), None, 3);
+    assert_eq!(lost["error"]["code"], "E_TRANSPORT");
+    assert!(lost["error"]["details"].get("proposal_id").is_none());
+    assert!(lost["error"]["message"].as_str().unwrap().contains("submit was not sent"));
+    job.join().unwrap();
+}
+
+#[test]
+fn uncertain_operator_mutation_guides_inspection_without_a_receipt() {
+    let dir = al_cli::pipeline::Scratch::new("managed-cli-operator").unwrap();
+    let path = dir.0.join("operator.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let job = thread::spawn(move || {
+        for method in ["checkpoint", "resume"] {
+            let (stream, _) = listener.accept().unwrap();
+            read_req(&mut BufReader::new(stream), method, &json!({}));
+        }
+    });
+    for method in ["checkpoint", "resume"] {
+        let lost = cli(&["operator", "--socket", path.to_str().unwrap(), method], None, "{}", None, 3);
+        assert_eq!(lost["error"]["code"], "E_TRANSPORT");
+        assert!(lost["error"]["details"].get("proposal_id").is_none());
+        assert!(lost["error"]["message"].as_str().unwrap().contains("inspect the service before repeating"));
+    }
+    job.join().unwrap();
 }
 
 #[test]

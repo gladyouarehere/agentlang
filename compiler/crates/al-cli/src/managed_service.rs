@@ -228,6 +228,8 @@ fn ledger_error(e: io::Error) -> RpcError {
     match e.kind() {
         io::ErrorKind::NotFound => unknown_proposal(),
         io::ErrorKind::WouldBlock => busy(ServiceStatus::Ready, "dispatch_unresolved"),
+        io::ErrorKind::InvalidData => RpcError::with_reason(
+            "E_STORE_CORRUPT", "the managed control ledger references an invalid source object", "control_ledger"),
         _ => busy(ServiceStatus::Recovering, "control_ledger"),
     }
 }
