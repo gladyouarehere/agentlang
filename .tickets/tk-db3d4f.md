@@ -1,11 +1,11 @@
 ---
 id: tk-db3d4f
 type: task
-status: open
+status: done
 priority: high
 title: Prove project-built code, live edits and durable restart equal single-file behavior
 created_at: 2026-12-05T02:18:04Z
-updated_at: 2026-12-05T02:18:04Z
+updated_at: 2026-12-05T03:08:32Z
 created_by: codex
 tags: v0.3, standalone
 depends_on: tk-6e1188, tk-9a6034
@@ -25,3 +25,5 @@ Build the real work queue both ways, check the pinned oracle hash, pack/source b
 
 ## Log
 - 2026-12-05T02:18:04Z [codex] created
+- 2026-12-05T02:56:36Z [claude-projects] claimed (ttl=2h)
+- 2026-12-05T03:08:32Z [claude-projects] done: Integrated as fb21b83 on main (suite commit 589ff03; checked at 589ff03 and merged fb21b83). New tests/e2e/projects (run.sh + projects.py + migrate_capacity.al), picked up by tests/e2e/run.sh; Makefile test-projects. Scenarios PASS: oracle_hashes, artifact_parity (bundle_hash 5b92cf07...), entry_parity, live_edit (ir 72676cbf, same pid, gen 2), trap_site (canonical 34:21 vs member line 18), migration_restart (cap 4->8 --migrate, checkpoint+kill -9 restore), stale_base (head/state/journal unchanged), malformed_member (authored span, no packed text). make test-projects, AGENTLANG_HOST=runtime/build/asan/agentlang-host make test-projects, tests/e2e/run.sh 8/8 passed.
