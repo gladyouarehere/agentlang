@@ -8,7 +8,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
-| [tk-3d5f50](.tickets/tk-3d5f50.md) | open | high | task | Freeze and replay the v0.3 FIFO and durable upgrade control |  |
 | [tk-889cf2](.tickets/tk-889cf2.md) | open | high | task | Infer fixed-array repeat counts from a concrete expected type |  |
 | [tk-a72367](.tickets/tk-a72367.md) | open | high | task | Expose fixed-array extent as a checked read-only place projection |  |
 | [tk-272fbd](.tickets/tk-272fbd.md) | open | high | task | Prove a source-only fixed-array migration under two distinct UIDs |  |
@@ -114,6 +113,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-d25122](.tickets/tk-d25122.md) | done | high | task | Prove source-only project editing and capability approval under two real UIDs |  |
 | [tk-d2c6db](.tickets/tk-d2c6db.md) | done | high | task | Compose complete source fragments without losing comments or diagnostic locations |  |
 | [tk-db3d4f](.tickets/tk-db3d4f.md) | done | high | task | Prove project-built code, live edits and durable restart equal single-file behavior |  |
+| [tk-3d5f50](.tickets/tk-3d5f50.md) | done | high | task | Freeze and replay the v0.3 FIFO and durable upgrade control |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
