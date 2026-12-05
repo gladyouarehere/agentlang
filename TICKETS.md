@@ -13,7 +13,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-ac2246](.tickets/tk-ac2246.md) | open | high | task | Prove prepared params with two principals and publish the operator/agent runbook |  |
 | [tk-aeb065](.tickets/tk-aeb065.md) | open | high | task | Validate one saved managed source against a pristine authoring base |  |
 | [tk-b2da4a](.tickets/tk-b2da4a.md) | open | high | task | Qualify one integrated v0.5.0 handoff candidate or record no-go |  |
-| [tk-849a13](.tickets/tk-849a13.md) | open | high | task | Run the corrected resize recovery proof under two real UIDs on both hosts |  |
 
 ## Closed tickets
 
@@ -122,6 +121,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-fbc78e](.tickets/tk-fbc78e.md) | done | high | task | Qualify v0.4.0 fixed-array extents on one integrated revision or record no-go |  |
 | [tk-880976](.tickets/tk-880976.md) | done | high | bug | make test-managed: recovery check 'checkpoint restores its tick, not later live ticks' fails intermittently |  |
 | [tk-eb4948](.tickets/tk-eb4948.md) | done | high | task | Audit the integrated v0.4 language, authoring and live paths; publish the next scoped queue |  |
+| [tk-849a13](.tickets/tk-849a13.md) | done | high | task | Run the corrected resize recovery proof under two real UIDs on both hosts |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
