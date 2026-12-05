@@ -1,11 +1,11 @@
 ---
 id: tk-f32a0c
 type: task
-status: open
+status: done
 priority: high
 title: Requalify the v0.1 release candidate at one post-fix commit
 created_at: 2026-12-04T07:11:55Z
-updated_at: 2026-12-04T07:11:57Z
+updated_at: 2026-12-05T06:05:26Z
 created_by: codex
 tags: v0.1-audit, release-qualification, pre-v0.2
 depends_on: tk-c10d3a, tk-d2563c, tk-a6dc79, tk-96a0fe, tk-983171, tk-c42191, tk-3ab953, tk-00b51b, tk-a881a9, tk-060fa2, tk-a061b5, tk-12ef45, tk-18a66f, tk-d6f45c, tk-2155e6, tk-a2494c, tk-6edbfe, tk-d546b4, tk-c68dca, tk-2d5c09, tk-e6a783, tk-73aac6, tk-15c4d9, tk-254058, tk-783682, tk-205a09, tk-895f3c, tk-b68e6c, tk-32b0e7, tk-c97cfe, tk-4ad2a8, tk-f2b6f7, tk-d16802, tk-ee9e6e, tk-1c9c1b, tk-cae30d, tk-c32d7d, tk-a991b4, tk-4af212, tk-13cdfa, tk-04e1c9, tk-fb8ddf, tk-a353f8, tk-acf62c, tk-4b79c2, tk-ac62b2, tk-f9a2f9, tk-c60c93, tk-4e8f96, tk-9328fb
@@ -38,3 +38,4 @@ Closed tk-b23522, tk-0d14a2 plus the independent audit tickets listed as depende
 ## Log
 - 2026-12-04T07:11:55Z [codex] created
 - 2026-12-04T07:11:57Z [codex] updated
+- 2026-12-05T06:05:26Z [codex] done: Reconciled the stale open marker with the integrated v0.1 decision 4ea670201c for candidate 5fbf9f393f4c; see tests/verification/README.md, Release candidate (tk-f32a0c). No new qualification.
