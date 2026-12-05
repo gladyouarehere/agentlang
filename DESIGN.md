@@ -173,7 +173,7 @@ Everything outside this section is deferred (§10). Section 4.5 is the complete 
 
 #### Composite & Managed Types
 - **`struct Name { field: Type, ... }`** — C layout (natural alignment and padding), proven by emitted `_Static_assert`s. At least one field (`E_EMPTY_STRUCT`; C17 has no empty structs). `Copy` iff all fields are `Copy`, otherwise `Owned` (single owner, affine moves).
-- **`enum Name { A, B, ... }`** — C-like, at least one variant, represented as `u32` with discriminants `0, 1, …` in declaration order. Values are written `Name::A`. Payload-carrying variants are an unversioned idea (§10).
+- **`enum Name { A, B, ... }`** — C-like, at least one variant, represented as `u32` with discriminants `0, 1, …` in declaration order. Values are written `Name::A`. A variant may carry one payload, `Ok(i64)`; an enum with at least one payload variant is a *payload enum* with the layout, ownership and matching rules of §10.6.2. An enum without payloads keeps exactly this representation and type hash.
 - **`[T; N]`** — inline array, `N ≥ 1`; indexing takes `usize` and is bounds-checked (compile-time error for constant out-of-range indices, `TRAP_INDEX_OOB` otherwise).
   The declared extent is always concrete. The v0.4 expression forms for reading or inheriting it are specified in §10.3.
 - **`Arena<T>`** — owned, growable slab of `T` slots with per-slot generations. `T` must be `Copy` in v0.1 (`E_ARENA_ELEM_NOT_COPY`), so an arena is a flat buffer: cloning it is a memory copy and no element destructors exist. `Arena<T>` itself is `Owned`.
@@ -267,7 +267,8 @@ item           := struct_decl | enum_decl | cell_decl | fn_decl | extern_decl | 
 
 struct_decl    := "struct" IDENT "{" (field ("," field)* ","?)? "}" ;
 field          := IDENT ":" type ;
-enum_decl      := "enum" IDENT "{" IDENT ("," IDENT)* ","? "}" ;
+enum_decl      := "enum" IDENT "{" variant ("," variant)* ","? "}" ;
+variant        := IDENT ("(" type ")")? ;            (* payload: §10.6.2 *)
 
 cell_decl      := "cell" IDENT "{" cell_member* "}" ;
 cell_member    := "state" ":" IDENT ";"
@@ -305,7 +306,7 @@ for_stmt       := "for" IDENT "in" for_iter block ;
 for_iter       := cond ".." cond | "handles" "(" "in" place ")" ;
 match_stmt     := "match" cond "{" match_arm+ "}" ;
 match_arm      := pattern "=>" block ","? ;
-pattern        := IDENT HASH? "::" IDENT | "Some" "(" IDENT ")" | "None" | "_" ;
+pattern        := IDENT HASH? "::" IDENT ("(" (IDENT | "_") ")")? | "Some" "(" IDENT ")" | "None" | "_" ;
 return_stmt    := "return" expr? ";" ;
 break_stmt     := "break" ";" ;
 continue_stmt  := "continue" ";" ;
@@ -329,7 +330,7 @@ unary_expr     := ("-" | "!" | "~") unary_expr | "move" place | postfix_expr ;
 postfix_expr   := primary ("." IDENT | "[" expr "]")* ;
 primary        := INT | FLOAT | STRING | "true" | "false"
                 | IDENT | call
-                | IDENT HASH? "::" IDENT
+                | IDENT HASH? "::" IDENT ("(" expr ")")?
                 | IDENT "{" struct_body? "}"
                 | "[" expr ";" INT "]" | "[" expr ("," expr)* ","? "]"
                 | ("cast" | "truncate") "<" type ">" "(" expr ")"
@@ -427,7 +428,7 @@ patch counter base #90e3ecb2 {
 **Control flow.** `if`, `while`, `for`, `match`, `break`, `continue`, `return` are statements; blocks have no value. Every non-`void` function must `return` on all paths, determined structurally (`E_MISSING_RETURN`); a `while` never counts as returning.
 - `for i in lo..hi { }` — `lo` and `hi` have the same integer type and are evaluated once; `i` is immutable; the range is half-open; no iterations if `lo >= hi`.
 - `for h in handles(in a) { }` — visits the occupied slots of arena `a` in ascending slot order, binding `h: Handle<T>`. On entry, capture the arena's high watermark (`high`, §7.1); test each index in `[0, high)` for occupancy when reached. No borrow is held across the body, so the body may read, write, allocate in, and free from `a`. New slots at or above the captured bound are not visited, even if capacity was already reserved for them.
-- `match` scrutinizes an enum value or an `Option<T>`. Patterns: `Name::Variant`, `Some(x)`, `None`, `_`. Matches must be exhaustive (`E_MATCH_NOT_EXHAUSTIVE`) and arms must not repeat. Omitting `_` on enums is the recommended style: when a patch adds a variant, the compiler lists every `match` that must be updated.
+- `match` scrutinizes an enum value or an `Option<T>`. Patterns: `Name::Variant`, `Name::Variant(x)` and `Name::Variant(_)` for a payload variant (§10.6.2), `Some(x)`, `None`, `_`. Matches must be exhaustive (`E_MATCH_NOT_EXHAUSTIVE`) and arms must not repeat. Omitting `_` on enums is the recommended style: when a patch adds a variant, the compiler lists every `match` that must be updated.
 - `assert e;` raises `TRAP_ASSERT` if `e` is false.
 
 **Places and moves.** A place is a local or parameter followed by field accesses and index operations. Indexing an array takes `usize`; indexing an arena takes a `Handle<T>` and yields the element as a place (`a[h].pos.x = 1.0;`), raising `TRAP_STALE_HANDLE` if the handle is dead.
@@ -505,9 +506,9 @@ migrate Particle#a1b2c3d4 -> Particle (old) {
 **Derivation.** For every pair of old type `A` and new type `B` that the root migration needs, the compiler builds a conversion `M(A, B)` by the first rule that applies:
 
 1. A `migrate A#h -> B` block in the patch — use it. (This applies even when `type_hash(A) == type_hash(B)`: a migrate block is a verified state transformation, so it can also *repair* state.)
-2. `type_hash(A) == type_hash(B)`, **and** no `migrate` block of the patch has a source type that occurs inside `A` (through fields, array elements, option payloads, or arena elements) — identity (arenas are cloned). If such a block exists, rules 3–5 descend into `A` so that the block is reached: a repair `migrate` for a nested type is never skipped.
+2. `type_hash(A) == type_hash(B)`, **and** no `migrate` block of the patch has a source type that occurs inside `A` (through fields, array elements, option payloads, variant payloads, or arena elements) — identity (arenas are cloned). If such a block exists, rules 3–5 descend into `A` so that the block is reached: a repair `migrate` for a nested type is never skipped.
 3. Structural: `[A'; N] → [B'; N]` elementwise; `Option<A'> → Option<B'>` by mapping; `Arena<A'> → Arena<B'>` creates an arena with the **same slot indices, generations, and free list** and converts each occupied element with `M(A', B')`; `Handle<A'> → Handle<B'>` copies the bits and is allowed when `A'` and `B'` have the same name or this patch defines `M(A', B')`, that is, derives it by rules 1–5: a `migrate Particle#h -> Grain` block also retargets `Handle<Option<Particle>>` to `Handle<Option<Grain>>`. The handle conversion never runs `M(A', B')`. A pair that is still being derived when a handle reaches it again (a handle inside its own element) therefore counts as defined; if that pair fails, the patch is rejected anyway.
-4. Enums with the same name, when every old variant name exists in the new enum — mapped by name.
+4. Enums with the same name, when every old variant name exists in the new enum — mapped by name. An old unit variant must map to a unit variant; an old payload variant with payload `P` must map to a payload variant whose payload `Q` has a derivable `M(P, Q)`, which converts the payload of the active variant (§10.6.2).
 5. Structs with the same name and the same set of field names — fieldwise, by name.
 6. Otherwise `E_MIGRATE_UNDERIVABLE` (for the root state type: `E_PATCH_MISSING_MIGRATE`). In particular, a struct that gains, loses, or retypes a field needs an explicit `migrate`: the compiler never invents a default and never converts between scalar types implicitly.
 
@@ -739,7 +740,7 @@ A free slot stores the index of the next free slot in its first four bytes.
 typedef struct al_field_desc { const char *name; uint32_t type; uint32_t offset; } al_field_desc_t;
 typedef struct al_type_desc {
     uint32_t kind;                    /* AL_K_BOOL … AL_K_F64, AL_K_ENUM, AL_K_STRUCT, AL_K_ARRAY,
-                                         AL_K_OPTION, AL_K_HANDLE, AL_K_ARENA */
+                                         AL_K_OPTION, AL_K_HANDLE, AL_K_ARENA, AL_K_PAYLOAD_ENUM (§10.6.2) */
     uint32_t size, align, is_copy;
     const char *name, *type_hash;
     uint32_t elem;                    /* ARRAY / OPTION / HANDLE / ARENA: element type index */
@@ -942,7 +943,7 @@ Every multibyte number is little-endian. Concatenate the following fields with *
 | `u64 m`, then `m` bytes | Length and encoding of exactly one root value |
 | `u32` | CRC-32/ISO-HDLC over **all preceding bytes** (reflected polynomial `0xedb88320`, initial and final XOR `0xffffffff`); EOF follows |
 
-Encode with the reflective walker at an update point. An integer uses its declared width (two's complement for signed; `usize` is 64 bits); a float uses its exact IEEE bits, including signed zero and NaN payloads. A `bool` is one byte, 0 or 1; an enum is its `u32` discriminant. A handle is two `u32`s, index then generation; stale handles are values, not links to validate. Concatenate struct fields in declaration order and array elements in index order, without counts or padding. An option is one tag byte (`0` or `1`); only `1` is followed by its value.
+Encode with the reflective walker at an update point. An integer uses its declared width (two's complement for signed; `usize` is 64 bits); a float uses its exact IEEE bits, including signed zero and NaN payloads. A `bool` is one byte, 0 or 1; an enum is its `u32` discriminant; a payload enum is its `u32` discriminant followed by the encoding of the active variant's payload, if that variant has one (§10.6.2). A handle is two `u32`s, index then generation; stale handles are values, not links to validate. Concatenate struct fields in declaration order and array elements in index order, without counts or padding. An option is one tag byte (`0` or `1`); only `1` is followed by its value.
 
 An arena begins with `u32 high, free_head` (`NIL = 0xffffffff`). For each slot below `high`, in index order, write its `u32` generation:
 
@@ -1132,7 +1133,7 @@ Positions are 1-based; columns count Unicode scalar values. Trap names appear in
 | Lexer | `E_LEX_UNEXPECTED_CHAR`, `E_LEX_INVALID_UTF8`, `E_LEX_UNTERMINATED_STRING`, `E_LEX_BAD_ESCAPE`, `E_LEX_BAD_NUMBER`, `E_LEX_BAD_HASH`, `E_LEX_BLOCK_COMMENT` (`/* */` does not exist) |
 | Parser | `E_PARSE_UNEXPECTED_TOKEN` (generic, with the expected tokens), `E_PARSE_TOO_DEEP`, `E_PARSE_EXPR_STMT`, `E_PARSE_CHAINED_COMPARISON`, `E_PARSE_STRUCT_LITERAL_IN_COND`, `E_PARSE_MISSING_RETURN_TYPE` (`-> void` is mandatory), `E_PARSE_LET_NEEDS_INIT`, `E_PARSE_NO_INCREMENT` (`x++`), `E_PARSE_TAIL_EXPR` (a block's last expression without `return`), `E_PARSE_CELL_MEMBER_SEP` (`,` instead of `;`), `E_NO_REFERENCE_TYPES` (`&T`, `&mut T`, `*T`, `&x` arguments), `E_NO_UPDATE_POINT_STMT`, `E_FILE_KIND` (a file is either a program or exactly one `patch`) |
 | Declarations (`al-ir`) | `E_UNKNOWN_TYPE`, `E_DUPLICATE_DEF`, `E_EMPTY_STRUCT`, `E_ARRAY_LEN_ZERO`, `E_OPTION_ELEM_NOT_COPY`, `E_STR_NOT_STORABLE`, `E_TARGET_UNSUPPORTED` |
-| Types (`al-check`) | `E_TYPE_MISMATCH`, `E_TYPE_ANNOTATION_NEEDED`, `E_CAST_INVALID`, `E_UNKNOWN_NAME`, `E_UNKNOWN_VARIANT`, `E_DUPLICATE_FIELD`, `E_ARG_COUNT`, `E_ARG_MODE_MISMATCH`, `E_MATCH_DUPLICATE_ARM`, `E_BREAK_OUTSIDE_LOOP`, `E_DIV_ZERO_CONST`, `E_INDEX_OOB_CONST`, `E_CELL_COUNT`, `E_HOOK_SIG`, `E_MIGRATE_ONLY_SYNTAX`, `E_NOT_COPY` (a by-value use of an `Owned` type where `move` cannot apply), `E_MAIN_SPLIT` (a declaration, or a project member boundary, between two runs of top-level statements, §10.6.1) |
+| Types (`al-check`) | `E_TYPE_MISMATCH`, `E_TYPE_ANNOTATION_NEEDED`, `E_CAST_INVALID`, `E_UNKNOWN_NAME`, `E_UNKNOWN_VARIANT`, `E_DUPLICATE_FIELD`, `E_ARG_COUNT`, `E_ARG_MODE_MISMATCH`, `E_MATCH_DUPLICATE_ARM`, `E_BREAK_OUTSIDE_LOOP`, `E_DIV_ZERO_CONST`, `E_INDEX_OOB_CONST`, `E_CELL_COUNT`, `E_HOOK_SIG`, `E_MIGRATE_ONLY_SYNTAX`, `E_NOT_COPY` (a by-value use of an `Owned` type where `move` cannot apply), `E_MAIN_SPLIT` (a declaration, or a project member boundary, between two runs of top-level statements, §10.6.1), `E_VARIANT_PAYLOAD` (a variant constructed or matched with a payload it does not declare, or without the payload it declares, §10.6.2) |
 | Ownership | `E_MOVE_REQUIRED` (an `Owned` place used as a value without `move`) |
 | Mutability | `E_MUTATE_IN` covers every write or `inout` borrow through something immutable, including assignment to an immutable `let` |
 | Units and tools | `E_UNIT_STALE_BASE`, `E_EVAL_RESULT_NOT_COPY`, `E_CALL_ARG`, `E_CALL_ARG_UNSUPPORTED`, `E_APPLY_BASE_REQUIRED`, `E_APPLY_MIGRATE_FILE`, `E_APPLY_UNREPRESENTABLE`, `E_CC_FAILED`, `E_INTERNAL`, `E_USAGE` |
@@ -1256,6 +1257,7 @@ One normative encoding of values is used by `state`, `eval`, and checkpoint meta
 | integers | number, exact decimal (all 64 bits; consumers must not parse them as doubles) |
 | floats | shortest decimal that round-trips; `"NaN"`, `"Infinity"`, `"-Infinity"` as strings |
 | enum | variant name string |
+| payload enum (§10.6.2) | unit variant: its name string; payload variant: `{"<Variant>": v}`, an object with exactly that one member |
 | struct | object, fields in declaration order |
 | `[T; N]` | array |
 | `Option<T>` | `null` or `{"some": v}` |
@@ -1446,6 +1448,53 @@ The first ready task delivers the one-line program. Each later ticket must name 
 
 **Admission (§2.3).** (1–2) No allocation mechanism, borrow or update point: the block runs inside the initial activation. (3) One canonical IR item; the placeholder state has a reflected scalar layout. (4) Output is the explicit `stdout` capability resolved through the import table. (5–6) Registered diagnostics and existing traps. (7) No new nondeterminism; output, like a log line or a sent byte, cannot be retracted by a memory rollback.
 
+#### 10.6.2 Data-carrying enum variants (A62)
+
+**Program.** A parser returns a number or the position of its first error; a job queue stores a job that is waiting, running or failed with a code. A *payload enum* states this directly and the checker lists every `match` an added variant affects:
+
+```text
+enum ParseResult {
+    Ok(i64),
+    Err(usize),
+}
+
+fn describe(r: ParseResult) -> i64 {
+    match r {
+        ParseResult::Ok(n) => { return n; }
+        ParseResult::Err(at) => { return 0 - cast<i64>(at); }
+    }
+}
+```
+
+**Declaration.** `variant := IDENT ("(" type ")")?` (§4.5). A variant without parentheses is a *unit variant*. A payload is exactly one storable type: a primitive, struct, enum, array, `Option`, `Handle` or `Arena` (`E_STR_NOT_STORABLE` for `str`). Several fields are carried by a struct payload. Containing the enum itself by value through a payload is `E_LAYOUT_CYCLE`; use a handle. Variant names are unique (`E_DUPLICATE_DEF`). An enum with at least one payload variant is a payload enum; an enum of unit variants only keeps the representation, hash and rules of §4.1 unchanged. A payload enum is `Copy` iff every payload type is `Copy`, otherwise `Owned`.
+
+**Construction.** `Name::V(e)` constructs a payload variant; `Name::U` a unit variant. `e` is checked against the declared payload type like a by-value argument: literals take that type, and an `Owned` place is written `move p` (`E_MOVE_REQUIRED` otherwise). Writing a payload for a unit variant, or omitting the payload of a payload variant, is `E_VARIANT_PAYLOAD` with `details: {"enum", "variant", "payload": <declared payload type or null>}`; a payload of another type is `E_TYPE_MISMATCH`. Inside a `migrate` body, `Name#hash::V(e)` names an old variant as in §4.9.
+
+**Matching.** A payload variant is matched by `Name::V(x)`, which binds `x` to the payload for the arm, or by `Name::V(_)`, which binds nothing. A unit-variant pattern with parentheses, or a payload-variant pattern without them, is `E_VARIANT_PAYLOAD`. Exhaustiveness and duplicate arms are decided per variant name exactly as for C-like enums (`E_MATCH_NOT_EXHAUSTIVE` lists the missing variants, `E_MATCH_DUPLICATE_ARM`). `x` is an immutable binding of the payload type under the usual scope and shadowing rules (`E_SHADOW`).
+- A `Copy` payload is copied into `x`, whatever the scrutinee is.
+- An `Owned` payload can only be bound by a *consuming match*, whose scrutinee is `move p` of a whole local binding or `move` parameter. The match owns the scrutinee value: `x` owns the payload, is destroyed at the end of its arm unless moved, and an unbound payload (`V(_)` or a `_` arm) is destroyed when its arm begins. `move p` counts as a move of `p` for `E_USE_AFTER_MOVE`, `E_CONDITIONAL_MOVE` and `E_MOVE_IN_LOOP`.
+- Binding an `Owned` payload in a match whose scrutinee is not `move p` — a place, a borrow, `old` or `state` — is `E_PARTIAL_MOVE` at the binder; `V(_)` and `_` remain allowed there.
+
+**Operators and conversions.** `==` and `!=` apply to C-like enums only; on a payload enum they are `E_TYPE_MISMATCH`, like structs. `cast` between a payload enum and `u32` is `E_CAST_INVALID`. A payload enum may be an `Option` payload or arena element when it is `Copy`; otherwise `E_OPTION_ELEM_NOT_COPY` / `E_ARENA_ELEM_NOT_COPY` apply. Assigning to an `Owned` payload-enum place destroys its previous value first; destroying a payload enum destroys the payload of its active variant.
+
+**Layout and hash.** Discriminants are `0, 1, …` in declaration order. The tag is a `u32` at offset 0. With `A` the largest alignment and `S` the largest size among the payload types: `payload_offset = round_up(4, A)`, `align = max(4, A)`, `size = round_up(payload_offset + S, align)`. Every payload starts at `payload_offset`; a unit variant has no payload bytes. Generated C declares
+
+```c
+typedef struct al_t_ParseResult { uint32_t tag; union { int64_t v0; uint64_t v1; } payload; } al_t_ParseResult;
+```
+
+with one union member `v<discriminant>` per payload variant, and asserts `sizeof`, `_Alignof` and `offsetof(…, payload)` against the manifest. The type hash preimage is `{"agentlang": "type/v1", "kind": "payload_enum", "name", "copy", "size", "align", "payload_offset", "variants": [{"name", "payload": <payload type_hash or null>}, …]}`. The manifest entry has `kind: "payload_enum"`, `variants` (all names in order), `payload_offset`, and one `fields` entry per payload variant: the variant name, payload type, its `type_hash`, `offset == payload_offset` and size.
+
+**Reflection (ABI 1, additive kind).** The type descriptor kind is `AL_K_PAYLOAD_ENUM` (19, after `AL_K_ARENA`); the layout of `al_type_desc_t` is unchanged. `count` is the number of variants, `variants` their names, `payload_offset` the common payload offset, and `fields` has `count` entries indexed by discriminant: `name` is the variant name, `type` the payload type index or `UINT32_MAX` for a unit variant, `offset == payload_offset`. The host refuses a bundle or unit whose type table contains an unknown kind or an inconsistent payload-enum entry (`E_LOAD_FAILED`); a host older than this amendment refuses such a bundle the same way. The reflective walker reads the `u32` tag and visits only the active variant's payload when it validates (a tag `>= count` is invalid), clones, collects arenas, writes JSON and encodes or decodes a checkpoint. Inactive payload bytes are never read or written.
+
+**JSON and checkpoints.** §8.7: a unit variant is its name string; a payload variant is `{"<Variant>": v}`. At remaining depth zero a payload variant is written `null` and the reply is truncated. A `state --path` field segment that names the active variant of a payload enum descends into its payload; any other variant name is `E_PATH_INVALID` with reason `inactive variant`. Typed `call` arguments use the same encoding: a payload variant is an object with exactly one member naming a payload variant, otherwise `E_CALL_ARG`. `ALSTATE1` (§7.8) writes the `u32` discriminant followed by the active payload's encoding; decoding rejects a discriminant `>= count` as `E_CHECKPOINT_INVALID`.
+
+**Migration.** Rule 4 of §4.9 maps variants by name and converts the active payload with `M(P, Q)`; for example a struct payload that gains a field needs a `migrate` block for that struct, and the enum conversion is then derived. Adding or reordering variants, or turning a C-like enum into a payload enum while keeping its unit variants, is derived. Removing a variant, giving a unit variant a payload or dropping a payload requires a `migrate` block for the enum, otherwise `E_MIGRATE_UNDERIVABLE` (`E_PATCH_MISSING_MIGRATE` for the root state) with `details.variants` listing the variants that cannot be mapped. A `migrate` body can match on `old` and copy `Copy` payloads; an `Owned` payload of `old` cannot be bound there (`E_PARTIAL_MOVE`), so its conversion must be derived.
+
+**Canonical IR (additive).** Existing programs keep their bytes and hashes. In `ir/v1` a unit variant declaration stays the string node; a payload variant's node kind is `{"name": V, "payload": <type>}`. A payload construction is the expression `{"expr": "variant_payload", "value": [<named type>, V, <payload expr>]}`, whose slot precedes its payload's in preorder; a payload pattern is `{"pattern": "variant_payload", "value": [<named type>, V, <binder or null for _>]}`. The canonical source writes `Ok(i64)`, `ParseResult::Ok(n)` and `ParseResult::Ok(_)` without inner spaces.
+
+**Admission (§2.3).** (1) The value is stored inline; an `Owned` payload follows single ownership, so destruction, cloning and migration remain deterministic without a collector. (2) Binders copy or own their payload; no borrow into a payload exists. (3) One canonical declaration, expression and pattern form; an explicit tag/union layout in the Live Schema IDL and a hash over variant names and payload hashes. (4) No effect. (5) One new registered code; missing arms are listed per variant. (6) A corrupted tag is `TRAP_INVALID_STATE` in generated code and an invalid state or checkpoint in the host. (7) Checkpoints encode the discriminant and the active payload only.
+
 ### Constraints retained for future multi-cell and desktop designs
 
 - **Nothing may assume one cell per process.** Context passing instead of globals, per-instance allocation domains, and per-instance guards exist for this reason.
@@ -1523,3 +1572,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A59 | Set the 1.0 product and active queue to a general-purpose, live-editable Linux language (§§1, 2.3, 10.6). Admit the application outcomes, short local program form, library and optional provider work, comparison and performance gates (comparison requirement superseded by A60). | v0.6 qualified managed disk recovery while a local program still lacked storable text, file access and network I/O. Application capability now determines release order. |
 | A60 | Define Linux 1.0 by the applications people can build and change while running (§§1, 10.6). Evaluate performance on those applications and retain verified metaprogramming and interactive recovery for concrete authoring needs. | A59 turned an example of application reach into a requirement to reproduce another language’s facilities. The CLI, game and server exercise reusable user-space capabilities directly. |
 | A61 | Admit the main block, the `println` built-in, the `stdout` capability, run-once programs and the host output descriptor (§§4.5, 4.7, 8.3, 8.4, 8.5, 10.6.1). | The first 1.0 workload is a one-line program. It needs a short program form, console output with an explicit grant and a defined output channel that does not mix with the CLI's JSON envelope, while existing cells keep their lifecycle. |
+| A62 | Admit data-carrying enum variants: declaration, construction, payload patterns, owned payload moves, tag/union layout and hash, the additive reflection kind, JSON, checkpoint and derived migration by variant name (§§4.1, 4.5, 4.7, 4.9, 7.1, 7.8, 8.4, 8.7, 10.6.2). | Parsers, I/O results and job states need a typed success or error value. Sentinel fields and parallel enums let a program read a payload that does not belong to the active case, and a live migration could not see which case was stored. |
