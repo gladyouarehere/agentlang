@@ -10,7 +10,8 @@ The long-term goal is an **agentic operating system**: one in which the composit
 > The standalone interface still accepts **trusted native clients**. It is not a fallback for a managed agent.
 > **v0.3.0** adds [multi-file projects](examples/work-queue/) for one cell: `pack` reproduces the single-file program and `diff` derives an ordinary source patch offline, qualified on the [same profile](tests/verification/README.md#v030-release--qualified). The [v0.3 post-release audit](tests/verification/README.md#v03-post-release-audit) is separate from that release decision.
 > **v0.4.0** makes an array declaration its [only capacity literal](examples/work-queue/README.md#one-capacity-literal-with-extents): `p.len` reads a fixed-array place and `[e; _]` takes its count from the expected type, so the live FIFO grows from four to eight slots by editing one line plus its migration. [Qualified on the same profile](tests/verification/README.md#v040-release--qualified).
-> **v0.5.0** adds offline [`agentlang prepare`](examples/work-queue/README.md#prepared-handoff-agentlang-prepare): from one saved `source` reply and the unedited project copy it refuses a stale workspace and prints the exact managed `verify` or `submit` params, commit number included. [Qualified on the same profile](tests/verification/README.md#v050-release--qualified). No later release is assigned yet.
+> **v0.5.0** adds offline [`agentlang prepare`](examples/work-queue/README.md#prepared-handoff-agentlang-prepare): from one saved `source` reply and the unedited project copy it refuses a stale workspace and prints the exact managed `verify` or `submit` params, commit number included. [Qualified revision and platform](tests/verification/README.md#v050-release--qualified); [post-release fixes](tests/verification/README.md#v05-post-release-audit).
+> **Next: [v0.6 cold-restart qualification](#v06-implementation-queue)**. Existing managed evidence covers process restarts on tmpfs, not loss of the guest OS. This is a work assignment, not a release claim.
 
 ---
 
@@ -165,6 +166,21 @@ and the operator's is `agentlang --json operator --socket "$RUNTIME/operator.soc
 - **[.tickets/](.tickets/)** — the backlog, managed with `agenticket`.
 
 ---
+
+## v0.6 implementation queue
+
+**Goal:** recover an acknowledged patch, approval and checkpoint after booting Linux again on the same ext4 store. An uncertain reply must not apply a same-source repair twice. [Contract: DESIGN.md §10.5](DESIGN.md#105-v06-disk-backed-cold-restart). No new language feature, storage format or privilege.
+
+| Work | Prerequisite |
+|---|---|
+| [Complete the post-v0.5 handoff rerun under two real UIDs](.tickets/tk-235579.md) | Audit handoff; requires a normal operator session |
+| [Boot a disposable Linux guest with a persistent ext4 disk and two UIDs](.tickets/tk-c208da.md) | Audit handoff |
+| [Write the independent expected-state and receipt oracle](.tickets/tk-928ed1.md) | Audit handoff |
+| [Prove orderly shutdown and cold reopen](.tickets/tk-dced2b.md) | Guest + oracle |
+| [Prove recovery after an external guest stop, including a lost reply](.tickets/tk-28459a.md) | Guest + oracle |
+| [Qualify one integrated candidate, or record no-go](.tickets/tk-b5c45f.md) | Both guest proofs + two-UID rerun |
+
+Start from `origin/main` in a dedicated linked worktree. `agenticket list --available --type task --tag v0.6 --json` lists only unblocked assignments; claim one according to [AGENTS.md](AGENTS.md). A daemon restart, a tmpfs result or a skipped guest run cannot qualify this milestone.
 
 ## v0.5 implementation queue
 

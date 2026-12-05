@@ -1,5 +1,18 @@
 # Release verification
 
+## v0.5 post-release audit
+
+Review base: integrated `0b123d1`, after the qualified `58e5d83` candidate below. The following are corrections, **not another release qualification**. The tickets record the integrated changes and the checks run on them:
+
+- [Verified work-queue handoff](../../.tickets/tk-235579.md): submit the reviewed params, not an edit re-read from the workspace. Keep its nonce; look up an uncertain receipt before deciding to submit. Reconcile and freeze a pristine base before reapplying a stale edit.
+- [Managed client correlation](../../.tickets/tk-55e17f.md) and [missing ledger source](../../.tickets/tk-942b99.md): distinguish an unconfirmed reply from an authoritative refusal, and store corruption from ordinary recovery.
+- [Offline migration option](../../.tickets/tk-459421.md): an empty `--migrate` operand is a usage error, not a failed filesystem read.
+- [Native qualification record](../../.tickets/tk-f7a4ff.md): a failed checker launch must not leave the previous record in place.
+
+The integrated audit ran 55 CLI, wire, ledger, service and recovery tests, 23 stack-qualification tests, and both 50-case offline oracles. The published nonce step preserved `u64::MAX` and UTF-8 and refused to replace an existing request. The normal and sanitizer host binaries qualified, but **both** `make test-managed` invocations stopped before any scenario: this launcher's `NoNewPrivs: 1` prevented subordinate UID/GID mapping. No two-UID pass is claimed for these changes. [The remaining real-UID rerun](../../.tickets/tk-235579.md) blocks the next release decision, not development of the VM fixture.
+
+The [next proof](../../DESIGN.md#105-v06-disk-backed-cold-restart) starts with a disk-backed Linux guest and an independent state/receipt oracle. No guest reboot or physical power-cut result is claimed here.
+
 ## v0.5.0 release — qualified
 
 **Decision: v0.5.0 is release-qualified on the x86-64 Linux/glibc profile below, for the exact-base managed handoff of [`DESIGN.md` §10.4](../../DESIGN.md#104-v05-exact-base-managed-handoff) (A54) only.** Every gate ran on candidate `58e5d834e3713fc6b516dbf37ea2d2225e1cc254` in a clean linked worktree. `git status --porcelain` was empty before and after the gates. The candidate was recorded on the release ticket before the first gate started. The later commit that adds this record changes only documentation. Product version 0.5.0 (`compiler/Cargo.toml`, `compiler/Cargo.lock`, `bench/latency/Cargo.lock`, set on the candidate before testing; build manifests record `compiler_version` 0.5.0). Runtime ABI remains 1, managed wire remains 2 and the checkpoint layout is unchanged. v0.5 changed no file under `runtime/`. The new command is local `agentlang prepare`. There is no new managed method, no new language feature and no latency claim.
