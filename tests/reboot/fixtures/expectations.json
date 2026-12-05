@@ -1,0 +1,81 @@
+{
+  "format": 1,
+  "cell": "marker",
+  "type": "MarkState",
+  "seed": {
+    "source": "seed.al",
+    "marker": 41,
+    "step_size": 1,
+    "layout": ["marker", "step_size"],
+    "grants": []
+  },
+  "repair": {
+    "source": "repair.al",
+    "base": "root",
+    "old_layout": {"marker": "i64", "step_size": "i64"},
+    "marker": 42,
+    "added_caps": [],
+    "grants": []
+  },
+  "capability": {
+    "source": "log.al",
+    "base": "repair",
+    "cap": "log",
+    "added_caps": ["log"],
+    "marker": 42,
+    "grants": ["log"]
+  },
+  "nonces": {
+    "repair": "00112233445566778899aabbccddeeff",
+    "capability": "ffeeddccbbaa99887766554433221100"
+  },
+  "checkpoint": {
+    "reason": "request"
+  },
+  "cases": {
+    "clean": {
+      "repair": "committed",
+      "capability": "committed",
+      "repair_reply_lost": false,
+      "require_unknown_before_submit": false,
+      "unsent": false,
+      "checkpoint": true,
+      "cut": false,
+      "marker": 42,
+      "grants": ["log"]
+    },
+    "unclean_pending": {
+      "repair": "committed",
+      "capability": "pending",
+      "repair_reply_lost": false,
+      "require_unknown_before_submit": true,
+      "unsent": false,
+      "checkpoint": true,
+      "cut": true,
+      "marker": 42,
+      "grants": []
+    },
+    "unclean_lost_reply": {
+      "repair": "committed",
+      "capability": "none",
+      "repair_reply_lost": true,
+      "require_unknown_before_submit": false,
+      "unsent": false,
+      "checkpoint": false,
+      "cut": true,
+      "marker": 42,
+      "grants": []
+    },
+    "unclean_never_sent": {
+      "repair": "none",
+      "capability": "none",
+      "repair_reply_lost": false,
+      "require_unknown_before_submit": false,
+      "unsent": true,
+      "checkpoint": false,
+      "cut": true,
+      "marker": 41,
+      "grants": []
+    }
+  }
+}
