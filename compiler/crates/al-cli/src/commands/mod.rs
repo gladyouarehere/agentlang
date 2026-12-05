@@ -24,6 +24,7 @@ mod list;
 mod managed;
 mod pack;
 mod patch;
+mod prepare;
 mod prepare_base;
 mod pause;
 mod resume;
@@ -65,6 +66,7 @@ pub const COMMANDS: &[&Command] = &[
     &patch::COMMAND,
     &apply::COMMAND,
     &diff::COMMAND,
+    &prepare::COMMAND,
     &rollback::COMMAND,
     &resume::COMMAND,
     &pause::COMMAND,

@@ -7,7 +7,7 @@
 //! for that local verification only; nothing here is a grant. No target, host, store, socket,
 //! C compiler or file write is involved.
 
-use al_ir::FinalIr;
+use al_ir::{FinalIr, ProgramIr};
 use al_syntax::{CellMemberKind, FileKind, ItemKind};
 use serde_json::{Value, json};
 
@@ -40,19 +40,24 @@ pub(super) fn checked_base(checked: FinalIr) -> Result<Live, Failure> {
     Ok(Live { cell_name: checked.manifest.cell_name, ir, ir_hash: checked.ir_hash, granted: Vec::new(), generation: Value::Null })
 }
 
-fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
-    let base = base(ctx, &args.pos[0])?;
-    let edited = pipeline::check_file(ctx, &args.pos[1])?;
+/// The capabilities a checked edited program declares: a hypothetical ceiling for verifying the
+/// derived patch locally, never a grant. As in the checker and manifest, the last caps member
+/// supplies it.
+pub(super) fn ceiling(edited: &ProgramIr) -> &[String] {
     let FileKind::Program(items) = &edited.ast.kind else { unreachable!("checked full program") };
-    // As in the checker and manifest, the last caps member supplies the ceiling.
-    let ceiling = items.iter().find_map(|item| match &item.kind {
+    items.iter().find_map(|item| match &item.kind {
         ItemKind::Cell { members, .. } => Some(members),
         _ => None,
     }).and_then(|members| members.iter().rev().find_map(|member| match &member.kind {
         CellMemberKind::Caps(caps) => Some(caps.as_slice()),
         _ => None,
-    })).unwrap_or_default();
-    let derivation = apply::derive(ctx, &base, &edited, args.get("--migrate"), "<derived-patch>", ceiling, None)?;
+    })).unwrap_or_default()
+}
+
+fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
+    let base = base(ctx, &args.pos[0])?;
+    let edited = pipeline::check_file(ctx, &args.pos[1])?;
+    let derivation = apply::derive(ctx, &base, &edited, args.get("--migrate"), "<derived-patch>", ceiling(&edited), None)?;
     if !ctx.json { return Ok(Success::verbatim(Value::Null, derivation.verified.source)); }
     let merged = derivation.verified.outcome.merged.as_ref().expect("verified");
     let mut result = json!({

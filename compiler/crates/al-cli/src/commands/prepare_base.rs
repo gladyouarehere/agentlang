@@ -9,7 +9,6 @@
 //! This is a local consistency check, not authentication: nothing here proves where the reply
 //! came from or what happened to the edited copy. No socket, target, compiler subprocess or file
 //! write is involved, and the edited program is not read.
-#![cfg_attr(not(test), expect(dead_code, reason = "consumed by `agentlang prepare` (tk-9d3d84)"))]
 
 use std::fs::File;
 use std::io::{self, Read};
