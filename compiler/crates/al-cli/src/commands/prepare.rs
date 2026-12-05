@@ -59,9 +59,13 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     // Usage first: nothing is read when the command line is wrong.
     once(args)?;
     let nonce = nonce(args)?;
+    let migrate = args.get("--migrate");
+    if migrate == Some("") {
+        return Err(Failure::usage("--migrate needs a file", args.usage));
+    }
     let checked = prepare_base::check(ctx, &args.pos[0], &args.pos[1])?;
     let edited = pipeline::check_file(ctx, &args.pos[2])?;
-    let derivation = apply::derive(ctx, &checked.base, &edited, args.get("--migrate"), "<derived-patch>",
+    let derivation = apply::derive(ctx, &checked.base, &edited, migrate, "<derived-patch>",
         diff::ceiling(&edited), None)?;
     let source = derivation.verified.source;
     if source.len() > SOURCE_LIMIT {
