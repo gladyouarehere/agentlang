@@ -14,7 +14,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-6c8180](.tickets/tk-6c8180.md) | open | high | task | Store and grow a byte buffer in live state |  |
 | [tk-d9d7e5](.tickets/tk-d9d7e5.md) | open | high | task | Carry data in enum variants and match exhaustively |  |
 | [tk-dd9165](.tickets/tk-dd9165.md) | open | high | task | Change a running HTTP service under traffic |  |
-| [tk-e51804](.tickets/tk-e51804.md) | open | high | task | Install and uninstall the Linux toolchain locally |  |
 | [tk-01c8e4](.tickets/tk-01c8e4.md) | open | medium | task | Remove a measured bottleneck from a 1.0 workload |  |
 | [tk-037869](.tickets/tk-037869.md) | open | medium | task | Recover interactively from a domain error |  |
 | [tk-0da902](.tickets/tk-0da902.md) | open | medium | task | Wait for Linux I/O between cell invocations |  |
@@ -168,6 +167,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-d8b746](.tickets/tk-d8b746.md) | done | high | bug | Oracle rejects the production control-ledger row digest |  |
 | [tk-db06b8](.tickets/tk-db06b8.md) | done | high | bug | Oracle treats an unchanged same-IR program source as store reinitialization |  |
 | [tk-80a49a](.tickets/tk-80a49a.md) | done | high | bug | Unclean cold-restart gate never cuts after an acknowledged operator approval |  |
+| [tk-e51804](.tickets/tk-e51804.md) | done | high | task | Install and uninstall the Linux toolchain locally |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
