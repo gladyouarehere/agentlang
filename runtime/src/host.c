@@ -2590,6 +2590,16 @@ static void host_free(al_host_t *host)
     free(host);
 }
 
+/* The exit status of a run-once program (DESIGN.md §10.6.5): its u8 state, which the main block
+ * set to 0 or to the code of exit(code). A program built before A66 has a bool placeholder
+ * state (false) and exits 0. */
+static int run_once_status(const code_t *code, const void *state)
+{
+    const al_cell_descriptor_t *d = code->d;
+    if (!state || d->state_type >= d->type_count || d->types[d->state_type].kind != AL_K_U8) return 0;
+    return *(const uint8_t *)state;
+}
+
 static bool create_steps(al_host_t *h, const al_host_config_t *cfg, al_host_error_t *err)
 {
     if (!private_dir_ok(cfg->gen_dir)) {
@@ -2649,7 +2659,7 @@ static bool create_steps(al_host_t *h, const al_host_config_t *cfg, al_host_erro
         return false;
     }
     h->status = cfg->start_paused ? AL_HOST_PAUSED : AL_HOST_RUNNING;
-    if (!code->d->step) request_exit(h, 0); /* run once: shut down in order without a tick */
+    if (!code->d->step) request_exit(h, run_once_status(code, h->live.state)); /* run once: no tick */
     return true;
 }
 

@@ -33,7 +33,7 @@ static const al_host_ext_t *const extensions[] = {
  *                [--on-fault park|exit|restore] [--check-invariants never|tick|N]
  *                [--snapshots N] [--mem-limit BYTES] [--request-timeout-ms N] [--paused]
  *                [--store [DIR]] [--restore] [--checkpoint-every N] [--expect-cell NAME]
- *                [--control-fd FD] [--stdout-fd FD] [--stderr-fd FD]
+ *                [--control-fd FD] [--stdout-fd FD] [--stderr-fd FD] [--arg VALUE]...
  * agentlang-host --print-platform
  * An extension's pre_create may supply the cell (the stored head with --store). */
 
@@ -45,6 +45,8 @@ typedef struct options {
     char **grants;
     uint32_t grant_count;
     char *grant_buf;
+    const char **args; /* program arguments, in order (DESIGN.md §10.6.5) */
+    size_t arg_count;
 } options_t;
 
 /* ---- Structured start-up errors (one JSON object on stderr) ---------------- */
@@ -177,6 +179,13 @@ static int parse_args(int argc, char **argv, options_t *o, al_host_config_t *cfg
                 return usage_error(arg, "the flag needs one open descriptor number");
             if (strcmp(arg, "--stdout-fd") == 0) al_platform_set_output_fd((int)u);
             else al_platform_set_stderr_fd((int)u);
+            used = 2;
+        } else if (strcmp(arg, "--arg") == 0) {
+            /* One program argument, which may be empty or start with '-' (DESIGN.md §10.6.5). */
+            if (!value) return usage_error(arg, "--arg needs a value");
+            if (!o->args && !(o->args = calloc((size_t)argc, sizeof *o->args)))
+                return usage_error(arg, "out of memory");
+            o->args[o->arg_count++] = value;
             used = 2;
         } else if (strcmp(arg, "--grant") == 0) {
             if (!value) return usage_error(arg, "--grant needs a comma-separated list of capabilities");
@@ -316,6 +325,10 @@ int main(int argc, char **argv)
         goto out;
     }
     if (status) goto out;
+    if (!al_platform_set_args(opts.arg_count, opts.args)) {
+        status = usage_error("--arg", "out of memory");
+        goto out;
+    }
 
     static char cwd[PATH_BYTES], dir[PATH_BYTES], gen_dir[PATH_BYTES];
     al_host_error_t err;
@@ -371,6 +384,7 @@ int main(int argc, char **argv)
     al_rpc_remove_gen_dir(gen_dir);
     status = run.status;
 out:
+    free(opts.args);
     free(opts.grants);
     free(opts.grant_buf);
     return status;

@@ -304,6 +304,7 @@ fn elaborate(ir: &mut ProgramIr, warnings: bool) -> Vec<Diagnostic> {
                 // The main block is the body of a parameterless void function (DESIGN.md §10.6.1).
                 let name = al_ir::MAIN_BLOCK;
                 let mut b = Body::new(&model, None, types, &slot_of, expression_types, warnings);
+                b.main = true;
                 let size = b.function(&[], &[], Ty::Void, block);
                 let (diagnostics, plan) = b.finish();
                 out.extend(diagnostics);
@@ -387,6 +388,7 @@ macro_rules! codes {
 codes![
     (E_CELL_COUNT, "Wrong cell count", "A complete program declares exactly one cell, or none when it has top-level statements (a main block).", "fn answer() -> i64 { return 42; }", "Declare one cell and its required hooks, or write the program as top-level statements without a cell."),
     (E_MAIN_SPLIT, "Split main block", "Top-level statements form one contiguous main block; a declaration or project member boundary cannot separate them.", "println(\"a\");\nfn f() -> void {}\nprintln(\"b\");", "Move the declaration before or after all top-level statements."),
+    (E_EXIT_OUTSIDE_MAIN, "exit outside the main block", "exit(code) ends a run-once program with an exit status; only the main block can call it, so a function, hook, invariant, migration or unit cannot end the process.", "fn fail() -> void { exit(1); }", "Return a status from the function and call exit in the main block."),
     (E_HOOK_SIG, "Invalid lifecycle hook contract", "The cell needs one root state and matching init and step functions; destroy is optional.", "fn c.step(in s: State, dt: f64) -> void {}", "Use the expected hook signature for the cell's state."),
     (E_MISSING_RETURN, "Missing return path", "A non-void function must return on every path; a loop may execute zero times.", "fn f(b: bool) -> i64 { if b { return 1; } }", "Return a value on the path that falls through."),
     (E_BREAK_OUTSIDE_LOOP, "Loop control outside a loop", "Break and continue require an enclosing while or for loop.", "fn f() -> void { continue; }", "Remove the statement or move it into a loop."),

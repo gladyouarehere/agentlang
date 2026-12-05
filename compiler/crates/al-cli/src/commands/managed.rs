@@ -147,5 +147,5 @@ fn outcome(reply: wire::Reply, expected: Option<&Hash>) -> Outcome {
         _ => None,
     };
     let result = serde_json::to_value(reply).map_err(transport)?;
-    Ok(Success { result, human: None, verbatim: false, kept: Vec::new() }.keeping("value", raw))
+    Ok(Success { result, human: None, verbatim: false, kept: Vec::new(), exit: crate::output::EXIT_OK }.keeping("value", raw))
 }

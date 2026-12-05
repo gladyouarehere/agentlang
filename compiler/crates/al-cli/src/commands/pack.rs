@@ -22,5 +22,5 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     let fin = pipeline::finalize(&ir)?;
     let mut result = json!({"ir_hash": fin.ir_hash});
     result["text"] = fin.source.into();
-    Ok(Success { result, human: None, verbatim: false, kept: Vec::new() })
+    Ok(Success { result, human: None, verbatim: false, kept: Vec::new(), exit: crate::output::EXIT_OK })
 }

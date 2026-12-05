@@ -62,6 +62,12 @@ void al_platform_set_output_fd(int fd);
 /* Binary application stderr, independent of the host's diagnostic stream. */
 void al_platform_set_stderr_fd(int fd);
 
+/* Program arguments (DESIGN.md §10.6.5): the host's --arg values in order, read by the
+ * al_arg_count, al_arg_len and al_arg_byte providers under the `args` capability. values must
+ * stay valid while cells run (argv does). Host side, before starting cells; false when out of
+ * memory, keeping the previous arguments. */
+bool al_platform_set_args(size_t count, const char *const *values);
+
 /* Clock. al_clock_now_ns returns a process-wide published reading of
  * CLOCK_MONOTONIC (a lock-free load, never a system call or a trap). This
  * publishes and returns the calling thread's sample; a later sample from

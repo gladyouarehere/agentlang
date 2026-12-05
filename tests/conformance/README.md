@@ -42,6 +42,7 @@ These cases are inputs and expected observations derived from [DESIGN.md](../../
 | Aliasing across projections | `check/pass/{borrow-disjoint-nested-fields,shared-array-borrows-may-overlap,borrow-elements-of-disjoint-arena-fields,alias-different-fields-below-array-indices,alias-different-fields-below-arena-handles}` | Prefix or two potentially overlapping exclusive array/arena projections → `E_ALIAS_CONFLICT` |
 | Nested call vs pending borrow; move in either argument order | `check/pass/nested-*-let-rewrite`, `completed-scalar-read-before-move`, `move-disjoint-from-pending-borrow` | `check/fail/alias-nested-*`, `alias-pending-*`: mutation via helper, index, allocation/free or overlapping move is rejected |
 | Payload enums (§10.6.3) | `check/pass/payload-enum-parse-result` | `check/fail/{payload-enum-missing-variant,payload-on-unit-variant,payload-variant-missing-payload,payload-pattern-without-binder,unit-pattern-with-binder,payload-wrong-type,owned-payload-bound-from-place,owned-payload-without-move,use-after-consuming-match,payload-enum-equality,payload-enum-cast,payload-enum-contains-itself}` |
+| Program arguments and exit status (§10.6.5) | `check/pass/main-block-args-and-exit` | `check/fail/{exit-outside-main,exit-in-cell-hook,arg-needs-args-cap,arg-index-not-usize,exit-status-out-of-range,args-reserved-names}`; run-time behavior (whitespace, empty and non-UTF-8 arguments, statuses, `arg` past the last argument) is `tests/e2e/linux-language/args.sh` |
 | Capabilities, imports, returns and scopes | `check/pass/{logging-capability-chain,pure-extern-in-invariant,return-from-all-enum-arms,match-scopes-reuse-binding}` | Missing capability, impure invariant, missing arm and shadowed name are independent failures |
 | Checked vs modular integer behavior | `run/{checked_boundary_arithmetic,overflow_*,shift_*,divide_*,remainder_*,wrapping_arithmetic,truncate_low_bits}` | Width-specific endpoints either yield the annotated value or park at the named operation |
 | Casts and floating point | `run/{cast_*,float_special_values,float_no_contraction}` | Both sides of numeric boundaries, rounded conversion, nonfinite values as JSON strings |
@@ -86,7 +87,7 @@ Each row names a representative oracle or the first external test that can obser
 | `E_BUNDLE_MISMATCH` | **External:** `runtime/tests/test_host.c` (`tk-9d3982`). requested and loaded IR hashes differ → gate refusal |
 | `E_CALL_ARG` | [REPL argument E2E](../e2e/repl/arguments.sh): argument JSON does not match entry type → refuse call |
 | `E_CALL_ARG_UNSUPPORTED` | [REPL argument E2E](../e2e/repl/arguments.sh): unsupported entry argument type → refuse call |
-| `E_CAP_MISSING` | [`check/fail/call-needs-capability.al`](check/fail/call-needs-capability.al), [`check/fail/caller-needs-transitive-capability.al`](check/fail/caller-needs-transitive-capability.al) |
+| `E_CAP_MISSING` | [`check/fail/call-needs-capability.al`](check/fail/call-needs-capability.al), [`check/fail/caller-needs-transitive-capability.al`](check/fail/caller-needs-transitive-capability.al), [`check/fail/arg-needs-args-cap.al`](check/fail/arg-needs-args-cap.al) (the `arg` built-in has capability `args`, §10.6.5) |
 | `E_CAP_NOT_GRANTED` | **External:** `runtime/tests/test_host.c` (`tk-9d3982`). ungranted import in a native fixture → gate refusal |
 | `E_CAP_UNKNOWN` | [`check/fail/unknown-capability.al`](check/fail/unknown-capability.al) |
 | `E_CAST_INVALID` | [`check/fail/cast-enum-to-wrong-integer.al`](check/fail/cast-enum-to-wrong-integer.al), [`check/fail/cast-int-to-bool.al`](check/fail/cast-int-to-bool.al), [`check/fail/payload-enum-cast.al`](check/fail/payload-enum-cast.al) |
@@ -100,6 +101,7 @@ Each row names a representative oracle or the first external test that can obser
 | `E_DUPLICATE_FIELD` | [`check/fail/duplicate-declared-field.al`](check/fail/duplicate-declared-field.al), [`check/fail/duplicate-literal-field.al`](check/fail/duplicate-literal-field.al) |
 | `E_EMPTY_STRUCT` | [`check/fail/empty-struct.al`](check/fail/empty-struct.al) |
 | `E_EVAL_RESULT_NOT_COPY` | **External:** `al-check/tests/unit_checks.rs` (`tk-3398c4`). eval returns a live arena → reject owned result |
+| `E_EXIT_OUTSIDE_MAIN` | [`check/fail/exit-outside-main.al`](check/fail/exit-outside-main.al), [`check/fail/exit-in-cell-hook.al`](check/fail/exit-in-cell-hook.al) (span is the callee name, §10.6.5) |
 | `E_EXTERN_CAP_MISMATCH` | [`check/fail/extern-wrong-capability.al`](check/fail/extern-wrong-capability.al) |
 | `E_EXTERN_RUN_ONCE` | [`check/fail/streams-live-import.al`](check/fail/streams-live-import.al); [`check/pass/streams-filter.al`](check/pass/streams-filter.al) checks the run-once form |
 | `E_EXTERN_SIG_MISMATCH` | [`check/fail/extern-wrong-signature.al`](check/fail/extern-wrong-signature.al), [`check/fail/extern-non-c-abi.al`](check/fail/extern-non-c-abi.al) |
@@ -122,7 +124,7 @@ Each row names a representative oracle or the first external test that can obser
 | `E_LEX_INVALID_UTF8` | [`invalid_source_utf8_reports_original_location`](../../compiler/crates/al-syntax/src/lexer.rs) passes raw bytes to the lexer; `.al` fixtures are UTF-8 |
 | `E_LEX_UNEXPECTED_CHAR` | [`syntax/fail/non_ascii_identifier.al`](syntax/fail/non_ascii_identifier.al), [`syntax/fail/unexpected_character.al`](syntax/fail/unexpected_character.al) |
 | `E_LEX_UNTERMINATED_STRING` | [`syntax/fail/unterminated_string.al`](syntax/fail/unterminated_string.al) |
-| `E_LITERAL_RANGE` | [`check/fail/float-literal-range.al`](check/fail/float-literal-range.al), [`check/fail/inferred-literal-range.al`](check/fail/inferred-literal-range.al), [`check/fail/array-length-literal-range.al`](check/fail/array-length-literal-range.al), [`check/fail/repeat-count-literal-range.al`](check/fail/repeat-count-literal-range.al) |
+| `E_LITERAL_RANGE` | [`check/fail/float-literal-range.al`](check/fail/float-literal-range.al), [`check/fail/inferred-literal-range.al`](check/fail/inferred-literal-range.al), [`check/fail/array-length-literal-range.al`](check/fail/array-length-literal-range.al), [`check/fail/repeat-count-literal-range.al`](check/fail/repeat-count-literal-range.al), [`check/fail/exit-status-out-of-range.al`](check/fail/exit-status-out-of-range.al) (an exit status is a `u8`) |
 | `E_LOAD_FAILED` | **External:** `runtime/tests/test_host.c` (`tk-9d3982`). cannot load the private native image → gate refusal |
 | `E_MATCH_DUPLICATE_ARM` | [`check/fail/match-repeats-some.al`](check/fail/match-repeats-some.al), [`check/fail/match-repeats-variant.al`](check/fail/match-repeats-variant.al) |
 | `E_MATCH_NOT_EXHAUSTIVE` | [`check/fail/match-missing-none.al`](check/fail/match-missing-none.al), [`check/fail/match-missing-variant.al`](check/fail/match-missing-variant.al), [`check/fail/payload-enum-missing-variant.al`](check/fail/payload-enum-missing-variant.al) |
@@ -163,14 +165,14 @@ Each row names a representative oracle or the first external test that can obser
 | `E_PATCH_STALE_BASE` | [`patch/stale_base/expect.json`](patch/stale_base/expect.json) |
 | `E_PROBATION_TIMEOUT` | [`patch/probation_timeout/expect.json`](patch/probation_timeout/expect.json) |
 | `E_PROBATION_TRAP` | [`patch/fresh_arena_stale_handle/expect.json`](patch/fresh_arena_stale_handle/expect.json), [`patch/probation_log_survives/expect.json`](patch/probation_log_survives/expect.json) |
-| `E_RESERVED_NAME` | [`check/fail/reserved-builtin-name.al`](check/fail/reserved-builtin-name.al), [`check/fail/reserved-handles-name.al`](check/fail/reserved-handles-name.al) |
+| `E_RESERVED_NAME` | [`check/fail/reserved-builtin-name.al`](check/fail/reserved-builtin-name.al), [`check/fail/reserved-handles-name.al`](check/fail/reserved-handles-name.al), [`check/fail/args-reserved-names.al`](check/fail/args-reserved-names.al) |
 | `E_SHADOW` | [`check/fail/local-shadowed-by-loop-variable.al`](check/fail/local-shadowed-by-loop-variable.al), [`check/fail/parameter-shadowed-by-local.al`](check/fail/parameter-shadowed-by-local.al) |
 | `E_STATE_HASH_MISMATCH` | **External:** `runtime/tests/test_host.c` (`tk-9d3982`). same-schema repair with mismatched descriptor source hash → refuse before migration |
 | `E_STORE_WRITE` | **External:** `runtime/tests/test_store.c` (`tk-9abf8f`). failure before journal append → veto and retain previous state; see §7.8 for uncertain and post-commit failures |
 | `E_STR_NOT_STORABLE` | [`check/fail/nested-stored-string.al`](check/fail/nested-stored-string.al), [`check/fail/stored-string.al`](check/fail/stored-string.al) |
 | `E_TARGET_UNSUPPORTED` | **External:** al-ir layout / codegen profile (`tk-032412`, `tk-b077e4`). non-LP64 or unknown target profile → refuse build |
 | `E_TYPE_ANNOTATION_NEEDED` | [`check/fail/arena-new-needs-type.al`](check/fail/arena-new-needs-type.al), [`check/fail/none-needs-type.al`](check/fail/none-needs-type.al) |
-| `E_TYPE_MISMATCH` | [`check/fail/arena-handle-element-mismatch.al`](check/fail/arena-handle-element-mismatch.al), [`check/fail/array-equality.al`](check/fail/array-equality.al), [`check/fail/move-of-copy-place.al`](check/fail/move-of-copy-place.al) |
+| `E_TYPE_MISMATCH` | [`check/fail/arena-handle-element-mismatch.al`](check/fail/arena-handle-element-mismatch.al), [`check/fail/array-equality.al`](check/fail/array-equality.al), [`check/fail/move-of-copy-place.al`](check/fail/move-of-copy-place.al), [`check/fail/arg-index-not-usize.al`](check/fail/arg-index-not-usize.al) |
 | `E_UNIT_STALE_BASE` | **External:** `runtime/tests/test_unit.c` (`tk-3398c4`). unit compiled for a previous generation → refused, no mutation |
 | `E_UNKNOWN_FIELD` | [`check/fail/unknown-literal-field.al`](check/fail/unknown-literal-field.al), [`check/fail/unknown-projected-field.al`](check/fail/unknown-projected-field.al) |
 | `E_UNKNOWN_NAME` | [`check/fail/unknown-function.al`](check/fail/unknown-function.al), [`check/fail/unknown-local.al`](check/fail/unknown-local.al), [`check/fail/println-misspelled.al`](check/fail/println-misspelled.al) (span is the callee name; no follow-on diagnostic for its arguments) |

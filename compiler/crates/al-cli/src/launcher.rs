@@ -64,6 +64,8 @@ pub struct Launch<'a> {
     /// How long to wait for the ready line; `None` waits until the host exits (a run-once
     /// program runs before its ready line, DESIGN.md §10.6.1).
     pub ready_timeout: Option<Duration>,
+    /// The program's arguments (DESIGN.md §10.6.5), passed as `--arg VALUE` pairs.
+    pub program_args: Vec<std::ffi::OsString>,
 }
 
 /// The host's ready line.
@@ -150,7 +152,9 @@ fn spawn_stdout_reader(stdout: impl Read + Send + 'static, forward_to_stdout: Op
 fn command(l: &Launch, stdout_fd: i32, stderr_fd: i32) -> Command {
     let mut cmd = Command::new(&l.host);
     if let Some(so) = l.so { cmd.arg(so); }
-    cmd.args(&l.host_args).arg("--stdout-fd").arg(stdout_fd.to_string());
+    cmd.args(&l.host_args);
+    for value in &l.program_args { cmd.arg("--arg").arg(value); }
+    cmd.arg("--stdout-fd").arg(stdout_fd.to_string());
     if stderr_fd != libc::STDERR_FILENO { cmd.arg("--stderr-fd").arg(stderr_fd.to_string()); }
     cmd.arg("--socket-dir").arg(&l.runtime_dir);
     cmd
@@ -267,7 +271,8 @@ pub fn foreground(l: &Launch, on_ready: impl FnOnce(&Ready)) -> Result<(Ready, E
     on_ready(&ready);
     let status = child.wait().map_err(|e| Failure::internal(format!("cannot wait for the host: {e}")))?;
     let _ = stderr_thread.join();
-    if !status.success() {
+    // After its ready line, a run-once host exits with the program's own status (§10.6.5).
+    if !status.success() && !(ready.run_once && status.code().is_some()) {
         let kept = lines.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut f = start_failure(&kept, Some(status), "exit");
         if let Some(d) = f.details.as_object_mut() {

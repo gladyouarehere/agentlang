@@ -265,6 +265,12 @@ static void invoke_resolved(al_ctx_t *ctx, uint32_t i, const char *name, ordered
         char text[16];
         int n = snprintf(text, sizeof text, "out@%u", (unsigned)i);
         ((void (*)(al_ctx_t *, al_str_t))fn)(ctx, (al_str_t){text, (size_t)n});
+    } else if (strcmp(name, "al_arg_count") == 0) {
+        assert(((size_t (*)(al_ctx_t *))fn)(ctx) == 2);
+    } else if (strcmp(name, "al_arg_len") == 0) {
+        assert(((size_t (*)(al_ctx_t *, size_t))fn)(ctx, 0) == 2);
+    } else if (strcmp(name, "al_arg_byte") == 0) {
+        assert(((uint8_t (*)(al_ctx_t *, size_t, size_t))fn)(ctx, 0, 1) == 'b');
     } else if (strcmp(name, "al_log_i64") == 0) {
         ((void (*)(al_ctx_t *, int64_t))fn)(ctx, -1000 - (int64_t)i);
         o->len[o->calls] = (size_t)snprintf(o->text[o->calls], sizeof o->text[0], "%d", -1000 - (int)i);
@@ -292,9 +298,11 @@ static void invoke_resolved(al_ctx_t *ctx, uint32_t i, const char *name, ordered
 static void shuffled_imports(void) {
     size_t count = 0;
     const al_platform_import_t *registry = al_platform_imports(&count);
-    enum { SLOTS = 16 };
+    enum { SLOTS = 24 };
     assert(count <= SLOTS);
-    const char *const grants[] = {"log", "clock", "stdout", "stderr", "stdin"};
+    const char *const grants[] = {"log", "clock", "stdout", "stderr", "stdin", "args"};
+    static const char *const args[] = {"ab", ""};
+    assert(al_platform_set_args(2, args));
     int out[2];
     assert(pipe(out) == 0 && fcntl(out[0], F_SETFL, O_NONBLOCK) == 0);
     al_platform_set_output_fd(out[1]);
@@ -319,7 +327,7 @@ static void shuffled_imports(void) {
         for (uint32_t i = 0; i < count; ++i)
             wanted[i] = (al_import_t){registry[perm[i]].name, registry[perm[i]].sig, registry[perm[i]].cap};
         al_platform_error_t err = {0};
-        assert(al_platform_resolve(wanted, (uint32_t)count, grants, 5, true, slots, &err));
+        assert(al_platform_resolve(wanted, (uint32_t)count, grants, 6, true, slots, &err));
         for (uint32_t i = 0; i < count; ++i) assert(slots[i] == registry[perm[i]].fn);
 
         /* Call in a second, independent order; log records keep that order. */
@@ -327,6 +335,7 @@ static void shuffled_imports(void) {
         ordered_t expected = {0}, got = {0};
         al_platform_set_log_sink(ordered_log, &got);
         for (uint32_t k = 0; k < count; ++k) {
+            /* 5 is coprime to the import count, so every slot is called once. */
             const uint32_t i = (uint32_t)((k * 5u + (uint32_t)round) % count);
             if (!registry[perm[i]].run_once) invoke_resolved(&ctx, i, wanted[i].name, &expected);
         }
@@ -342,8 +351,42 @@ static void shuffled_imports(void) {
     }
     al_platform_set_log_sink(NULL, NULL);
     al_platform_set_output_fd(STDOUT_FILENO);
+    assert(al_platform_set_args(0, NULL));
     close(out[0]);
     close(out[1]);
+}
+
+/* Program arguments (DESIGN.md §10.6.4): the `args` capability gates three providers that read
+ * the host's argument table byte by byte, including empty arguments, spaces and bytes that are
+ * not UTF-8; an index out of range reads as length 0 and byte 0, never past the table. */
+static void program_args(void) {
+    const al_import_t wanted[] = {
+        {"al_arg_count", "fn al_arg_count() caps [args] -> usize", "args"},
+        {"al_arg_len", "fn al_arg_len(usize) caps [args] -> usize", "args"},
+        {"al_arg_byte", "fn al_arg_byte(usize, usize) caps [args] -> u8", "args"},
+    };
+    al_fnptr_t slots[3] = {0};
+    al_platform_error_t err = {0};
+    const char *const stdout_only[] = {"stdout"};
+    assert(!al_platform_resolve(wanted, 3, stdout_only, 1, false, slots, &err));
+    assert(strcmp(err.code, "E_CAP_NOT_GRANTED") == 0 && strcmp(err.name, "al_arg_count") == 0);
+    const char *const grants[] = {"args"};
+    assert(al_platform_resolve(wanted, 3, grants, 1, false, slots, &err));
+    al_ctx_t ctx = {.imports = slots};
+    size_t (*count)(al_ctx_t *) = (size_t (*)(al_ctx_t *))slots[0];
+    size_t (*len)(al_ctx_t *, size_t) = (size_t (*)(al_ctx_t *, size_t))slots[1];
+    uint8_t (*byte)(al_ctx_t *, size_t, size_t) = (uint8_t (*)(al_ctx_t *, size_t, size_t))slots[2];
+
+    assert(count(&ctx) == 0 && len(&ctx, 0) == 0 && byte(&ctx, 0, 0) == 0);
+    static const char *const args[] = {"two words", "", "\xff\x01-"};
+    assert(al_platform_set_args(3, args));
+    assert(count(&ctx) == 3);
+    assert(len(&ctx, 0) == 9 && byte(&ctx, 0, 3) == ' ' && byte(&ctx, 0, 8) == 's');
+    assert(len(&ctx, 1) == 0 && byte(&ctx, 1, 0) == 0);
+    assert(len(&ctx, 2) == 3 && byte(&ctx, 2, 0) == 0xff && byte(&ctx, 2, 1) == 0x01 && byte(&ctx, 2, 2) == '-');
+    assert(byte(&ctx, 0, 9) == 0 && len(&ctx, 3) == 0 && byte(&ctx, 3, 0) == 0 && len(&ctx, SIZE_MAX) == 0);
+    assert(al_platform_set_args(0, NULL));
+    assert(count(&ctx) == 0);
 }
 
 /* println (DESIGN.md §10.6.1): output records reach the output descriptor byte for byte with
@@ -512,5 +555,6 @@ int main(void) {
     shuffled_imports();
     utf8_log_round_trip();
     output_records();
+    program_args();
     return 0;
 }

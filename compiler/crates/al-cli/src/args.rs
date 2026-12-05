@@ -14,12 +14,21 @@ pub struct Global {
 }
 
 /// Splits off global options before `option_end`, leaving `--` and its operands for the command.
-/// Arguments that are not valid UTF-8 are a usage error.
+/// Arguments that are not valid UTF-8 are a usage error, except the operands after `--` of `run`:
+/// they are the program's arguments, which `run` takes byte for byte from `Ctx::operands`
+/// (DESIGN.md §10.6.5); here they appear converted lossily.
 pub fn global(argv: Vec<OsString>, option_end: usize) -> Result<Global, Failure> {
+    let mut words = argv[..option_end].iter();
+    let mut command = None;
+    while let Some(a) = words.next() {
+        if a == "--socket-dir" { words.next(); } else if !a.to_string_lossy().starts_with('-') { command = Some(a); break; }
+    }
+    let run = command.is_some_and(|a| a == "run");
     let mut args = Vec::new();
-    for a in argv {
+    for (i, a) in argv.into_iter().enumerate() {
         match a.into_string() {
             Ok(s) => args.push(s),
+            Err(a) if run && i > option_end => args.push(a.to_string_lossy().into_owned()),
             Err(a) => return Err(Failure::usage(format!("argument is not valid UTF-8: {}", a.to_string_lossy()), "agentlang <command> ...")),
         }
     }

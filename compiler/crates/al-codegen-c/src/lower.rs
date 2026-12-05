@@ -126,6 +126,8 @@ enum Ret {
     Scalar,
     /// Aggregates are built in place through the hidden `al_ret` pointer.
     Aggregate,
+    /// The main block returns its exit status as a `uint8_t`: 0 unless `exit(code)` ends it (§10.6.5).
+    Status,
 }
 
 /// How a checked `migrate` body reaches the plan's conversions (ticket tk-c935fa): expression slots of
@@ -229,6 +231,16 @@ impl<'p, 'a> FnLower<'p, 'a> {
             // Unreachable for a verified program (every path returns); keeps C's flow analysis exact.
             self.line(&format!("al_trap(ctx, AL_TRAP_INVALID_STATE, {entry_site}u);"));
         }
+        self.out
+    }
+
+    /// The main block (§§10.6.1, 10.6.5): a parameterless body that returns its exit status.
+    pub fn main_block(mut self, body: &Block, entry_site: u32) -> String {
+        self.ret = Ret::Status;
+        self.line(&format!("al_stack_check(ctx, {entry_site}u);"));
+        self.line(&format!("al_safepoint(ctx, {entry_site}u);"));
+        self.block_body(body);
+        self.line("return 0;");
         self.out
     }
 
@@ -440,7 +452,14 @@ impl<'p, 'a> FnLower<'p, 'a> {
             }
             StmtKind::Call(e) => {
                 let ty = self.ty(e);
-                if let ExprKind::Call(q, args) = &e.kind {
+                if let ExprKind::Call(q, args) = &e.kind && al_ir::is_exit(q) {
+                    // `exit(code);` ends the main block like `return;`, with that status (§10.6.5).
+                    if !matches!(self.ret, Ret::Status) { self.prog.fail("exit outside the main block".into()); return; }
+                    let v = self.value(&args[0].value, false);
+                    let jumps = self.drops.jumps.get(&s.span.start).cloned().unwrap_or_default();
+                    self.drop_names(&jumps);
+                    self.line(&format!("return {v};"));
+                } else if let ExprKind::Call(q, args) = &e.kind {
                     let result = self.call(e, &al_ir::qname(q), args, false, None);
                     if let Some(r) = result && !self.ct().is_copy(&ty) {
                         // A discarded owned result is destroyed at once.
@@ -672,6 +691,10 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 self.build(e, "(*al_ret)");
                 self.drop_names(&jumps);
                 self.line("return;");
+            }
+            (Ret::Status, _) => {
+                self.drop_names(&jumps);
+                self.line("return 0;");
             }
             _ => {
                 self.drop_names(&jumps);
@@ -1245,6 +1268,20 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 self.line(&format!("{d} = (al_bytes_t){{0}};"));
                 Some(d)
             }
+            "arg" => {
+                // A copy of program argument i through the `args` imports (§10.6.5).
+                let i = self.value(&args[0].value, false);
+                let slot = |lower: &mut Self, import: &str| match lower.prog.callees.get(import).and_then(|c| c.import) {
+                    Some(slot) => format!("ctx->imports[{slot}]"),
+                    None => { lower.prog.fail(format!("arg needs the import {import}")); "NULL".into() }
+                };
+                let (count, len, byte) = (slot(self, al_ir::ARG_COUNT_IMPORT), slot(self, al_ir::ARG_LEN_IMPORT),
+                    slot(self, al_ir::ARG_BYTE_IMPORT));
+                let d = match dest { Some(d) => d.to_string(), None => self.decl_temp(&ty) };
+                let site = self.site(&e.span);
+                self.line(&format!("al_arg_get(ctx, {count}, {len}, {byte}, {i}, &({d}), {site}u);"));
+                Some(d)
+            }
             "bytes_push" | "bytes_len" | "bytes_get" | "bytes_set" | "bytes_clear" => {
                 let bytes_ty = self.ty(&args[0].value);
                 let (plan, owned) = if is_place(&args[0].value) {
@@ -1315,7 +1352,7 @@ impl<'p, 'a> FnLower<'p, 'a> {
 pub const BUILTINS: &[&str] = &[
     "arena_new", "arena_alloc", "arena_free", "arena_contains", "arena_get", "arena_len", "is_some", "is_none",
     "unwrap", "unwrap_or", "wrapping_add", "wrapping_sub", "wrapping_mul", "swap",
-    "bytes_new", "bytes_push", "bytes_len", "bytes_get", "bytes_set", "bytes_clear",
+    "bytes_new", "bytes_push", "bytes_len", "bytes_get", "bytes_set", "bytes_clear", "arg",
 ];
 
 pub fn is_place(e: &Expr) -> bool {

@@ -25,10 +25,11 @@ pub const COMMAND: Command = Command {
         usage: "agentlang run <file.al | project.alproj | bundle | cell.so | cell-name> [--detach] [--paused] [--tick-ms N] [--dt nominal|measured] \
 [--max-ticks N] [--socket-dir DIR] [--grant a,b] [--step-deadline-ms N] [--on-fault park|exit|restore] \
 [--check-invariants never|tick|N] [--snapshots N] [--mem-limit BYTES] [--request-timeout-ms N] \
-[--store [DIR] | --store=DIR] [--restore] [--checkpoint-every N]  (a cell-name needs --store: it runs the stored head)",
+[--store [DIR] | --store=DIR] [--restore] [--checkpoint-every N] [-- ARG...]  (a cell-name needs --store: it runs the stored head; \
+the program reads each ARG with arg(i))",
         valued: HOST_VALUED,
         flags: &["--detach", "--paused", "--restore"],
-        positional: (1, 1),
+        positional: (1, usize::MAX),
     },
     run,
 };
@@ -113,9 +114,13 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
         host_args.push(name.clone());
         if let Some(v) = value { host_args.push(v.clone()); }
     }
+    // The program's arguments, in order (§10.6.5). Those after `--` keep their exact bytes.
+    let exact = args.pos.len().saturating_sub(ctx.operands.len());
+    let program_args: Vec<std::ffi::OsString> = (1..args.pos.len())
+        .map(|k| if k >= exact { ctx.operands[k - exact].clone() } else { args.pos[k].clone().into() }).collect();
     let dir = runtime_dir(ctx);
     let launch = Launch { host: host.clone(), so: so.as_deref(), host_args, runtime_dir: dir.clone(), detach: args.has("--detach"), json: ctx.json,
-        ready_timeout: (!run_once).then_some(launcher::READY_TIMEOUT) };
+        ready_timeout: (!run_once).then_some(launcher::READY_TIMEOUT), program_args };
     let base = |ready: &launcher::Ready| {
         let mut v = facts.clone();
         if !v.is_object() { v = json!({}); }
@@ -153,8 +158,12 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     let mut result = base(&ready);
     result["detached"] = json!(false);
     result["exit_status"] = json!(status.code());
-    // A run-once program's stdout is its own output only (§10.6.1).
-    let human = if ready.run_once { String::new() }
-        else { format!("{}-{} exited with status {}", ready.cell_name, ready.pid, status.code().unwrap_or(0)) };
+    // A run-once program's stdout is its own output only (§10.6.1), and its exit status is this
+    // command's exit status in both modes (§10.6.5).
+    if ready.run_once {
+        let code = status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(0);
+        return Ok(Success::with_human(result, String::new()).with_exit(code));
+    }
+    let human = format!("{}-{} exited with status {}", ready.cell_name, ready.pid, status.code().unwrap_or(0));
     Ok(Success::with_human(result, human))
 }

@@ -8,6 +8,7 @@
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -243,6 +244,47 @@ void al_platform_log_flush(void)
     log_buf.dropped = 0;
 }
 
+/* ==== Program arguments ====================================================== */
+
+/* The host's --arg values (DESIGN.md §10.6.5), with their lengths computed on the
+ * host side so that the providers below make no libc call. They live as long as the process. */
+static const char *const *arg_values;
+static const size_t *arg_lens;
+static size_t arg_total;
+
+bool al_platform_set_args(size_t count, const char *const *values)
+{
+    size_t *lens = NULL;
+    if (count != 0) {
+        lens = calloc(count, sizeof *lens);
+        if (!lens) return false;
+        for (size_t i = 0; i < count; ++i) lens[i] = strlen(values[i]);
+    }
+    free((void *)arg_lens);
+    arg_values = values;
+    arg_lens = lens;
+    arg_total = count;
+    return true;
+}
+
+AL_SERVICE static size_t al_arg_count(al_ctx_t *ctx)
+{
+    (void)ctx;
+    return arg_total;
+}
+
+AL_SERVICE static size_t al_arg_len(al_ctx_t *ctx, size_t i)
+{
+    (void)ctx;
+    return i < arg_total ? arg_lens[i] : 0;
+}
+
+AL_SERVICE static uint8_t al_arg_byte(al_ctx_t *ctx, size_t i, size_t j)
+{
+    (void)ctx;
+    return i < arg_total && j < arg_lens[i] ? (uint8_t)arg_values[i][j] : 0;
+}
+
 /* ==== Math =================================================================== */
 
 /* floor/ceil on the IEEE representation: bit-exact with C floor/ceil for every
@@ -330,6 +372,14 @@ static const al_platform_import_t imports[] = {
     STREAM_IMPORT(stdin, read, "inout", "Read bytes from standard input."),
     STREAM_IMPORT(stdout, write, "in", "Write bytes to standard output."),
     STREAM_IMPORT(stderr, write, "in", "Write bytes to standard error."),
+    {"al_arg_count", "fn al_arg_count() caps [args] -> usize", "args",
+     (al_fnptr_t)al_arg_count, "Count the program arguments.", NULL, "usize", false},
+    {"al_arg_len", "fn al_arg_len(usize) caps [args] -> usize", "args",
+     (al_fnptr_t)al_arg_len, "Return the byte length of a program argument, or 0 past the last.",
+     PARAMS({"value", "usize"}), "usize", false},
+    {"al_arg_byte", "fn al_arg_byte(usize, usize) caps [args] -> u8", "args",
+     (al_fnptr_t)al_arg_byte, "Return one byte of a program argument, or 0 out of range.",
+     PARAMS({"value", "usize"}, {"value", "usize"}), "u8", false},
     MATH_IMPORT(sqrt, f32, "Return the square root."),
     MATH_IMPORT(floor, f32, "Round down to an integer."),
     MATH_IMPORT(ceil, f32, "Round up to an integer."),
@@ -338,7 +388,7 @@ static const al_platform_import_t imports[] = {
     MATH_IMPORT(ceil, f64, "Round up to an integer."),
 };
 
-static const char *const caps[] = {"clock", "log", "stderr", "stdin", "stdout"};
+static const char *const caps[] = {"args", "clock", "log", "stderr", "stdin", "stdout"};
 
 const al_platform_import_t *al_platform_imports(size_t *count)
 {
@@ -354,6 +404,7 @@ const char *const *al_platform_caps(size_t *count)
 
 const char *al_platform_cap_doc(const char *name)
 {
+    if (strcmp(name, "args") == 0) return "Read the program's command-line arguments.";
     if (strcmp(name, "clock") == 0) return "Read the monotonic clock.";
     if (strcmp(name, "log") == 0) return "Write to the host log sink.";
     if (strcmp(name, "stderr") == 0) return "Write to the program's standard error.";
