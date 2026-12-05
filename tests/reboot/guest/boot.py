@@ -1,0 +1,406 @@
+#!/usr/bin/env python3
+"""Guest side of the cold-restart fixture (DESIGN.md §10.5).
+
+Runs on an ordinary Arch Linux guest as the unprivileged operator. `wait` and `observe`
+need no privilege. `bootstrap` and `reopen` re-exec through a user namespace in which exactly two identities exist: the operator and the first subordinate
+UID of /etc/subuid (100000 in the pinned image). Inside it they reuse the production
+supervisor, the host stack-profile record and the §8.5.1 isolation of
+examples/managed-counter/launcher.py; only the demo's tmpfs store mount is replaced by the
+caller-provided ext4 mount. No workspace is written to the read-only source share.
+
+The controller (tests/reboot/vm.py) invokes `wait`, `bootstrap`, `reopen` and reads the
+JSON object they print on stdout.
+"""
+
+import argparse
+import getpass
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+
+CELL = "counter"
+TOOLS = ("bwrap", "cc", "nm", "objdump", "newuidmap", "unshare", "setpriv", "mount", "findmnt", "readelf")
+TRUSTED = ("agentlang", "agentlangd", "agentlang-build-job", "agentlang-build-worker")
+MARKER = "marker"
+
+
+class Failure(Exception):
+    pass
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def subid(path, user, uid):
+    try:
+        with open(path) as f:
+            for line in f:
+                name, start, count = line.strip().split(":")
+                if name in (user, str(uid)) and int(count) > 0:
+                    return int(start)
+    except OSError:
+        pass
+    raise Failure(f"no subordinate range for {user} in {path}")
+
+
+def identity_check(operator_uid, agent_uid, operator_gid=None, agent_gid=None):
+    if operator_uid == 0 or agent_uid == 0:
+        raise Failure("operator and agent must be non-root")
+    if operator_uid == agent_uid:
+        raise Failure("operator and agent must be distinct UIDs")
+    if operator_gid is not None and agent_gid is not None:
+        if operator_gid == 0 or agent_gid == 0 or operator_gid == agent_gid:
+            raise Failure("operator and agent must be distinct non-root GIDs")
+
+
+def findmnt(work):
+    out = subprocess.run(["findmnt", "-no", "UUID,FSTYPE,SOURCE", "-T", work],
+                         check=True, capture_output=True, text=True).stdout.strip()
+    fields = out.split()
+    return {"uuid": fields[0], "fstype": fields[1], "source": fields[2]} if len(fields) >= 3 else {}
+
+
+def marker_read(work):
+    path = os.path.join(work, MARKER)
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def marker_append(work, boot_id, role):
+    path = os.path.join(work, MARKER)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"boot_id": boot_id, "role": role}, sort_keys=True) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    fd = os.open(os.path.dirname(path), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return marker_read(work)
+
+
+def journal_observation(store):
+    observed = {}
+    for name, path in (("ledger", os.path.join(store, "control", "ledger.ndjson")),
+                       ("cell", os.path.join(store, "cell", "journal.ndjson"))):
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except FileNotFoundError:
+            observed[name] = {"bytes": 0, "sha256": None, "records": 0, "last_seq": None}
+            continue
+        lines = [line for line in data.split(b"\n") if line]
+        try:
+            last = json.loads(lines[-1]) if lines else {}
+            if not isinstance(last, dict):
+                last = {}
+        except ValueError:
+            last = {}
+            observed_partial = True
+        else:
+            observed_partial = data and not data.endswith(b"\n")
+        observed[name] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                          "records": len(lines), "last_seq": last.get("seq"),
+                          "partial": bool(observed_partial)}
+    return observed
+
+
+def build_id(path):
+    out = subprocess.run(["readelf", "-n", path], check=True, capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        if "Build ID:" in line:
+            return line.split("Build ID:", 1)[1].strip()
+    raise Failure(f"no build ID in {path}")
+
+
+def wait(args):
+    """Wait for the ext4 store, the source share and the isolation tools."""
+    deadline = time.monotonic() + args.timeout
+    last = ""
+    while time.monotonic() < deadline:
+        try:
+            mount = findmnt(args.work)
+            missing = [tool for tool in TOOLS if not shutil.which(tool)]
+            if mount.get("fstype") != "ext4":
+                raise Failure(f"store is not on ext4: {mount}")
+            if args.store_uuid and mount.get("uuid") != args.store_uuid:
+                raise Failure(f"store UUID {mount.get('uuid')} != {args.store_uuid}")
+            if missing:
+                raise Failure("missing tools: " + ", ".join(missing))
+            if not os.path.isdir(os.path.join(args.src, "examples", "managed-counter")):
+                raise Failure(f"source share is not mounted at {args.src}")
+            if not os.access(args.work, os.W_OK):
+                raise Failure(f"{args.work} is not writable by uid {os.getuid()}")
+            boot_id = open("/proc/sys/kernel/random/boot_id").read().strip()
+            marker_append(args.work, boot_id, "wait")
+            print(json.dumps({"ok": True, "uid": os.getuid(), "boot_id": boot_id, **mount}, sort_keys=True))
+            return 0
+        except (Failure, OSError, subprocess.CalledProcessError) as e:
+            last = str(e)
+            time.sleep(1)
+    raise Failure(f"guest did not become ready: {last}")
+
+
+class RebootDemo:
+    """The managed-counter launcher without its tmpfs store; the store already lives on ext4."""
+
+    def __init__(self, args):
+        self.args = args
+        self.src = os.path.realpath(args.src)
+        sys.path.insert(0, os.path.join(self.src, "examples", "managed-counter"))
+        from launcher import Demo, DemoError, parse_ids  # the unchanged production fixture
+        self.Demo, self.DemoError, self.parse_ids = Demo, DemoError, parse_ids
+        operator, agent = parse_ids(args.operator), parse_ids(args.agent)
+        identity_check(operator[0], agent[0], operator[1], agent[1])
+        self.demo = Demo(argparse.Namespace(
+            example=os.path.join(self.src, "examples", "managed-counter"),
+            work=os.path.realpath(args.work), bin_dir=args.bin_dir, host=args.host,
+            operator=args.operator, agent=args.agent,
+            operator_home=os.path.expanduser("~"), quota="0"))
+        self.demo.check_namespace()
+
+    def _install(self, source, target, mode):
+        if os.path.isfile(target) and sha256_file(target) == sha256_file(source):
+            os.chmod(target, mode)
+            return
+        tmp = target + ".new"
+        shutil.copy2(source, tmp)
+        os.chmod(tmp, mode)
+        os.replace(tmp, target)
+
+    def provision(self):
+        d, args = self.demo, self.args
+        # Traversable, not listable: the agent reaches only its kit and its home (§8.5.1).
+        os.chmod(d.work, 0o711)
+        for path in (d.op_dir, d.bin, d.store_fs, d.logs, os.path.join(d.op_dir, "tmp"), d.home):
+            os.makedirs(path, mode=0o700, exist_ok=True)
+            os.chmod(path, 0o700)
+        os.makedirs(d.kit, mode=0o755, exist_ok=True)
+        os.chmod(d.kit, 0o755)
+        for name in TRUSTED:
+            self._install(os.path.join(args.bin_dir, name), os.path.join(d.bin, name), 0o500)
+        for suffix in ("", ".profile", ".evidence.json"):
+            source = args.host + suffix
+            if os.path.exists(source):
+                self._install(source, os.path.join(d.bin, "agentlang-host" + suffix),
+                              0o400 if suffix else 0o500)
+        self._install(os.path.join(d.args.example, "counter.al"),
+                      os.path.join(d.op_dir, "counter.al"), 0o400)
+        for name in ("agent.sh", "patch_migrate.al", "patch_speed.al", "patch_repair.al"):
+            self._install(os.path.join(d.args.example, name), os.path.join(d.kit, name), 0o444)
+        self._install(os.path.join(args.bin_dir, "agentlang"), os.path.join(d.kit, "agentlang"), 0o555)
+        for path in (d.op_dir, d.bin, d.store_fs, d.logs, os.path.join(d.op_dir, "tmp")):
+            os.chown(path, *self.parse_ids(args.operator))
+        for root, dirs, files in os.walk(d.op_dir):
+            for name in dirs + files:
+                os.lchown(os.path.join(root, name), *self.parse_ids(args.operator))
+        for name in os.listdir(d.kit):
+            os.chown(os.path.join(d.kit, name), *self.parse_ids(args.operator))
+        os.chown(d.home, *self.parse_ids(args.agent))
+        os.chmod(d.home, 0o700)
+
+    def call(self, role, method, params=None, timeout=120):
+        d = self.demo
+        if role == "agent":
+            fd = d.daemon["agent_end"].fileno()
+            argv = [os.path.join(d.kit, "agentlang"), "--json", "managed", "--fd", str(fd), method]
+            env, cwd, pass_fd = d.agent_env(), d.home, fd
+        else:
+            argv = [os.path.join(d.bin, "agentlang"), "--json", "operator", "--socket",
+                    os.path.join(d.runtime, "operator.sock"), method]
+            env, cwd, pass_fd = d.operator_env(), d.op_dir, None
+        proc = d.spawn(role, argv, pass_fd=pass_fd, env=env, cwd=cwd, stdin=subprocess.PIPE,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            out, err = proc.communicate("{}" if params is None else json.dumps(params), timeout=timeout)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        if proc.returncode != 0:
+            raise Failure(f"{role} {method} exited {proc.returncode}: {out[-1200:]} {err[-400:]}")
+        envelope = json.loads(out)
+        if not envelope.get("ok"):
+            raise Failure(f"{role} {method}: {json.dumps(envelope.get('error'))}")
+        return envelope["result"]
+
+    def facts(self):
+        head = self.call("agent", "inspect")
+        source = self.call("agent", "source")
+        return head, source
+
+    def evidence(self, role, head, source):
+        d = self.demo
+        boot_id = open("/proc/sys/kernel/random/boot_id").read().strip()
+        stat = os.statvfs(d.store_fs)
+        uids = {}
+        for who in ("operator", "agent"):
+            proc = d.spawn(who, ["/usr/bin/id", "-u"], env={"PATH": "/usr/bin:/bin"},
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            out, _ = proc.communicate(timeout=10)
+            uids[who] = int(out.strip())
+        return {
+            "role": role, "boot_id": boot_id, "cell": CELL, "kernel": os.uname().release,
+            "uid": {**uids, "process": os.getuid()},
+            "store": findmnt(d.store_fs),
+            "store_bytes": stat.f_frsize * stat.f_blocks,
+            "host_sha256": sha256_file(os.path.join(d.bin, "agentlang-host")),
+            "profile_sha256": sha256_file(os.path.join(d.bin, "agentlang-host.profile")),
+            "profile": open(os.path.join(d.bin, "agentlang-host.profile")).read().splitlines(),
+            "loaded": {name: build_id(path) for name, path in (
+                ("ld-linux-x86-64.so.2", "/usr/lib/ld-linux-x86-64.so.2"),
+                ("libc.so.6", "/usr/lib/libc.so.6"), ("libm.so.6", "/usr/lib/libm.so.6"))},
+            "status": head.get("status"), "host_status": head.get("host_status"),
+            "commit_id": head.get("commit_id"), "ir_hash": head.get("ir_hash"),
+            "state_type_hash": head.get("state_type_hash"), "granted": head.get("granted"),
+            "restored_tick": head.get("restored_tick"),
+            "source_sha256": hashlib.sha256(source["text"].encode()).hexdigest(),
+            "source_bytes": len(source["text"].encode()),
+            "marker": marker_read(d.store_fs), "store_journals": journal_observation(d.store),
+        }
+
+    def bootstrap(self):
+        self.provision()
+        self.demo.probe_sandbox()
+        self.demo.start_daemon(initial=True)
+        self.demo.agent_step("whoami")
+        self.demo.agent_step("isolation", os.path.join(self.demo.runtime, "operator.sock"),
+                             self.demo.store, str(self.demo.daemon["pid"]))
+        head, source = self.facts()
+        if head.get("status") != "ready" or head.get("host_status") != "running":
+            raise Failure(f"bootstrap did not reach a ready host: {head}")
+        template = open(os.path.join(self.demo.kit, "patch_migrate.al")).read()
+        text = template.replace("{{ir_hash}}", source["ir_hash"]) \
+                       .replace("{{type_hash:CounterState}}", head["state_type_hash"])
+        params = {"base_commit": head["commit_id"], "base_ir_hash": source["ir_hash"], "source": text}
+        verified = self.call("agent", "verify", params)
+        if verified.get("added_caps"):
+            raise Failure(f"verify requested caps: {verified}")
+        checkpoint = self.call("operator", "checkpoint")
+        marker_append(self.demo.store_fs, open("/proc/sys/kernel/random/boot_id").read().strip(), "bootstrap")
+        observed = self.evidence("bootstrap", head, source)
+        self.demo.stop_daemon()
+        observed["verify_ir_hash"] = verified["ir_hash"]
+        observed["verify_added_caps"] = verified["added_caps"]
+        observed["checkpoint"] = {"bytes": checkpoint["bytes"], "tick": checkpoint["tick"]}
+        observed["store_journals"] = journal_observation(self.demo.store)
+        return observed
+
+    def reopen(self, expect, hold):
+        self.provision()
+        self.demo.probe_sandbox()
+        self.demo.start_daemon(initial=False)
+        head, source = self.facts()
+        observed = self.evidence("reopen", head, source)
+        failures = []
+        for key in ("commit_id", "ir_hash", "state_type_hash"):
+            if expect.get(key) is not None and head.get(key) != expect[key]:
+                failures.append(f"{key}: {head.get(key)} != {expect[key]}")
+        if expect.get("source_sha256") and observed["source_sha256"] != expect["source_sha256"]:
+            failures.append("source text changed")
+        if expect.get("verify_ir_hash") and head.get("ir_hash") == expect["verify_ir_hash"]:
+            failures.append("verify candidate was installed")
+        marker_append(self.demo.store_fs, observed["boot_id"], "reopen")
+        observed["marker"] = marker_read(self.demo.store_fs)
+        observed["expect_failures"] = failures
+        if hold:
+            print(json.dumps({"ok": True, "result": observed}, sort_keys=True), flush=True)
+            while True:
+                time.sleep(60)
+        self.demo.stop_daemon()
+        observed["store_journals"] = journal_observation(self.demo.store)
+        return observed
+
+
+def inside(argv):
+    """Run after the user/mount namespace re-exec, with the operator+agent UID map."""
+    p = argparse.ArgumentParser()
+    p.add_argument("--src", required=True)
+    p.add_argument("--work", required=True)
+    p.add_argument("--host", required=True)
+    p.add_argument("--bin-dir", required=True)
+    p.add_argument("--operator", required=True)
+    p.add_argument("--agent", required=True)
+    p.add_argument("mode", choices=["bootstrap", "reopen"])
+    p.add_argument("--expect-json", default="{}")
+    p.add_argument("--hold", action="store_true")
+    args = p.parse_args(argv)
+    try:
+        demo = RebootDemo(args)
+        result = demo.bootstrap() if args.mode == "bootstrap" else \
+            demo.reopen(json.loads(args.expect_json), args.hold)
+    except Exception as e:
+        error = {"ok": False, "error": str(e)}
+        if os.environ.get("AGENTLANG_REBOOT_DEBUG") == "1":
+            error["trace"] = traceback.format_exc()
+        print(json.dumps(error, sort_keys=True), flush=True)
+        return 1
+    if not args.hold:
+        print(json.dumps({"ok": True, "result": result}, sort_keys=True), flush=True)
+    return 0
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "observe":
+        p = argparse.ArgumentParser()
+        p.add_argument("command", choices=["observe"])
+        p.add_argument("--store", required=True)
+        args = p.parse_args(argv)
+        print(json.dumps({"ok": True, "store_journals": journal_observation(args.store)}, sort_keys=True))
+        return 0
+    if argv and argv[0] == "wait":
+        p = argparse.ArgumentParser()
+        p.add_argument("command", choices=["wait"])
+        p.add_argument("--work", default="/srv/agentlang-store/work")
+        p.add_argument("--src", default="/opt/agentlang-src")
+        p.add_argument("--store-uuid", default="")
+        p.add_argument("--timeout", type=float, default=60)
+        args = p.parse_args(argv)
+        try:
+            return wait(args)
+        except Failure as e:
+            print(json.dumps({"ok": False, "error": str(e)}, sort_keys=True))
+            return 2
+    if os.environ.get("AGENTLANG_REBOOT_INSIDE") == "1":
+        return inside(argv)
+    p = argparse.ArgumentParser()
+    p.add_argument("--src", required=True)
+    p.add_argument("--work", required=True)
+    p.add_argument("--host", required=True)
+    p.add_argument("--bin-dir", required=True)
+    p.add_argument("mode", choices=["bootstrap", "reopen"])
+    p.add_argument("--expect-json", default="{}")
+    p.add_argument("--hold", action="store_true")
+    args = p.parse_args(argv)
+    uid, gid = os.getuid(), os.getgid()
+    user = getpass.getuser()
+    agent_uid, agent_gid = subid("/etc/subuid", user, uid), subid("/etc/subgid", user, uid)
+    identity_check(uid, agent_uid, gid, agent_gid)
+    maps = [f"--map-users={uid}:{uid}:1", f"--map-users={agent_uid}:{agent_uid}:1",
+            f"--map-groups={gid}:{gid}:1", f"--map-groups={agent_gid}:{agent_gid}:1"]
+    env = dict(os.environ, AGENTLANG_REBOOT_INSIDE="1")
+    argv = ["/usr/bin/unshare", "--user", "--mount", "--keep-caps", *maps, "--",
+            sys.executable, "-I", "-B", os.path.abspath(__file__), "--src", args.src,
+            "--work", args.work, "--host", args.host, "--bin-dir", args.bin_dir,
+            "--operator", f"{uid}:{gid}", "--agent", f"{agent_uid}:{agent_gid}", args.mode,
+            "--expect-json", args.expect_json] + (["--hold"] if args.hold else [])
+    os.execvpe("/usr/bin/unshare", argv, env)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
