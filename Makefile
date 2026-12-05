@@ -30,6 +30,20 @@ test-e2e: all
 	./tests/e2e/run.sh
 endif
 
+# The multi-file project suite alone (tests/e2e/projects), with tests/e2e/run.sh's environment:
+# absolute AGENTLANG and AGENTLANG_HOST, the shared helpers in E2E_LIB.
+.PHONY: test-projects
+test-projects: all
+	@set -e; \
+	if [ -n "$${AGENTLANG_HOST:-}" ]; then \
+	    case $$AGENTLANG_HOST in /*) ;; *) AGENTLANG_HOST=$(CURDIR)/$$AGENTLANG_HOST ;; esac; \
+	    export AGENTLANG_HOST; \
+	fi; \
+	AGENTLANG=$${AGENTLANG:-$(CURDIR)/compiler/target/debug/agentlang}; \
+	case $$AGENTLANG in /*) ;; *) AGENTLANG=$(CURDIR)/$$AGENTLANG ;; esac; \
+	export AGENTLANG E2E_LIB=$(CURDIR)/tests/e2e/lib; \
+	cd tests/e2e/projects && sh ./run.sh
+
 .PHONY: test-managed
 test-managed:
 	@command -v python3 >/dev/null || { echo '{"ok":false,"error":"python3 required"}'; exit 1; }
