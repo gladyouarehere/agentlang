@@ -6,7 +6,14 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 ## Active tickets
 
-No active tickets.
+| Ticket | Status | Priority | Type | Title | Claim |
+| --- | --- | --- | --- | --- | --- |
+| [tk-235579](.tickets/tk-235579.md) | open | high | task | Complete the post-v0.5 verified-handoff rerun with two real UIDs |  |
+| [tk-28459a](.tickets/tk-28459a.md) | open | high | task | Prove acknowledged and uncertain managed updates across loss of the guest OS |  |
+| [tk-928ed1](.tickets/tk-928ed1.md) | open | high | task | Freeze an independent checkpoint and receipt oracle for cold restart |  |
+| [tk-b5c45f](.tickets/tk-b5c45f.md) | open | high | task | Decide v0.6 cold-restart qualification on one integrated revision |  |
+| [tk-c208da](.tickets/tk-c208da.md) | open | high | task | Boot two real principals with a persistent ext4 store on a disposable Linux guest |  |
+| [tk-dced2b](.tickets/tk-dced2b.md) | open | medium | task | Prove a checkpointed live edit survives an orderly guest shutdown and cold boot |  |
 
 ## Closed tickets
 
@@ -121,6 +128,8 @@ No active tickets.
 | [tk-aeb065](.tickets/tk-aeb065.md) | done | high | task | Validate one saved managed source against a pristine authoring base |  |
 | [tk-b2da4a](.tickets/tk-b2da4a.md) | done | high | task | Qualify one integrated v0.5.0 handoff candidate or record no-go |  |
 | [tk-849a13](.tickets/tk-849a13.md) | done | high | task | Run the corrected resize recovery proof under two real UIDs on both hosts |  |
+| [tk-9477bf](.tickets/tk-9477bf.md) | done | high | task | Review the integrated v0.5 release and publish an actionable persistence qualification queue |  |
+| [tk-f7a4ff](.tickets/tk-f7a4ff.md) | done | high | bug | Retire the old native-stack record even if the qualification interpreter cannot start |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
@@ -194,6 +203,9 @@ No active tickets.
 | [tk-cce88b](.tickets/tk-cce88b.md) | done | medium | task | &#91;v0.2 S5&#93; Ship a runnable two-principal demo and agent/operator runbook |  |
 | [tk-7bac92](.tickets/tk-7bac92.md) | done | medium | bug | managed&#95;host tests intermittently fail: ManagedHost::open returns Kind(WouldBlock) |  |
 | [tk-9a6034](.tickets/tk-9a6034.md) | done | medium | task | Supply a real multi-file work queue and an independent single-file oracle |  |
+| [tk-55e17f](.tickets/tk-55e17f.md) | done | medium | bug | Guide managed lost-reply recovery without misattributing a proposal error |  |
+| [tk-942b99](.tickets/tk-942b99.md) | done | medium | bug | Report missing source during live managed review as store corruption |  |
+| [tk-459421](.tickets/tk-459421.md) | done | medium | bug | Reject an empty prepare migration path before opening inputs |  |
 | [tk-0355a2](.tickets/tk-0355a2.md) | cancelled | low | idea | Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | cancelled | low | idea | Language: modules, generics &#38; second-class closures |  |
 | [tk-549aab](.tickets/tk-549aab.md) | cancelled | low | idea | Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |
