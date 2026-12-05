@@ -2034,6 +2034,16 @@ def _self_test():
     verify(transcript)
     checks += 1
 
+    # A ledger row hashed without the tuple's closing bracket must be rejected.
+    transcript = copy.deepcopy(_synthetic("unclean_pending"))
+    boot = transcript["boots"][0]["id"]
+    lines = transcript["journals"][boot]["control"].split("\n")
+    match = re.search(r',"([0-9a-f]{64})"\]$', lines[0])
+    prefix = lines[0][: match.start()]
+    lines[0] = prefix + ',"' + sha256_hex(prefix.encode("utf-8")) + '"]'
+    transcript["journals"][boot]["control"] = "\n".join(lines)
+    expect("ledger row without the closing bracket", transcript, "digest")
+
     # Reuse of a previous boot id.
     transcript = copy.deepcopy(_synthetic("clean"))
     transcript["boots"][1]["id"] = transcript["boots"][0]["id"]
