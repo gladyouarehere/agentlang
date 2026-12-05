@@ -554,9 +554,10 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 self.line(&format!("{i} = al_wrapping_add_{tag}({i}, 1);"));
                 self.scopes.push(Vec::new());
                 self.bind(name, names::local(name), &ty);
-                let upper = if ty == "usize" && let ExprKind::Integer(lit) = &hi.kind {
+                // An extent bound is the constant count of its array (§10.3).
+                let upper = if ty != "usize" { None } else if let ExprKind::Integer(lit) = &hi.kind {
                     integer_value(lit).and_then(|n| u32::try_from(n).ok())
-                } else { None };
+                } else { self.extent(hi) };
                 if let Some(n) = upper { self.range_bounds.push((name.into(), n)); }
                 self.block(body);
                 if upper.is_some() { self.range_bounds.pop(); }
@@ -711,6 +712,8 @@ impl<'p, 'a> FnLower<'p, 'a> {
     /// Evaluates the index expressions of a place (or the base value of a projection of a
     /// temporary) and returns the plan; no check runs yet.
     fn plan(&mut self, e: &Expr) -> Plan {
+        // An extent is not storage: a borrow of it borrows a scalar temporary (§10.3).
+        let extent = self.extent(e).is_some();
         match &e.kind {
             ExprKind::Name(n) => {
                 let b = self.lookup(n);
@@ -722,7 +725,7 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 p.drops.push((p.root.clone(), self.ty(e)));
                 p
             }
-            ExprKind::Field(base, f) => {
+            ExprKind::Field(base, f) if !extent => {
                 let mut p = self.plan(base);
                 p.projs.push(Proj::Field(names::field(f)));
                 p
@@ -756,6 +759,15 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 Plan { root: t, projs: Vec::new(), drops }
             }
         }
+    }
+
+    /// The count `N` when `e` is the extent `p.len` of a fixed-array place `p: [T; N]` (§10.3); a
+    /// struct field named `len` is an ordinary field.
+    fn extent(&mut self, e: &Expr) -> Option<u32> {
+        let ExprKind::Field(base, f) = &e.kind else { return None };
+        if f != "len" || !is_place(base) { return None; }
+        let ty = self.ty(base);
+        self.ct().try_layout(&ty).filter(|l| l.kind == "array").and_then(|l| l.count)
     }
 
     /// Runs the checks of a plan in order and returns its lvalue.
@@ -814,6 +826,13 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 self.float_lit(&ty, &f.decimal, true)
             }
             ExprKind::Move(inner) => self.value(inner, later),
+            ExprKind::Field(base, _) if let Some(n) = self.extent(e) => {
+                // Resolve the array place once, with its index effects and checks, but never read,
+                // copy or scan its elements: the extent is the constant count of its type (§10.3).
+                let plan = self.plan(base);
+                self.resolve(&plan);
+                names::int_const("usize", i128::from(n)).unwrap()
+            }
             ExprKind::Name(_) | ExprKind::Field(..) | ExprKind::Index(..) => {
                 let plan = self.plan(e);
                 let lv = self.resolve(&plan);

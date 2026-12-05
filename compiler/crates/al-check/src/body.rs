@@ -1182,8 +1182,14 @@ impl<'a> Body<'a> {
 
     fn move_expr(&mut self, e: &'a Expr, place: &'a Expr) -> Ty {
         let ExprKind::Name(name) = &place.kind else {
+            let extent = self.is_extent(place);
             let p = self.place(place, Access::Read);
-            if !p.ty.is_error() {
+            if extent && !p.ty.is_error() {
+                // §10.3: an extent is a computed Copy value, not owned storage.
+                let d = self.report("E_TYPE_MISMATCH", &e.span, format!("move applies to owned values; {} is a computed usize", fmt_expr(place)),
+                    json!({"expected": "an owned type", "found": p.ty.spelling()}));
+                d.fixes.push(Fix { span: between(&e.span, &place.span), replacement: String::new(), description: "Remove move".into() });
+            } else if !p.ty.is_error() {
                 self.report("E_PARTIAL_MOVE", &e.span, "Only whole bindings can be moved; use swap to exchange an owned part",
                     json!({"place": fmt_expr(place)}));
             }
@@ -1249,6 +1255,7 @@ impl<'a> Body<'a> {
         match &e.kind {
             ExprKind::Name(n) => self.lookup(n).map_or(Ty::Error, |id| self.bindings[id].ty.clone()),
             ExprKind::Field(base, f) => match self.peek(base) {
+                Ty::Array(..) if f == EXTENT && is_place(base) => Ty::USIZE,
                 Ty::Named { name, old } => self.fields(&name, old.is_some()).and_then(|fs| fs.iter().find(|(x, _)| x == f).map(|(_, t)| t.clone()))
                     .unwrap_or(Ty::Error),
                 _ => Ty::Error,
@@ -1256,6 +1263,35 @@ impl<'a> Body<'a> {
             ExprKind::Index(base, _) => match self.peek(base) { Ty::Array(t, _) | Ty::Arena(t) => *t, _ => Ty::Error },
             _ => Ty::Error,
         }
+    }
+
+    /// `p.len` on a fixed-array place: a computed `usize`, never addressable storage (§10.3).
+    fn is_extent(&self, e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::Field(base, f) if f == EXTENT && is_place(base) && matches!(self.peek(base), Ty::Array(..)))
+    }
+
+    /// The extent of an array whose place `base` has already been resolved: its index effects and
+    /// checks ran, its elements are neither read nor moved, and no borrow path is recorded.
+    fn extent_place(&mut self, e: &'a Expr, base: &'a Expr, base_ty: &Ty, access: Access) -> Place {
+        let text = fmt_expr(e);
+        if !is_place(base) {
+            let found = base_ty.spelling();
+            self.report("E_TYPE_MISMATCH", &base.span, format!("{EXTENT} needs a fixed-array place; {} is an array-valued temporary", fmt_expr(base)),
+                json!({"expected": "a fixed-array place", "found": found}));
+            self.set(e, &Ty::Error);
+            return Place { ty: Ty::Error, path: None };
+        }
+        match access {
+            Access::Write => {
+                self.report("E_MUTATE_IN", &e.span, format!("Cannot mutate {text}: the extent of a fixed array is read-only"),
+                    json!({"place": text, "binding_kind": "an array extent"}));
+            }
+            // A borrow of the extent borrows a scalar temporary, not array storage.
+            Access::Deferred => self.temp(&Ty::USIZE),
+            Access::Read => {}
+        }
+        self.set(e, &Ty::USIZE);
+        Place { ty: Ty::USIZE, path: None }
     }
 
     fn fields(&self, name: &str, old: bool) -> Option<&Vec<(String, Ty)>> {
@@ -1277,6 +1313,9 @@ impl<'a> Body<'a> {
             }
             ExprKind::Field(base, field) => {
                 let Place { ty: base_ty, mut path } = self.place(base, access);
+                if let Ty::Array(..) = base_ty && field == EXTENT {
+                    return self.extent_place(e, base, &base_ty, access);
+                }
                 let ty = match &base_ty {
                     Ty::Error => Ty::Error,
                     Ty::Named { name, old } if self.fields(name, old.is_some()).is_some() => {
@@ -1389,7 +1428,7 @@ impl<'a> Body<'a> {
             let mode = modes[i];
             tys[i] = match mode {
                 Mode::Value | Mode::Move => self.value(&arg.value, wanted.as_ref(), STORE),
-                _ if is_place(&arg.value) => {
+                _ if is_place(&arg.value) && !self.is_extent(&arg.value) => {
                     let p = self.place(&arg.value, Access::Deferred);
                     if let Some(path) = p.path {
                         let moved_here = self.moves[mark_move..].iter().any(|(id, _)| *id == path.root);
@@ -1546,6 +1585,9 @@ fn builtin_expected(name: &str, i: usize, tys: &[Ty], expected: Option<&Ty>) -> 
         _ => None,
     }
 }
+
+/// The read-only extent projection of a fixed-array place (§10.3).
+const EXTENT: &str = "len";
 
 fn is_place(e: &Expr) -> bool {
     match &e.kind { ExprKind::Name(_) => true, ExprKind::Field(b, _) | ExprKind::Index(b, _) => is_place(b), _ => false }
