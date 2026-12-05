@@ -1,13 +1,13 @@
 ---
 id: tk-daf635
 type: task
-status: open
+status: cancelled
 priority: medium
 title: Support extensible generic dispatch in live programs
 created_at: 2026-12-05T17:31:12Z
-updated_at: 2026-12-05T17:32:58Z
+updated_at: 2026-12-05T17:40:25Z
 created_by: release-planning
-tags: linux-1.0, dispatch
+tags: dispatch
 depends_on: tk-4efdc1, tk-238334, tk-ae7737
 ---
 
@@ -25,3 +25,5 @@ Provide and run sh tests/e2e/linux-language/dispatch.sh from the repository root
 ## Log
 - 2026-12-05T17:31:12Z [release-planning] created
 - 2026-12-05T17:32:58Z [agent] updated
+- 2026-12-05T17:40:25Z [release-planning] cancel: Withdrawn under A60. Linux 1.0 is qualified by writing and live-editing applications. This comparison-derived assignment is retired.
+- 2026-12-05T17:40:25Z [agent] updated

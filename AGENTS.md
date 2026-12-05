@@ -55,7 +55,7 @@ If a proposed feature violates any of the 10 Core Principles or touches an Expli
 
 ## Working with `agenticket`
 
-The shared ticket store is `.tickets/*.md`. The active assignment is the [Linux language 1.0 queue](README.md#linux-language-10-implementation-queue), tag `linux-1.0`, under DESIGN.md §10.6 and A59. v0.6 and earlier queues are historical.
+The shared ticket store is `.tickets/*.md`. The active assignment is the [Linux language 1.0 queue](README.md#linux-language-10-implementation-queue), tag `linux-1.0`, under DESIGN.md §10.6 and amendments A59–A60. v0.6 and earlier queues are historical.
 
 1. For the assigned release, create each implementing agent's dedicated linked worktree from the current release integration base (`origin/main`). Set `RELEASE_TAG` to the assigned release's tag and inspect or atomically claim **only ready release tasks**:
    ```sh

@@ -2,7 +2,7 @@
 
 **A statically verified, zero-GC, agent-native systems language for living software.**
 
-`agentlang` closes the 50-year split between **live-evolvable runtimes** (Common Lisp/SBCL, Smalltalk, Erlang) and **statically verified native systems languages** (Rust, C, Zig). Instead of compiling source code into a frozen, opaque binary, `agentlang` compiles programs into **self-describing living cells**: an AI agent (or a human) can connect to the running process, read its source, evaluate expressions against its state, patch its code, migrate its data layout, and roll back — with no garbage collector, and with every change verified before it runs.
+Each agentlang program carries its verified code and state layout. You can connect to a running process, inspect its state, evaluate an expression, replace a function and migrate live data. The verifier checks each change before it runs.
 
 The 1.0 target is a general-purpose Linux language. Write a command-line tool, a server and a playable game in agentlang, then change the running server or game while its state survives. [Acceptance criteria](DESIGN.md#106-linux-language-10-acceptance).
 
@@ -19,7 +19,7 @@ The 1.0 target is a general-purpose Linux language. Write a command-line tool, a
 
 1. **Cells with no state spill (*Theseus OS*).** Every `cell` owns its entire persistent state in one root `state` type and declares its capability ceiling (`caps: [clock, log]`). No hidden globals, no pointers or code addresses in state — so state can always be cloned, serialized, migrated, and checkpointed.
 2. **Zero-GC safety without lifetime annotations (*second-class values*, *Hylo*).** Single ownership, borrows (`in` / `inout`) that exist only for the duration of a call, and generational `Arena<T>` / `Handle<T>` for graphs. Code is swapped only between entry invocations, when no cell code is on the stack, so no borrow and no old stack frame can survive a patch.
-3. **No undefined behavior.** Every operation yields a value or a **trap** — overflow, division by zero, out-of-bounds, stale handle. A trap is contained: during a patch's probation it rolls the patch back; in steady state it **parks** the cell with its state intact, like landing in the Lisp debugger.
+3. **No undefined behavior.** Every operation yields a value or a **trap** — overflow, division by zero, out-of-bounds, stale handle. A trap is contained: during a patch's probation it rolls the patch back; in steady state it **parks** the cell with its state intact for inspection and repair.
 4. **The process is its own source of truth.** A running cell carries its canonical IR, its source (comments included), and a **Live Schema IDL** with content hashes, sizes, and offsets of every type. `agentlang source <cell>` returns the code that is actually running.
 5. **Typed live evaluation.** `eval` runs a type-checked, pure expression against live state; `exec` runs a verified one-shot transaction that is undone if it traps or breaks an invariant.
 6. **Typed, non-destructive state migration.** Changing a live type requires a `migrate` that is checked against the exact running `type_hash`. It reads the old state and builds the new one; the untouched old state is the rollback snapshot. Unchanged fields are derived (`..old`), including the elements of arenas, with handles preserved.
@@ -179,7 +179,7 @@ agenticket list --available --type task --tag linux-1.0 --json
 |---|---|
 | Local programming | [Install](.tickets/tk-e51804.md), [write a word counter](.tickets/tk-990623.md) and [edit interactively](.tickets/tk-0d4ad9.md). |
 | Applications | [Serve requests while changing the handler](.tickets/tk-dd9165.md) and [change a playable game without resetting it](.tickets/tk-544f6c.md). |
-| General-purpose reach | [Port Linux Common Lisp workloads](.tickets/tk-89bcd8.md), including newly reported gaps. |
+| Editing and recovery | [Generate checked declarations](.tickets/tk-df4f0f.md) and [correct a failed job in the running program](.tickets/tk-037869.md). |
 | Release | [Measure application performance](.tickets/tk-11ee88.md), [meet the budgets](.tickets/tk-01c8e4.md) and [qualify the installable language](.tickets/tk-64cf92.md). |
 
 All tasks and their acceptance criteria are in the [ticket index](TICKETS.md). The following queues record earlier releases.

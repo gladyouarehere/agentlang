@@ -22,7 +22,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-11ee88](.tickets/tk-11ee88.md) | open | medium | task | Measure the speed of real Linux applications |  |
 | [tk-2221a1](.tickets/tk-2221a1.md) | open | medium | task | Parse and serve a bounded HTTP request in agentlang |  |
 | [tk-238334](.tickets/tk-238334.md) | open | medium | task | Reuse typed algorithms and collection definitions |  |
-| [tk-29800d](.tickets/tk-29800d.md) | open | medium | task | Implement symbolic list and tree processing |  |
 | [tk-44a000](.tickets/tk-44a000.md) | open | medium | task | Publish a Linux guide from install to live edits |  |
 | [tk-469599](.tickets/tk-469599.md) | open | medium | task | Launch a child process with arguments and pipes |  |
 | [tk-46b6af](.tickets/tk-46b6af.md) | open | medium | task | Locate and correct a source error from the terminal |  |
@@ -33,19 +32,15 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-64cf92](.tickets/tk-64cf92.md) | open | medium | task | Qualify the Linux language 1.0 release |  |
 | [tk-68832a](.tickets/tk-68832a.md) | open | medium | task | Import named libraries across local projects |  |
 | [tk-7e3303](.tickets/tk-7e3303.md) | open | medium | task | Accept and serve multiple loopback TCP clients |  |
-| [tk-89bcd8](.tickets/tk-89bcd8.md) | open | medium | task | Close the Common Lisp application capability matrix |  |
 | [tk-9638dc](.tickets/tk-9638dc.md) | open | medium | task | Keep typed Linux resources across live edits |  |
 | [tk-990623](.tickets/tk-990623.md) | open | medium | task | Ship a word-count tool written in agentlang |  |
 | [tk-99f5df](.tickets/tk-99f5df.md) | open | medium | task | Build a reusable local package and distribute an application |  |
 | [tk-a357be](.tickets/tk-a357be.md) | open | medium | task | Play short PCM effects on Linux |  |
-| [tk-ae7737](.tickets/tk-ae7737.md) | open | medium | task | Establish an executable Common Lisp comparison corpus |  |
 | [tk-b4460c](.tickets/tk-b4460c.md) | open | medium | task | Draw frames and retain the window across a patch |  |
-| [tk-daf635](.tickets/tk-daf635.md) | open | medium | task | Support extensible generic dispatch in live programs |  |
 | [tk-df4f0f](.tickets/tk-df4f0f.md) | open | medium | task | Provide verified structured metaprogramming |  |
 | [tk-e643da](.tickets/tk-e643da.md) | open | medium | task | Use files and directories from a Linux program |  |
 | [tk-e8ba97](.tickets/tk-e8ba97.md) | open | medium | task | Grow and iterate typed sequences |  |
 | [tk-ee86bc](.tickets/tk-ee86bc.md) | open | medium | task | Open a Linux window and receive keyboard input |  |
-| [tk-fe7c79](.tickets/tk-fe7c79.md) | open | medium | task | Supply exact arithmetic for Lisp workloads |  |
 | [tk-ffbe81](.tickets/tk-ffbe81.md) | open | medium | task | Package a native library for use from agentlang |  |
 
 ## Closed tickets
@@ -248,6 +243,11 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-942b99](.tickets/tk-942b99.md) | done | medium | bug | Report missing source during live managed review as store corruption |  |
 | [tk-459421](.tickets/tk-459421.md) | done | medium | bug | Reject an empty prepare migration path before opening inputs |  |
 | [tk-dced2b](.tickets/tk-dced2b.md) | done | medium | task | Prove a checkpointed live edit survives an orderly guest shutdown and cold boot |  |
+| [tk-29800d](.tickets/tk-29800d.md) | cancelled | medium | task | Implement symbolic list and tree processing |  |
+| [tk-89bcd8](.tickets/tk-89bcd8.md) | cancelled | medium | task | Close the Common Lisp application capability matrix |  |
+| [tk-ae7737](.tickets/tk-ae7737.md) | cancelled | medium | task | Establish an executable Common Lisp comparison corpus |  |
+| [tk-daf635](.tickets/tk-daf635.md) | cancelled | medium | task | Support extensible generic dispatch in live programs |  |
+| [tk-fe7c79](.tickets/tk-fe7c79.md) | cancelled | medium | task | Supply exact arithmetic for Lisp workloads |  |
 | [tk-0355a2](.tickets/tk-0355a2.md) | cancelled | low | idea | Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | cancelled | low | idea | Language: modules, generics &#38; second-class closures |  |
 | [tk-549aab](.tickets/tk-549aab.md) | cancelled | low | idea | Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |

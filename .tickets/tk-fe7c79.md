@@ -1,13 +1,13 @@
 ---
 id: tk-fe7c79
 type: task
-status: open
+status: cancelled
 priority: medium
 title: Supply exact arithmetic for Lisp workloads
 created_at: 2026-12-05T17:31:12Z
-updated_at: 2026-12-05T17:32:58Z
+updated_at: 2026-12-05T17:40:25Z
 created_by: release-planning
-tags: linux-1.0, numbers
+tags: numbers
 depends_on: tk-ae7737
 ---
 
@@ -25,3 +25,5 @@ Provide and run sh tests/e2e/linux-language/numbers.sh from the repository root.
 ## Log
 - 2026-12-05T17:31:12Z [release-planning] created
 - 2026-12-05T17:32:58Z [agent] updated
+- 2026-12-05T17:40:25Z [release-planning] cancel: Withdrawn under A60. Linux 1.0 is qualified by writing and live-editing applications. This comparison-derived assignment is retired.
+- 2026-12-05T17:40:25Z [agent] updated
