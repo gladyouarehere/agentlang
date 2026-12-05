@@ -62,7 +62,20 @@ The [audit ticket](../../.tickets/tk-eb4948.md) records the integrated fixes and
 - Typed `call` arguments reject duplicate decoded struct or option fields before dispatch. The managed editing guide now checks the pristine local program before any edit.
 - The resize recovery proof cuts after the host publishes its durable `HEAD`, not when part of a journal append becomes readable. It matches the recovered receipt to the unique commit and parent. The FIFO oracle compares the actual reflected slots, including a valid occupied job `0`; JSON `false` is not that job.
 
-The corrected standalone upgrade/resize proof passed all 14 observations with the production host. The managed launcher refused this restricted session (`NoNewPrivs: 1`; subordinate UID mapping unavailable). The [two-profile rerun](../../.tickets/tk-849a13.md) is open; it is not counted as a pass.
+The corrected standalone upgrade/resize proof passed all 14 observations with the production host. The managed launcher refused that restricted session (`NoNewPrivs: 1`; subordinate UID mapping unavailable), so the two-UID proof was rerun separately.
+
+### Two-UID resize recovery rerun
+
+The [rerun](../../.tickets/tk-849a13.md) ran on integrated `87e9ae5b73c4bbfe37ee1da481a88702c8d45440` (audit publication; contains `a41274b`, `e53145c`, `d7e32ef`, `8cd3924`) in a clean linked worktree; `git status --porcelain` was empty before and after both gates. It used the standard launcher with no changes to the launcher, gates or preflight. The operator session was unprivileged (`NoNewPrivs: 0`, no root, no `sudo`). The agent was mapped through the setcap `newuidmap`/`newgidmap` helpers from the operator's first subordinate range (`100000:65536`). Platform unchanged from the [v0.4.0 record](#v040-release--qualified): Linux 7.2.15 x86-64, Intel Core Ultra 7 255H (16 logical CPUs), glibc 2.44, GCC 16.2.1, Clang 23.1.3, Cargo 1.100.1, Python 3.14.8, bubblewrap 0.13.1, util-linux 2.42.4. Hosts (SHA-256 prefix): production `ecbf384d6253` (byte-identical to the v0.4.0 host) and ASan/UBSan `c07c1c947194`. Each host has a `.profile` qualification record.
+
+| Gate on `87e9ae5` | Observed result |
+|---|---|
+| `make test-managed` (production host) | `ok: true`, **260 checks passed**, 0 skipped; scenarios `boundary`, `limits`, `recovery`, `projects`, `array_extents`; 44 `array extents` checks, including `operator uid 1000 and agent uid 100000 are distinct and unprivileged`, `receipt matches the published commit and its parent` and the eight-slot FIFO after recovery and after durable reopen. |
+| `AGENTLANG_HOST=runtime/build/asan/agentlang-host make test-managed` | `ok: true`, **260 checks passed**, 0 skipped, same five scenarios and 44 `array extents` checks; no sanitizer report in the daemon logs. |
+
+The gate checks compare values but do not print them. To record the actual values, a third run used a throwaway detached worktree at the same SHA with the production host. It added two `print` lines to `array_extents.py` and nothing else; it also passed 260/260. It is evidence for the values below, not a gate result. Before the resize the head was commit 8 (`36315656…`, state `8fe98006…`) with the wrapped four-slot ring `[55, 66, 0, 44]`, head 3, len 3, FIFO `[44, 55, 66]`. The agent's stream was disconnected and the daemon killed after the host published `HEAD`. A fresh delegation then returned receipt `{status: committed, commit_id: 11, generation: 5}`. The journal held exactly one commit record with that proposal note: `seq 11`, `parent 8`, `gen 5`, `migrated: true`, `ir_hash 3cfb8764…`, `base_ir_hash 36315656…`, `state_type_hash 37ebd1f0…`, `grants []`. The published `HEAD` file read `11`. After recovery and after the durable reopen, the state was `items [44, 55, 66, 0, 0, 0, 0, 0]`, head 0, len 3, rejected 2: FIFO `[44, 55, 66]` with 5 of 8 slots free, reflected as `[i64; 8]`. These match `extents/expectations.json`.
+
+Both profiles complete `array_extents` with no skipped check, which closes the open live verification of this audit. This does not qualify v0.5 or any new release. The `recovery.checkpoint_lag` case tracked in tk-880976 passed in all three runs; this rerun does not close that ticket.
 
 ## v0.3 post-release audit
 
