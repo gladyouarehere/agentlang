@@ -1208,6 +1208,40 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 }
                 Some(result)
             }
+            "bytes_new" => {
+                let d = match dest { Some(d) => d.to_string(), None => self.decl_temp(&ty) };
+                self.line(&format!("{d} = (al_bytes_t){{0}};"));
+                Some(d)
+            }
+            "bytes_push" | "bytes_len" | "bytes_get" | "bytes_set" | "bytes_clear" => {
+                let bytes_ty = self.ty(&args[0].value);
+                let (plan, owned) = if is_place(&args[0].value) {
+                    (self.plan(&args[0].value), None)
+                } else {
+                    let t = self.decl_temp(&bytes_ty);
+                    self.build(&args[0].value, &t);
+                    (Plan { root: t.clone(), projs: Vec::new(), drops: Vec::new() }, Some(t))
+                };
+                let rest: Vec<String> = (1..args.len()).map(|i| self.value(&args[i].value, arg_later(i))).collect();
+                let lv = self.resolve(&plan);
+                let result = match name {
+                    "bytes_len" => Some(self.let_temp("usize", &format!("al_bytes_len(&({lv}))"))),
+                    "bytes_clear" => { self.line(&format!("al_bytes_clear(&({lv}));")); None }
+                    _ => {
+                        let site = self.site(&e.span);
+                        match name {
+                            "bytes_push" => { self.line(&format!("al_bytes_push(ctx, &({lv}), {}, {site}u);", rest[0])); None }
+                            "bytes_get" => Some(self.let_temp("u8", &format!("al_bytes_get(ctx, &({lv}), {}, {site}u)", rest[0]))),
+                            _ => { self.line(&format!("al_bytes_set(ctx, &({lv}), {}, {}, {site}u);", rest[0], rest[1])); None }
+                        }
+                    }
+                };
+                if let Some(t) = owned {
+                    let stmt = ct.drop_stmt(&bytes_ty, &t);
+                    self.line(&stmt);
+                }
+                result
+            }
             "is_some" | "is_none" => {
                 let o = self.value(&args[0].value, later);
                 let rel = if name == "is_some" { "!=" } else { "==" };
@@ -1249,6 +1283,7 @@ impl<'p, 'a> FnLower<'p, 'a> {
 pub const BUILTINS: &[&str] = &[
     "arena_new", "arena_alloc", "arena_free", "arena_contains", "arena_get", "arena_len", "is_some", "is_none",
     "unwrap", "unwrap_or", "wrapping_add", "wrapping_sub", "wrapping_mul", "swap",
+    "bytes_new", "bytes_push", "bytes_len", "bytes_get", "bytes_set", "bytes_clear",
 ];
 
 pub fn is_place(e: &Expr) -> bool {

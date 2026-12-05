@@ -47,6 +47,13 @@ const SCALARS: &[(&str, u32)] = &[
 ];
 
 // The non-storage markers `str` and `void` use the scalar hash but have no layout entry.
+/// The canonical spelling of the owned byte buffer type (A62).
+pub const BYTES: &str = "Bytes";
+/// `al_bytes_t`: `{ uint8_t *data; uint32_t len; uint32_t cap; }` (ABI 1, A62).
+pub const BYTES_SIZE: u32 = 16;
+/// The largest number of bytes one buffer holds (A62): its length is a `u32`.
+pub const BYTES_MAX: u64 = u32::MAX as u64;
+
 pub(crate) fn scalar_hash(name: &str) -> String {
     hash(&json!({"agentlang": "type/v1", "kind": "primitive", "name": name}))
 }
@@ -63,6 +70,7 @@ enum Shape<'a> {
     Option(Edge<'a>),
     Handle(Edge<'a>),
     Arena(Edge<'a>),
+    Bytes,
 }
 
 impl<'a> Shape<'a> {
@@ -100,6 +108,10 @@ impl<'a> Shape<'a> {
                     layout.variants = variants.iter().map(|variant| variant.kind.clone()).collect();
                     let preimage = json!({"agentlang": "type/v1", "kind": "enum", "name": name, "variants": layout.variants});
                     (layout, preimage)
+                }
+                Self::Bytes => {
+                    let layout = TypeLayout::new(name, "bytes", BYTES_SIZE, 8, false);
+                    (layout, json!({"agentlang": "type/v1", "kind": "bytes"}))
                 }
                 Self::Handle(elem) => {
                     let mut layout = TypeLayout::new(name, "handle", 8, 4, true);
@@ -258,6 +270,7 @@ impl<'a> Graph<'a> {
             TypeKind::Option(elem) => Some(Shape::Option(self.ty(elem)?)),
             TypeKind::Handle(elem) => Some(Shape::Handle(self.ty(elem)?)),
             TypeKind::Arena(elem) => Some(Shape::Arena(self.ty(elem)?)),
+            TypeKind::Bytes => Some(Shape::Bytes),
         };
         let name = type_name(ty);
         if let Some(shape) = shape {

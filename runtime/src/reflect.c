@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 #include "agentlang_reflect.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static bool write_handle(al_json_t *j, al_handle_t h)
@@ -35,6 +36,23 @@ static void window(writer *w, size_t total, size_t *skip, size_t *take)
     if (*take < total) w->page->truncated = true;
 }
 
+/* A62: lowercase hex of bytes [skip, skip + take). */
+static bool write_hex(al_json_t *j, const al_bytes_t *b, size_t skip, size_t take)
+{
+    static const char digits[] = "0123456789abcdef";
+    if (!take) return al_json_string_n(j, "", 0);
+    char *text = malloc(take * 2);
+    if (!text) return false;
+    for (size_t i = 0; i < take; i++) {
+        uint8_t v = b->data[skip + i];
+        text[2 * i] = digits[v >> 4];
+        text[2 * i + 1] = digits[v & 15u];
+    }
+    bool ok = al_json_string_n(j, text, take * 2);
+    free(text);
+    return ok;
+}
+
 static bool write_value(writer *w, uint32_t type, const unsigned char *p, size_t depth)
 {
     const al_type_desc_t *t = &w->types[type];
@@ -42,7 +60,9 @@ static bool write_value(writer *w, uint32_t type, const unsigned char *p, size_t
     size_t skip = 0, take = 0;
     if (t->kind == AL_K_ARRAY) window(w, t->count, &skip, &take);
     if (t->kind == AL_K_ARENA) window(w, ((const al_arena_t *)p)->len, &skip, &take);
+    if (t->kind == AL_K_BYTES) window(w, ((const al_bytes_t *)p)->len, &skip, &take);
     if (!depth && (t->kind == AL_K_STRUCT || t->kind == AL_K_ARRAY || t->kind == AL_K_ARENA ||
+                   t->kind == AL_K_BYTES ||
                    (t->kind == AL_K_OPTION && *p == 1))) {
         w->page->truncated = true;
         return al_json_null(j);
@@ -105,6 +125,11 @@ static bool write_value(writer *w, uint32_t type, const unsigned char *p, size_t
             --take;
         }
         return al_json_array_end(j) && al_json_object_end(j);
+    }
+    case AL_K_BYTES: {
+        const al_bytes_t *b = (const al_bytes_t *)p;
+        return al_json_object_begin(j) && al_json_key(j, "len") && al_json_u64(j, b->len) &&
+               al_json_key(j, "hex") && write_hex(j, b, skip, take) && al_json_object_end(j);
     }
     default: return false;
     }
@@ -210,28 +235,36 @@ bool al_reflect_resolve(const al_type_desc_t *types, uint32_t type_count, uint32
     return true;
 }
 
-bool al_reflect_walk_arenas(const al_type_desc_t *types, uint32_t type, const void *ptr,
-                            al_arena_visitor visit, void *user)
+bool al_reflect_walk_owned(const al_type_desc_t *types, uint32_t type, const void *ptr,
+                           al_arena_visitor arena, al_bytes_visitor bytes, void *user)
 {
     const al_type_desc_t *t = &types[type];
     const unsigned char *p = ptr;
     if (t->is_copy) return true;
     switch (t->kind) {
-    case AL_K_ARENA: return visit(ptr, t->elem, user);
+    case AL_K_ARENA: return !arena || arena(ptr, t->elem, user);
+    case AL_K_BYTES: return !bytes || bytes(ptr, user);
     case AL_K_ARRAY:
         for (uint32_t i = 0; i < t->count; i++) {
-            if (!al_reflect_walk_arenas(types, t->elem, p + (size_t)i * types[t->elem].size,
-                                        visit, user)) return false;
+            if (!al_reflect_walk_owned(types, t->elem, p + (size_t)i * types[t->elem].size,
+                                       arena, bytes, user)) return false;
         }
         break;
     case AL_K_STRUCT:
         for (uint32_t i = 0; i < t->count; i++) {
             const al_field_desc_t *f = &t->fields[i];
-            if (!al_reflect_walk_arenas(types, f->type, p + f->offset, visit, user)) return false;
+            if (!al_reflect_walk_owned(types, f->type, p + f->offset, arena, bytes, user))
+                return false;
         }
         break;
     }
     return true;
+}
+
+bool al_reflect_walk_arenas(const al_type_desc_t *types, uint32_t type, const void *ptr,
+                            al_arena_visitor visit, void *user)
+{
+    return al_reflect_walk_owned(types, type, ptr, visit, NULL, user);
 }
 
 typedef struct {
@@ -248,12 +281,19 @@ static bool clone_arena(const al_arena_t *arena, uint32_t elem, void *user)
     return al_arena_clone_in(ctx->domain, arena, (al_arena_t *)(ctx->dst + offset));
 }
 
+static bool clone_bytes(const al_bytes_t *bytes, void *user)
+{
+    clone_ctx *ctx = user;
+    size_t offset = (size_t)((const unsigned char *)bytes - ctx->src);
+    return al_bytes_clone_in(ctx->domain, bytes, (al_bytes_t *)(ctx->dst + offset));
+}
+
 bool al_reflect_clone(const al_type_desc_t *types, uint32_t type, const void *src,
                       void *dst, al_domain_t *dst_domain)
 {
     clone_ctx ctx = {src, dst, dst_domain};
     memcpy(dst, src, types[type].size);
-    return al_reflect_walk_arenas(types, type, src, clone_arena, &ctx);
+    return al_reflect_walk_owned(types, type, src, clone_arena, clone_bytes, &ctx);
 }
 
 static const char *invalid(const al_type_desc_t *types, uint32_t type, const unsigned char *p)
@@ -314,6 +354,12 @@ static const char *invalid(const al_type_desc_t *types, uint32_t type, const uns
             memcpy(&i, al_arena_slot(a, i), sizeof(i));
         }
         if (reusable) return "incomplete free list";
+        break;
+    }
+    case AL_K_BYTES: {
+        const al_bytes_t *b = (const al_bytes_t *)p;
+        if (b->len > b->cap) return "byte length exceeds capacity";
+        if ((b->cap != 0) != (b->data != NULL)) return "invalid byte buffer";
         break;
     }
     }

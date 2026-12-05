@@ -102,6 +102,18 @@ static void api_arena_clone_shape(al_ctx_t *ctx, const al_arena_t *src, al_arena
     if (!al_arena_clone_shape_in(ctx_domain(ctx), src, dst, size, align)) al_guard_trap(ctx, AL_TRAP_OOM, site);
 }
 
+static void api_bytes_grow(al_ctx_t *ctx, al_bytes_t *b, uint32_t site)
+{
+    if (!al_bytes_grow_in(ctx_domain(ctx), b)) al_guard_trap(ctx, AL_TRAP_OOM, site);
+}
+
+static void api_bytes_destroy(al_ctx_t *ctx, al_bytes_t *b) { al_bytes_destroy_in(ctx_domain(ctx), b); }
+
+static void api_bytes_clone(al_ctx_t *ctx, const al_bytes_t *src, al_bytes_t *dst, uint32_t site)
+{
+    if (!al_bytes_clone_in(ctx_domain(ctx), src, dst)) al_guard_trap(ctx, AL_TRAP_OOM, site);
+}
+
 static void call_init(al_ctx_t *ctx, void *arg)
 {
     run_t *r = arg;
@@ -284,6 +296,10 @@ static uint64_t digest_value(uint64_t h, const al_type_desc_t *types, uint32_t t
             h = fnv(h, a->gens, (size_t)a->cap * sizeof(uint32_t));
         }
         return h;
+    }
+    case AL_K_BYTES: {
+        const al_bytes_t *b = (const al_bytes_t *)(const void *)p;
+        return b->cap ? fnv(h, b->data, b->cap) : h;
     }
     case AL_K_STRUCT:
         for (uint32_t i = 0; i < t->count; i++)
@@ -469,6 +485,7 @@ int main(int argc, char **argv)
         .arena_init = api_arena_init, .arena_destroy = api_arena_destroy,
         .arena_alloc = api_arena_alloc, .arena_free = api_arena_free,
         .arena_clone_shape = api_arena_clone_shape,
+        .bytes_grow = api_bytes_grow, .bytes_destroy = api_bytes_destroy, .bytes_clone = api_bytes_clone,
     };
     r.ctx.api = &r.api;
     atomic_init(&r.ctx.poll, 0);

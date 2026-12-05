@@ -394,6 +394,7 @@ impl<'a> Formatter<'a> {
         self.mark(ty, SpanKind::Type, |f| match &ty.kind {
             TypeKind::Primitive(primitive) => f.text(primitive.spelling()),
             TypeKind::Str => f.text("str"),
+            TypeKind::Bytes => f.text("Bytes"),
             TypeKind::Named(name) => f.named_type(name),
             TypeKind::Array(element, len) => {
                 f.text("[");

@@ -1,0 +1,22 @@
+//! expect: E_OPTION_ELEM_NOT_COPY @ 4:19
+
+struct Blobs {
+    items: Option<Bytes>,
+}
+
+struct State {
+    n: i64,
+}
+
+cell c {
+    state: State;
+    caps: [];
+}
+
+fn c.init() -> State {
+    return State { n: 0 };
+}
+
+fn c.step(inout s: State, dt: f64) -> void {
+    s.n = cast<i64>(dt);
+}

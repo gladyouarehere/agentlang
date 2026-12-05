@@ -179,6 +179,7 @@ Everything outside this section is deferred (§10). Section 4.5 is the complete 
 - **`Arena<T>`** — owned, growable slab of `T` slots with per-slot generations. `T` must be `Copy` in v0.1 (`E_ARENA_ELEM_NOT_COPY`), so an arena is a flat buffer: cloning it is a memory copy and no element destructors exist. `Arena<T>` itself is `Owned`.
 - **`Handle<T>`** — `Copy`, 8 bytes `{ index: u32, gen: u32 }`, a generational reference into some `Arena<T>`. Comparable with `==` / `!=`. There is no null handle; use `Option<Handle<T>>`.
 - **`Option<T>`** — `Some(v)` / `None`; `T` must be `Copy` in v0.1. Layout `{ u8 tag; T value; }` with C padding.
+- **`Bytes`** — owned, growable sequence of `u8` values (§10.6.2, A62). `Owned`; it may be a struct field, an array element or a local, but not an arena element or an option payload.
 - **`str`** — immutable UTF-8 text. In v0.1 it exists only as string literals passed to `in str` parameters of platform imports (logging). It cannot be stored.
 
 A handle does not record *which* arena it came from. Using a handle with a different arena of the same element type is memory-safe (the generation check still applies) but is a logic error the compiler does not detect in v0.1.
@@ -249,7 +250,7 @@ To stop a `step` that does not return, the host raises `TRAP_INTERRUPT` / `TRAP_
 
 #### Lexical structure
 - Source is UTF-8. Identifiers: `[A-Za-z_][A-Za-z0-9_]*`, except the single character `_`, which is its own token (the wildcard pattern) and never an identifier.
-- Reserved words: `struct enum cell fn extern patch migrate in inout move let mut if else while for match return break continue assert true false cast truncate Some None void update_point`, plus all primitive type names and `Arena Handle Option str`.
+- Reserved words: `struct enum cell fn extern patch migrate in inout move let mut if else while for match return break continue assert true false cast truncate Some None void update_point`, plus all primitive type names and `Arena Bytes Handle Option str` (`Bytes`: A62).
 - Contextual words — special only in the positions the grammar gives them, ordinary identifiers everywhere else (so a field may be called `state` or `base`): `state caps invariant invariants base remove handles`. Built-in function names (§4.7) and `handles` cannot be used for user functions (`E_RESERVED_NAME`).
 - In a type, `>>` closes two angle brackets (`Option<Handle<Node>>`): the parser splits the token when it expects `>`.
 - Integer literals: decimal `42`, hex `0x2A`, binary `0b101010`, optional type suffix (`42u8`). Decimal float literals have a fractional part (`1.0`), an exponent (`1E+3`), or both (`2.5e-10`), with an optional suffix (`1.5f32`). Exponents use `e` or `E`, an optional `+` or `-`, then digits. In integers and floats, `_` may separate digits within any digit run. A fractional part needs a digit immediately after the dot: `0..10` is a range, and `1.` is an integer followed by a dot. In `return 1.;` the parser expects a field name and reports `E_PARSE_UNEXPECTED_TOKEN` at `;`.
@@ -289,7 +290,7 @@ patch_item     := struct_decl | enum_decl | fn_decl | extern_decl
 migrate_decl   := "migrate" IDENT HASH "->" IDENT "(" IDENT ")" block ;
 remove_item    := "remove" ("fn" qname | "struct" IDENT | "enum" IDENT | "extern" IDENT | "invariants") ";" ;
 
-type           := PRIM | "str" | IDENT HASH?
+type           := PRIM | "str" | "Bytes" | IDENT HASH?
                 | "[" type ";" INT "]"
                 | "Arena" "<" type ">" | "Handle" "<" type ">" | "Option" "<" type ">" ;
 
@@ -432,7 +433,7 @@ patch counter base #90e3ecb2 {
 
 **Places and moves.** A place is a local or parameter followed by field accesses and index operations. Indexing an array takes `usize`; indexing an arena takes a `Handle<T>` and yields the element as a place (`a[h].pos.x = 1.0;`), raising `TRAP_STALE_HANDLE` if the handle is dead.
 
-Ownership rules for `Owned` values (v0.1: arenas and aggregates containing them): a binding moved on one path must be moved on all paths that join (`E_CONDITIONAL_MOVE`); a binding declared outside a loop cannot be moved inside it (`E_MOVE_IN_LOOP`); use after move is `E_USE_AFTER_MOVE`. Live owned bindings are destroyed at scope exit and before `return`. No drop flags exist at runtime.
+Ownership rules for `Owned` values (arenas, byte buffers and aggregates containing them): a binding moved on one path must be moved on all paths that join (`E_CONDITIONAL_MOVE`); a binding declared outside a loop cannot be moved inside it (`E_MOVE_IN_LOOP`); use after move is `E_USE_AFTER_MOVE`. Live owned bindings are destroyed at scope exit and before `return`. No drop flags exist at runtime.
 
 **Calls.** `f(args)` or `cell.f(args)`. There are no method calls, function values, or closures in v0.1. The result of a call statement may be discarded.
 
@@ -452,6 +453,12 @@ Ownership rules for `Owned` values (v0.1: arenas and aggregates containing them)
 | `unwrap_or(o, d)` | `-> T` | |
 | `wrapping_add(a, b)`, `wrapping_sub`, `wrapping_mul` | integer `T` | modular arithmetic, never traps |
 | `swap(inout p, inout q)` | `-> void` | exchanges two disjoint places of the same type, `Owned` included |
+| `bytes_new()` | `-> Bytes` | empty buffer; allocates nothing (§10.6.2) |
+| `bytes_push(inout b, v)` | `u8 -> void` | appends one byte; `TRAP_OOM` when the buffer cannot grow |
+| `bytes_len(in b)` | `-> usize` | number of bytes |
+| `bytes_get(in b, i)` | `usize -> u8` | `TRAP_INDEX_OOB` if `i >= bytes_len` |
+| `bytes_set(inout b, i, v)` | `usize, u8 -> void` | `TRAP_INDEX_OOB` if `i >= bytes_len` |
+| `bytes_clear(inout b)` | `-> void` | length 0; keeps the capacity |
 | `println(s)` | `str -> void` | writes `s` and one line feed to standard output; requires capability `stdout` (§10.6.1) |
 | `cast<T>(e)`, `truncate<T>(e)` | `-> T` | §4.8 |
 
@@ -474,6 +481,7 @@ Principle 8 is implemented here. Nothing below may be left to the C compiler or 
 | `cast` `bool` → int | `0` / `1`. There is no int → `bool` cast; write `x != 0` |
 | `cast` enum → `u32` | The discriminant. `u32` → enum: the variant, or `TRAP_CAST_RANGE` |
 | Array index | `TRAP_INDEX_OOB` if `i >= N` |
+| `bytes_get(in b, i)`, `bytes_set(inout b, i, v)` | `TRAP_INDEX_OOB` if `i >= bytes_len(in b)` |
 | Arena place `a[h]` | `TRAP_STALE_HANDLE` if `h` is dead |
 | `unwrap(None)` | `TRAP_UNWRAP_NONE` |
 | `assert false` | `TRAP_ASSERT` |
@@ -505,7 +513,7 @@ migrate Particle#a1b2c3d4 -> Particle (old) {
 **Derivation.** For every pair of old type `A` and new type `B` that the root migration needs, the compiler builds a conversion `M(A, B)` by the first rule that applies:
 
 1. A `migrate A#h -> B` block in the patch — use it. (This applies even when `type_hash(A) == type_hash(B)`: a migrate block is a verified state transformation, so it can also *repair* state.)
-2. `type_hash(A) == type_hash(B)`, **and** no `migrate` block of the patch has a source type that occurs inside `A` (through fields, array elements, option payloads, or arena elements) — identity (arenas are cloned). If such a block exists, rules 3–5 descend into `A` so that the block is reached: a repair `migrate` for a nested type is never skipped.
+2. `type_hash(A) == type_hash(B)`, **and** no `migrate` block of the patch has a source type that occurs inside `A` (through fields, array elements, option payloads, or arena elements) — identity (arenas and byte buffers are cloned). If such a block exists, rules 3–5 descend into `A` so that the block is reached: a repair `migrate` for a nested type is never skipped.
 3. Structural: `[A'; N] → [B'; N]` elementwise; `Option<A'> → Option<B'>` by mapping; `Arena<A'> → Arena<B'>` creates an arena with the **same slot indices, generations, and free list** and converts each occupied element with `M(A', B')`; `Handle<A'> → Handle<B'>` copies the bits and is allowed when `A'` and `B'` have the same name or this patch defines `M(A', B')`, that is, derives it by rules 1–5: a `migrate Particle#h -> Grain` block also retargets `Handle<Option<Particle>>` to `Handle<Option<Grain>>`. The handle conversion never runs `M(A', B')`. A pair that is still being derived when a handle reaches it again (a handle inside its own element) therefore counts as defined; if that pair fails, the patch is rejected anyway.
 4. Enums with the same name, when every old variant name exists in the new enum — mapped by name.
 5. Structs with the same name and the same set of field names — fieldwise, by name.
@@ -707,6 +715,10 @@ typedef struct al_host_api {
     bool        (*arena_free)(al_ctx_t *, al_arena_t *, al_handle_t);
     void        (*arena_clone_shape)(al_ctx_t *, const al_arena_t *src, al_arena_t *dst,
                                      uint32_t elem_size, uint32_t elem_align, uint32_t site);
+    /* A62 additive tail (byte buffers, §10.6.2) */
+    void        (*bytes_grow)(al_ctx_t *, al_bytes_t *, uint32_t site);       /* cap > len afterwards, or TRAP_OOM */
+    void        (*bytes_destroy)(al_ctx_t *, al_bytes_t *);
+    void        (*bytes_clone)(al_ctx_t *, const al_bytes_t *src, al_bytes_t *dst, uint32_t site);
 } al_host_api_t;
 ```
 
@@ -727,11 +739,16 @@ typedef struct al_arena {
     uint32_t  stride;     /* round_up(max(elem_size, 4), max(elem_align, 4)) */
     uint32_t  align;
 } al_arena_t;                                                                  /* 40 bytes, align 8 */
+typedef struct al_bytes {
+    uint8_t  *data;       /* NULL iff cap == 0 */
+    uint32_t  len;        /* bytes [0, len) are the value */
+    uint32_t  cap;
+} al_bytes_t;                                                                  /* 16 bytes, align 8 (A62) */
 ```
 
 A free slot stores the index of the next free slot in its first four bytes.
 
-**Inline helpers** provided by the header for generated code: `al_trap`, `al_safepoint`, `al_stack_check` (called at every function entry, followed by `al_safepoint`; uses the frame address, not the address of a local, so it is correct under AddressSanitizer), `al_arena_live`, `al_arena_slot`, `al_arena_at`, and one helper per operation and integer type for arithmetic (`al_add_i64`, `al_div_u32`, `al_neg_i8`), shifts (`al_shl_i32`), wrapping arithmetic (`al_wrapping_add_u8`), bitwise operations (`al_and_i16`, `al_not_u8`), checked casts (`al_cast_i64_to_u8`, `al_cast_f64_to_i32`, `al_cast_u32_to_enum`), modular truncation (`al_trunc_u64_to_i8`), and the chunk end of a strip-mined counted loop (`al_strip_end_u64`, §7.4). Generated code never applies a raw C operator to an integer: narrow operands are promoted to `int` by C, and bitwise operations and narrowing conversions of signed values are implementation-defined. Hot paths (generation check, element address, arithmetic) are inline; cold paths (growth, free, initialization) go through `al_host_api_t`. The call into `api->trap` is made from a small out-of-line helper marked cold, and the tests that reach a trap or a safepoint call are marked unlikely, so that the checked hot path is laid out as straight-line code.
+**Inline helpers** provided by the header for generated code: `al_trap`, `al_safepoint`, `al_stack_check` (called at every function entry, followed by `al_safepoint`; uses the frame address, not the address of a local, so it is correct under AddressSanitizer), `al_arena_live`, `al_arena_slot`, `al_arena_at`, the byte buffer operations `al_bytes_push`, `al_bytes_get`, `al_bytes_set`, `al_bytes_len` and `al_bytes_clear` (A62), and one helper per operation and integer type for arithmetic (`al_add_i64`, `al_div_u32`, `al_neg_i8`), shifts (`al_shl_i32`), wrapping arithmetic (`al_wrapping_add_u8`), bitwise operations (`al_and_i16`, `al_not_u8`), checked casts (`al_cast_i64_to_u8`, `al_cast_f64_to_i32`, `al_cast_u32_to_enum`), modular truncation (`al_trunc_u64_to_i8`), and the chunk end of a strip-mined counted loop (`al_strip_end_u64`, §7.4). Generated code never applies a raw C operator to an integer: narrow operands are promoted to `int` by C, and bitwise operations and narrowing conversions of signed values are implementation-defined. Hot paths (generation check, element address, arithmetic) are inline; cold paths (growth, free, initialization) go through `al_host_api_t`. The call into `api->trap` is made from a small out-of-line helper marked cold, and the tests that reach a trap or a safepoint call are marked unlikely, so that the checked hot path is laid out as straight-line code.
 
 **Reflection and fault tables:**
 
@@ -739,7 +756,7 @@ A free slot stores the index of the next free slot in its first four bytes.
 typedef struct al_field_desc { const char *name; uint32_t type; uint32_t offset; } al_field_desc_t;
 typedef struct al_type_desc {
     uint32_t kind;                    /* AL_K_BOOL … AL_K_F64, AL_K_ENUM, AL_K_STRUCT, AL_K_ARRAY,
-                                         AL_K_OPTION, AL_K_HANDLE, AL_K_ARENA */
+                                         AL_K_OPTION, AL_K_HANDLE, AL_K_ARENA, AL_K_BYTES (A62) */
     uint32_t size, align, is_copy;
     const char *name, *type_hash;
     uint32_t elem;                    /* ARRAY / OPTION / HANDLE / ARENA: element type index */
@@ -891,7 +908,7 @@ Every allocation made on behalf of a cell (arena buffers, the state block) is ch
 - Destroying a domain frees everything in it without walking the state. This is how a rejected candidate, a superseded snapshot, or the owned locals of a trapped invocation are reclaimed without unwinding.
 - Every domain has a byte quota (`--mem-limit`, default unlimited, applied to each domain separately — so the live state, a snapshot, and a migration candidate may each use that much); exceeding it inside cell code is `TRAP_OOM`, not a system-wide failure. When the *host* cannot allocate while cloning or restoring (no cell code is running), the request fails with `E_OOM` and nothing changes. `inspect` reports bytes per domain.
 - Restore charges the root block and reconstructed arena buffers to a fresh domain. A checkpoint supplies values, never allocation addresses or native buffer sizes.
-- **Reclaiming after a trap.** When an invocation traps and the cell continues on the same live state (a parked cell, a failed `eval`), arenas owned by the abandoned call's locals are still charged to the domain. The host then walks the state with the type tables, collects the blocks the state references (the state block and two buffers per arena — state has no other pointers), and frees every other block of the domain. This is exact, runs only on the fault path, and is not a collector: nothing is traced while code runs.
+- **Reclaiming after a trap.** When an invocation traps and the cell continues on the same live state (a parked cell, a failed `eval`), arenas owned by the abandoned call's locals are still charged to the domain. The host then walks the state with the type tables, collects the blocks the state references (the state block, two buffers per arena and one per nonempty byte buffer — state has no other pointers), and frees every other block of the domain. This is exact, runs only on the fault path, and is not a collector: nothing is traced while code runs.
 - This is region-based memory management (*Tofte & Talpin*) applied at the granularity of a state instance.
 
 ### 7.8 Durable Generation Store & Checkpoints
@@ -954,6 +971,8 @@ An arena begins with `u32 high, free_head` (`NIL = 0xffffffff`). For each slot b
 | `0` or `NIL` | Invalid below `high` |
 
 `len` is the number of occupied slots. Capacity is 0 for `high == 0`; otherwise start at 8 and double, saturating at `0xfffffffe`, until capacity covers `high` (ABI 1 growth schedule). Slots at or above `high` start with generation zero. Stride and alignment come only from the element descriptor (§7.1). Never write either buffer pointer, spare slots, free-slot tails, struct padding or inactive payloads. Two states differing only in those bytes or addresses have identical encodings under the same anchor.
+
+A byte buffer (A62) is a `u32 len` followed by exactly `len` raw bytes. Capacity and spare bytes are never written; the restored buffer has capacity `len` (no allocation for 0). Decoding checks `len <= remaining_bytes` before allocating and charges `len` bytes to the domain quota like an arena buffer.
 
 **Decode order.**
 
@@ -1260,13 +1279,14 @@ One normative encoding of values is used by `state`, `eval`, and checkpoint meta
 | `[T; N]` | array |
 | `Option<T>` | `null` or `{"some": v}` |
 | `Handle<T>` | `{"index": i, "gen": g}` |
+| `Bytes` | `{"len": n, "hex": h}`. `h` is the lowercase hexadecimal spelling of the bytes of the requested page, two digits per byte. A buffer is a container: offsets and limits count bytes. |
 | `Arena<T>` | `{"len": n, "slots": s, "items": [ {"handle": {…}, "value": v}, … ]}`. `len` counts occupied slots; `slots` is the high watermark (zero if never used, otherwise one past the highest index ever used), not allocated capacity. `items` lists occupied slots in index order, paginated. |
 
 In typed `call` arguments, object fields may arrive in any order, but each decoded name must occur exactly once. Duplicate struct fields or `some` members at any depth are `E_CALL_ARG` before entry dispatch, including equivalent JSON escapes; there is no last-value-wins rule.
 
-Every `state` reply states the value's type name and `type_hash`. The first array or arena visited in declaration order supplies `total` and takes the requested `offset` and `limit`. Arena offsets count **occupied values**, not slot indices or holes. Later containers, including nested ones, start at offset 0 with the default limit of 64.
+Every `state` reply states the value's type name and `type_hash`. The first array, arena or byte buffer visited in declaration order supplies `total` and takes the requested `offset` and `limit`. Arena offsets count **occupied values**, not slot indices or holes. Later containers, including nested ones, start at offset 0 with the default limit of 64.
 
-At remaining `depth` zero, emit `null` instead of expanding a struct, array, arena or `Some` value. Set `truncated` if depth cut any value or any container returned fewer than its total items. A last page that omits earlier items, and an empty page beyond the end of a nonempty container, are therefore both truncated.
+At remaining `depth` zero, emit `null` instead of expanding a struct, array, arena, byte buffer or `Some` value. Set `truncated` if depth cut any value or any container returned fewer than its total items. A last page that omits earlier items, and an empty page beyond the end of a nonempty container, are therefore both truncated.
 
 ---
 
@@ -1446,6 +1466,22 @@ The first ready task delivers the one-line program. Each later ticket must name 
 
 **Admission (§2.3).** (1–2) No allocation mechanism, borrow or update point: the block runs inside the initial activation. (3) One canonical IR item; the placeholder state has a reflected scalar layout. (4) Output is the explicit `stdout` capability resolved through the import table. (5–6) Registered diagnostics and existing traps. (7) No new nondeterminism; output, like a log line or a sent byte, cannot be retracted by a memory rollback.
 
+#### 10.6.2 Byte buffers (A62)
+
+**Type.** `Bytes` is a reserved type name: an owned, growable sequence of `u8` values. Its canonical spelling is `Bytes`; its `ir/v1` type node is `{"type_kind": "bytes"}` (an additive tag). Its layout kind is `bytes`: 16 bytes, alignment 8, not `Copy`, with the `type_hash` of `{"agentlang": "type/v1", "kind": "bytes"}`, identical in every program. A buffer can be a struct field, an array element, a local, a parameter (`in`, `inout`, `move`) or a return value. The ownership rules of §5.2 apply: a move transfers the buffer, assignment destroys the previous buffer first, and a live binding is destroyed at scope exit. A buffer cannot be an arena element (`E_ARENA_ELEM_NOT_COPY`) or an option payload (`E_OPTION_ELEM_NOT_COPY`), and buffers are not comparable. An `eval` cannot return one (`E_EVAL_RESULT_NOT_COPY`), and `call` cannot pass one as an argument (`E_CALL_ARG_UNSUPPORTED`).
+
+**Operations.** The built-ins `bytes_new`, `bytes_push`, `bytes_len`, `bytes_get`, `bytes_set` and `bytes_clear` (§4.7) are pure. An index is a `usize`, a value a `u8`; literals take these types from context. Zero is an ordinary byte: a buffer has no terminator and no text encoding. `bytes_push` appends one byte. The capacity grows from 0 to 16 and then doubles, saturating at 2³² − 1. A buffer holds at most 4,294,967,295 bytes (its length is a `u32`). A push at that limit, a growth that the quota of the allocation domain (§7.7) does not admit, or a failed allocation raises `TRAP_OOM` at the call, and the failed push leaves the buffer and its contents unchanged. `bytes_clear` sets the length to 0 and keeps the capacity.
+
+**Representation.** `al_bytes_t` (§7.1) points to one block of the state's allocation domain. Growth reallocates that block through `api->bytes_grow`; generated code otherwise reaches the buffer only through the inline helpers of `agentlang_rt.h`, which bounds-check every index and make no host call on the hot path. The reflective walker visits byte buffers to clone a state (snapshot, `exec` scratch), to reclaim after a trap (§7.7) and to validate one (`len <= cap`, `data == NULL` iff `cap == 0`).
+
+**Inspection and checkpoints.** `state` encodes a buffer as `{"len", "hex"}` (§8.7); ALSTATE1 stores its length and exact bytes (§7.8). Capacity is not part of the value: two buffers with the same bytes have identical encodings.
+
+**Migration.** Every buffer has the same type hash, so a derived conversion is the identity: the new state receives a copy of the old buffer with capacity `len` (rule 2 of §4.9, including `..old` and `migrate(in old.f)`). A user migration reads the old buffer through `in old.f` with `bytes_len` and `bytes_get` and builds a new one; the old state stays read-only. A trap, including `TRAP_OOM` while copying, rejects the patch, and the old generation continues with the complete old contents.
+
+**Native ABI.** The host services `bytes_grow`, `bytes_destroy` and `bytes_clone` are appended to `al_host_api_t`; `AL_RT_ABI_VERSION` stays 1 and `api_size` covers them on a host that provides them. Like every native service they are bounded by the host profile (§6, A28).
+
+**Admission (§2.3).** (1) Region allocation in the state's domain and no collector; clone and destroy are one copy and one free. (2) A buffer is reached only through second-class `in` and `inout` borrows; update points are unchanged. (3) A canonical type node and the fixed manifest layout `bytes`. (4) Pure operations without capabilities. (5) Existing registered diagnostics. (6) Every operation yields a value, `TRAP_INDEX_OOB` or `TRAP_OOM`. (7) No address enters an encoding; checkpoints carry exactly the bytes.
+
 ### Constraints retained for future multi-cell and desktop designs
 
 - **Nothing may assume one cell per process.** Context passing instead of globals, per-instance allocation domains, and per-instance guards exist for this reason.
@@ -1523,3 +1559,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A59 | Set the 1.0 product and active queue to a general-purpose, live-editable Linux language (§§1, 2.3, 10.6). Admit the application outcomes, short local program form, library and optional provider work, comparison and performance gates (comparison requirement superseded by A60). | v0.6 qualified managed disk recovery while a local program still lacked storable text, file access and network I/O. Application capability now determines release order. |
 | A60 | Define Linux 1.0 by the applications people can build and change while running (§§1, 10.6). Evaluate performance on those applications and retain verified metaprogramming and interactive recovery for concrete authoring needs. | A59 turned an example of application reach into a requirement to reproduce another language’s facilities. The CLI, game and server exercise reusable user-space capabilities directly. |
 | A61 | Admit the main block, the `println` built-in, the `stdout` capability, run-once programs and the host output descriptor (§§4.5, 4.7, 8.3, 8.4, 8.5, 10.6.1). | The first 1.0 workload is a one-line program. It needs a short program form, console output with an explicit grant and a defined output channel that does not mix with the CLI's JSON envelope, while existing cells keep their lifecycle. |
+| A62 | Admit `Bytes`, an owned growable byte buffer: the built-ins `bytes_new`, `bytes_push`, `bytes_len`, `bytes_get`, `bytes_set` and `bytes_clear`, layout kind `bytes`, reflection kind `AL_K_BYTES`, three host services appended to `al_host_api_t`, the JSON encoding `{"len", "hex"}` and the ALSTATE1 byte-buffer encoding (§§4.1, 4.7, 4.8, 7.1, 7.7, 7.8, 8.7, 10.6.2). | Command-line tools, servers and games store and migrate binary data in live state, and strings, streams and sequences build on a byte buffer. A fixed array cannot grow and an arena addresses elements by handle. Appending the services keeps existing bundles and hosts valid. |

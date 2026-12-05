@@ -23,6 +23,7 @@ pub(crate) const FRAME_LIMIT: u64 = 64 * 1024;
 pub(crate) const BUILTINS: &[&str] = &[
     "arena_new", "arena_alloc", "arena_free", "arena_contains", "arena_get", "arena_len", "is_some", "is_none",
     "unwrap", "unwrap_or", "wrapping_add", "wrapping_sub", "wrapping_mul", "swap", "println",
+    "bytes_new", "bytes_push", "bytes_len", "bytes_get", "bytes_set", "bytes_clear",
 ];
 
 fn builtin_modes(name: &str) -> &'static [Mode] {
@@ -31,7 +32,12 @@ fn builtin_modes(name: &str) -> &'static [Mode] {
         "arena_new" => &[],
         "arena_alloc" | "arena_free" => &[InOut, Value],
         "arena_contains" | "arena_get" => &[In, Value],
-        "arena_len" => &[In],
+        "arena_len" | "bytes_len" => &[In],
+        "bytes_new" => &[],
+        "bytes_push" => &[InOut, Value],
+        "bytes_get" => &[In, Value],
+        "bytes_set" => &[InOut, Value, Value],
+        "bytes_clear" => &[InOut],
         "is_some" | "is_none" | "unwrap" | "println" => &[Value],
         "swap" => &[InOut, InOut],
         _ => &[Value, Value],
@@ -764,6 +770,7 @@ impl<'a> Body<'a> {
             TypeKind::Arena(t) => Ty::Arena(Box::new(elem(self, t, "E_ARENA_ELEM_NOT_COPY", "Arena"))),
             TypeKind::Option(t) => Ty::Option(Box::new(elem(self, t, "E_OPTION_ELEM_NOT_COPY", "Option"))),
             TypeKind::Handle(t) => Ty::Handle(Box::new(self.written(t))),
+            TypeKind::Bytes => Ty::Bytes,
         };
         self.inferred(resolved, &ty.span)
     }
@@ -1605,6 +1612,15 @@ impl<'a> Body<'a> {
                 },
                 _ => need(self, 0, "an arena"),
             },
+            "bytes_new" => self.inferred(Ty::Bytes, &e.span),
+            "bytes_push" | "bytes_len" | "bytes_get" | "bytes_set" | "bytes_clear" => match &tys[0] {
+                Ty::Bytes => match name {
+                    "bytes_len" => Ty::USIZE,
+                    "bytes_get" => Ty::Prim(Primitive::U8),
+                    _ => Ty::Void,
+                },
+                _ => need(self, 0, "a Bytes buffer"),
+            },
             "is_some" | "is_none" => match &tys[0] { Ty::Option(_) => Ty::BOOL, _ => need(self, 0, "an Option") },
             "unwrap" | "unwrap_or" => match &tys[0] { Ty::Option(t) => (**t).clone(), _ => need(self, 0, "an Option") },
             "swap" | "println" => Ty::Void,
@@ -1624,6 +1640,8 @@ fn builtin_expected(name: &str, i: usize, tys: &[Ty], expected: Option<&Ty>) -> 
         ("unwrap" | "unwrap_or", 0) => expected.map(|t| Ty::Option(Box::new(t.clone()))),
         ("unwrap_or", 1) => elem(&tys[0]).or_else(|| expected.cloned()),
         ("swap", 1) => Some(tys[0].clone()).filter(|t| !t.is_error()),
+        ("bytes_push", 1) | ("bytes_set", 2) => Some(Ty::Prim(Primitive::U8)),
+        ("bytes_get" | "bytes_set", 1) => Some(Ty::USIZE),
         ("println", 0) => Some(Ty::Str),
         (n, _) if n.starts_with("wrapping_") => Some(tys[1 - i].clone()).filter(|t| !t.is_error()).or_else(|| expected.cloned()),
         _ => None,

@@ -1,0 +1,15 @@
+{
+  "ticks_before": 3,
+  "request": {},
+  "verify": "ok",
+  "apply": {
+    "ok": true,
+    "state_after": {
+      "data": {
+        "len": 5,
+        "hex": "99663300cc"
+      },
+      "ticks": 4
+    }
+  }
+}

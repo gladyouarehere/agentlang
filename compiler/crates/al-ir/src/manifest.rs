@@ -293,7 +293,7 @@ fn validate_layout_kind(ty: &ManifestType) -> Result<(), String> {
         "array" => (false, false, true, true, false),
         "option" => (false, false, true, false, true),
         "handle" | "arena" => (false, false, true, false, false),
-        "primitive" => (false, false, false, false, false),
+        "primitive" | "bytes" => (false, false, false, false, false),
         _ => return Err(format!("unknown type layout kind {}", ty.kind)),
     };
     if fields == ty.fields.is_empty() || variants == ty.variants.is_empty()

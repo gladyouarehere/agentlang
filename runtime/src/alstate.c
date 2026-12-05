@@ -247,6 +247,11 @@ static bool value_size(const al_type_desc_t *types, uint32_t type, const unsigne
         }
         return true;
     }
+    case AL_K_BYTES: {
+        al_bytes_t b;
+        memcpy(&b, p, sizeof(b));
+        return add_size(total, 4) && add_size(total, b.len);
+    }
     default:
         return false;
     }
@@ -346,6 +351,13 @@ static void enc_value(encoder *e, const al_type_desc_t *types, uint32_t type,
             else if (gen != RETIRED)
                 enc_le(e, load_u32(al_arena_slot(&a, i)), 4);
         }
+        break;
+    }
+    case AL_K_BYTES: {
+        al_bytes_t b;
+        memcpy(&b, p, sizeof(b));
+        enc_le(e, b.len, 4);
+        if (b.len) enc_put(e, b.data, b.len);
         break;
     }
     default:
@@ -537,6 +549,23 @@ static bool dec_arena(decoder *d, const al_type_desc_t *t, unsigned char *p)
     return true;
 }
 
+/* A62: u32 len, then len raw bytes. The capacity of the restored buffer is len. */
+static bool dec_bytes(decoder *d, unsigned char *p)
+{
+    uint32_t len;
+    if (!dec_u32(d, &len, "truncated byte buffer length")) return false;
+    if (len > d->end - d->pos) return dec_invalid(d, "byte buffer length exceeds the payload");
+    al_bytes_t b = {0};
+    if (len) {
+        b.data = dec_alloc(d, len, 1);
+        if (!b.data) return false;
+        if (!dec_get(d, b.data, len, "truncated byte buffer")) return false;
+        b.len = b.cap = len;
+    }
+    memcpy(p, &b, sizeof(b));
+    return true;
+}
+
 static bool dec_value(decoder *d, uint32_t type, unsigned char *p)
 {
     const al_type_desc_t *t = &d->types[type];
@@ -578,6 +607,8 @@ static bool dec_value(decoder *d, uint32_t type, unsigned char *p)
         return true;
     case AL_K_ARENA:
         return dec_arena(d, t, p);
+    case AL_K_BYTES:
+        return dec_bytes(d, p);
     default: {
         unsigned width = scalar_width(t->kind);
         if (!width) return dec_invalid(d, "type table has an unknown kind");

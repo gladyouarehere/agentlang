@@ -1,0 +1,16 @@
+{
+  "ticks_before": 5,
+  "request": {},
+  "verify": "ok",
+  "apply": {
+    "ok": true,
+    "state_after": {
+      "data": {
+        "len": 7,
+        "hex": "00336699ccff32"
+      },
+      "ticks": 6,
+      "kept": 6
+    }
+  }
+}
