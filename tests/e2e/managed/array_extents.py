@@ -26,6 +26,7 @@ import time
 
 from launcher import descendants
 from projects import Agent, CELL, LOCAL_AUTHORITY, SEED_HASH, proposal_id
+from recovery import rows, wait_for
 
 ROOT = Path(__file__).resolve().parents[3]
 PROJECT = ROOT / 'examples/work-queue/with-extents'
@@ -78,6 +79,12 @@ def wrap_step():
 def logical(value):
     cap = len(value['items'])
     return [value['items'][(value['head'] + i) % cap] for i in range(value['len'])], cap - value['len']
+
+
+def published_commit_id(head, base_commit):
+    # The host publishes HEAD only after syncing the commit's journal record.
+    commit_id = int(head.read_text())
+    return commit_id if commit_id > base_commit else None
 
 
 def prepare(g):
@@ -292,12 +299,9 @@ def run(g):
                "import os, socket, sys; s = socket.socket(fileno=int(os.environ['AGENT_FD'])); "
                "s.shutdown(socket.SHUT_RD); s.sendall(sys.argv[1].encode()); s.shutdown(socket.SHUT_WR)", frame],
                pass_fd=g.daemon['agent_end'].fileno(), env=g.agent_env(), cwd=g.home)
-    deadline = time.monotonic() + 30
-    while not any(r['type'] == 'commit' and r.get('note') == 'managed:' + ref['proposal_id']
-                  for r in map(json.loads, store[1].read_bytes().splitlines())):
-        if time.monotonic() >= deadline:
-            check('disconnected resize reaches its host commit (timed out)', False)
-        time.sleep(0.02)
+    head_path = store[1].with_name('HEAD')
+    published = wait_for(g, NAME + 'disconnected resize publishes its host commit',
+                         lambda: published_commit_id(head_path, before[0]))
     g.stop_daemon(signal.SIGKILL)
     g.start_daemon(initial=False)
     deadline = time.monotonic() + 30
@@ -306,13 +310,17 @@ def run(g):
             check('recovered service is ready (timed out)', False)
         time.sleep(0.02)
     receipt = g.agent('proposal', ref)['result']
-    resized = (receipt.get('commit_id'), EIGHT['ir_hash'], [], EIGHT['state_type_hash'])
-    check('fresh delegation finds the disconnected resize committed once',
-          receipt['status'] == 'committed' and receipt['commit_id'] > before[0]
-          and sum(1 for r in map(json.loads, store[1].read_bytes().splitlines())
-                  if r.get('note') == 'managed:' + ref['proposal_id']) == 1)
+    commits = [r for r in rows(store[1])
+               if r['type'] == 'commit' and r['note'] == 'managed:' + ref['proposal_id']]
+    check('fresh delegation finds the disconnected resize committed once', len(commits) == 1)
+    row = commits[0]
+    check('receipt matches the published commit and its parent',
+          receipt == {**ref, 'status': 'committed', 'commit_id': row['seq'], 'generation': row['gen']}
+          and row['seq'] == published and row['parent'] == before[0] and row['migrated'] is True)
+    resized = (row['seq'], EIGHT['ir_hash'], before[2], EIGHT['state_type_hash'])
     check('the resize changes the state type hash and keeps the grants',
-          resized[3] != before[3] and g.facts() == resized)
+          (row['seq'], row['ir_hash'], row['grants'], row['state_type_hash']) == g.facts() == resized
+          and resized[3] != before[3])
     observed('resized queue after disconnect and recovery', oracle_state('one-literal resize keeps the logical order'),
              resized)
     review = g.operator_call('review', ref)['result']
