@@ -76,6 +76,7 @@ pub fn lower(ast: Program) -> (ProgramIr, Vec<Diagnostic>) {
                 ItemKind::Cell { name, .. } => declare(name.clone(), false, None, &item.span),
                 ItemKind::Function(f) => declare(qname(&f.signature.name), false, Some(&f.signature), &item.span),
                 ItemKind::Extern(e) => declare(qname(&e.signature.name), false, Some(&e.signature), &item.span),
+                ItemKind::Main(_) => {}
             }
         },
         FileKind::Patch(patch) => for item in &patch.kind.items {
@@ -110,6 +111,10 @@ fn frames(ast: &Program) -> BTreeMap<String, Vec<FrameSlot>> {
             slots = sig.params.iter().map(|p| if matches!(p.mode, Mode::In | Mode::InOut) {
                 FrameSlot::Borrow
             } else { FrameSlot::Type(type_name(&p.ty)) }).collect();
+        }
+        E::Main => {
+            name = Some(crate::MAIN_BLOCK.to_string());
+            slots = Vec::new();
         }
         E::EndFunction => if let Some(n) = name.take() { result.insert(n, std::mem::take(&mut slots)); },
         E::Expr(_) => expr_id += 1,

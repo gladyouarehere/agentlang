@@ -299,6 +299,20 @@ fn elaborate(ir: &mut ProgramIr, warnings: bool) -> Vec<Diagnostic> {
                 }
                 drops.insert(name, plan);
             }
+            ItemKind::Main(block) => {
+                // The main block is the body of a parameterless void function (DESIGN.md §10.6.1).
+                let name = al_ir::MAIN_BLOCK;
+                let mut b = Body::new(&model, None, types, &slot_of, expression_types, warnings);
+                let size = b.function(&[], &[], Ty::Void, block);
+                let (diagnostics, plan) = b.finish();
+                out.extend(diagnostics);
+                if size > FRAME_LIMIT {
+                    out.push(error("E_FRAME_TOO_LARGE", &block.span,
+                        format!("the main block needs {size} bytes of locals and temporaries; the limit is {FRAME_LIMIT}"),
+                        json!({"function": name, "size": size, "limit": FRAME_LIMIT})));
+                }
+                drops.insert(name.to_string(), plan);
+            }
             ItemKind::Cell { members, .. } => for member in members {
                 let CellMemberKind::Invariant(e) = &member.kind else { continue };
                 let state = Extra { name: "state".into(), ty: model.state.clone().unwrap_or(Ty::Error), mutable: false };
@@ -319,6 +333,7 @@ fn slot_map(items: &[Item]) -> HashMap<usize, usize> {
     for item in items {
         match &item.kind {
             ItemKind::Function(f) => visit_block_exprs(&f.body, &mut add),
+            ItemKind::Main(block) => visit_block_exprs(block, &mut add),
             ItemKind::Cell { members, .. } => for member in members {
                 if let CellMemberKind::Invariant(e) = &member.kind { visit_exprs(e, &mut add); }
             },
@@ -369,7 +384,8 @@ macro_rules! codes {
     };
 }
 codes![
-    (E_CELL_COUNT, "Wrong cell count", "A complete program must declare exactly one cell.", "fn answer() -> i64 { return 42; }", "Declare one cell and its required hooks."),
+    (E_CELL_COUNT, "Wrong cell count", "A complete program declares exactly one cell, or none when it has top-level statements (a main block).", "fn answer() -> i64 { return 42; }", "Declare one cell and its required hooks, or write the program as top-level statements without a cell."),
+    (E_MAIN_SPLIT, "Split main block", "Top-level statements form one contiguous main block; a declaration or project member boundary cannot separate them.", "println(\"a\");\nfn f() -> void {}\nprintln(\"b\");", "Move the declaration before or after all top-level statements."),
     (E_HOOK_SIG, "Invalid lifecycle hook contract", "The cell needs one root state and matching init and step functions; destroy is optional.", "fn c.step(in s: State, dt: f64) -> void {}", "Use the expected hook signature for the cell's state."),
     (E_MISSING_RETURN, "Missing return path", "A non-void function must return on every path; a loop may execute zero times.", "fn f(b: bool) -> i64 { if b { return 1; } }", "Return a value on the path that falls through."),
     (E_BREAK_OUTSIDE_LOOP, "Loop control outside a loop", "Break and continue require an enclosing while or for loop.", "fn f() -> void { continue; }", "Remove the statement or move it into a loop."),

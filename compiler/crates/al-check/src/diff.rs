@@ -24,6 +24,10 @@ pub fn derive_patch(live: &ProgramIr, edited: &ProgramIr, migrations: &[PatchIte
     let internal = |message| vec![error("E_INTERNAL", &edited.ast.span, message, json!({}))];
     let old = items(live).map_err(internal)?;
     let new = items(edited).map_err(internal)?;
+    // A run-once program exits after its main block: there is no running cell to patch (§10.6.1).
+    if let Some(block) = al_ir::main_block(old).or_else(|| al_ir::main_block(new)) {
+        return Err(vec![run_once_patch(&block.span, al_ir::main_block(new).map(|_| al_ir::RUN_ONCE_CELL))]);
+    }
     let (old_cell, expected, before) = cell(old).map_err(internal)?;
     let (new_cell, name, after) = cell(new).map_err(internal)?;
     if expected != name {
@@ -60,10 +64,10 @@ pub fn derive_patch(live: &ProgramIr, edited: &ProgramIr, migrations: &[PatchIte
     let mut changed = Vec::new();
     let mut added = Vec::new();
     let mut removed = Vec::new();
-    let mut old_defs: BTreeMap<_, _> = old.iter().filter(|item| !matches!(item.kind, ItemKind::Cell { .. }))
+    let mut old_defs: BTreeMap<_, _> = old.iter().filter(|item| !matches!(item.kind, ItemKind::Cell { .. } | ItemKind::Main(_)))
         .map(|item| (item_name(item), item)).collect();
 
-    for item in new.iter().filter(|item| !matches!(item.kind, ItemKind::Cell { .. })) {
+    for item in new.iter().filter(|item| !matches!(item.kind, ItemKind::Cell { .. } | ItemKind::Main(_))) {
         let key = item_name(item);
         let previous = old_defs.remove(&key);
         if let Some(previous) = previous {
@@ -75,7 +79,7 @@ pub fn derive_patch(live: &ProgramIr, edited: &ProgramIr, migrations: &[PatchIte
                     live.signatures.get(&key) == edited.signatures.get(&key)
                         && base.fn_body_hashes.get(&key) == target.fn_body_hashes.get(&key)
                 }
-                ItemKind::Cell { .. } => unreachable!(),
+                ItemKind::Cell { .. } | ItemKind::Main(_) => unreachable!(),
             };
             if same_hashes && item == previous { continue; }
             changed.push(key);
@@ -87,7 +91,7 @@ pub fn derive_patch(live: &ProgramIr, edited: &ProgramIr, migrations: &[PatchIte
             ItemKind::Enum(decl) => PatchItemKind::Enum(decl.clone()),
             ItemKind::Function(decl) => PatchItemKind::Function(decl.clone()),
             ItemKind::Extern(decl) => PatchItemKind::Extern(decl.clone()),
-            ItemKind::Cell { .. } => unreachable!(),
+            ItemKind::Cell { .. } | ItemKind::Main(_) => unreachable!(),
         };
         edits.push(located(item, kind));
     }
@@ -98,7 +102,7 @@ pub fn derive_patch(live: &ProgramIr, edited: &ProgramIr, migrations: &[PatchIte
             ItemKind::Enum(_) => Removal::Enum(key.clone()),
             ItemKind::Function(decl) => Removal::Function(decl.signature.name.clone()),
             ItemKind::Extern(_) => Removal::Extern(key.clone()),
-            ItemKind::Cell { .. } => unreachable!(),
+            ItemKind::Cell { .. } | ItemKind::Main(_) => unreachable!(),
         };
         edits.push(synthetic(&item.span, PatchItemKind::Remove(kind)));
         removed.push(key);
@@ -171,6 +175,12 @@ fn items(ir: &ProgramIr) -> Result<&[Item], String> {
     }
 }
 
+/// `E_PATCH_CELL_MISMATCH` for a patch whose base or result is a run-once program.
+pub(crate) fn run_once_patch(span: &Span, actual: Option<&str>) -> Diagnostic {
+    error("E_PATCH_CELL_MISMATCH", span, "A run-once program has no running cell to patch; run the edited program instead",
+        json!({"expected": null, "actual": actual, "run_once": true}))
+}
+
 fn cell(items: &[Item]) -> Result<(&Item, &str, &[CellMember]), String> {
     items.iter().find_map(|item| match &item.kind {
         ItemKind::Cell { name, members } => Some((item, name.as_str(), members.as_slice())),
@@ -185,6 +195,7 @@ fn item_name(item: &Item) -> String {
         ItemKind::Function(decl) => qname(&decl.signature.name),
         ItemKind::Extern(decl) => qname(&decl.signature.name),
         ItemKind::Cell { name, .. } => name.clone(),
+        ItemKind::Main(_) => al_ir::MAIN_BLOCK.into(),
     }
 }
 

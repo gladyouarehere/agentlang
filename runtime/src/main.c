@@ -9,6 +9,7 @@
 #include "agentlang_unit.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,7 +33,7 @@ static const al_host_ext_t *const extensions[] = {
  *                [--on-fault park|exit|restore] [--check-invariants never|tick|N]
  *                [--snapshots N] [--mem-limit BYTES] [--request-timeout-ms N] [--paused]
  *                [--store [DIR]] [--restore] [--checkpoint-every N] [--expect-cell NAME]
- *                [--control-fd FD]
+ *                [--control-fd FD] [--stdout-fd FD]
  * agentlang-host --print-platform
  * An extension's pre_create may supply the cell (the stored head with --store). */
 
@@ -210,6 +211,12 @@ static int parse_args(int argc, char **argv, options_t *o, al_host_config_t *cfg
                 return usage_error(arg, "--control-fd needs one non-negative descriptor number");
             o->control_fd = (int)u;
             used = 2;
+        } else if (strcmp(arg, "--stdout-fd") == 0) {
+            /* The program's standard output (DESIGN.md §10.6.1). */
+            if (!parse_u64(value, INT_MAX, &u) || fcntl((int)u, F_GETFD) < 0)
+                return usage_error(arg, "--stdout-fd needs one open descriptor number");
+            al_platform_set_output_fd((int)u);
+            used = 2;
         } else if (strcmp(arg, "--grant") == 0) {
             if (!value) return usage_error(arg, "--grant needs a comma-separated list of capabilities");
             if (!split_grants(value, o)) return usage_error(arg, "out of memory");
@@ -323,6 +330,7 @@ static void *cell_main(void *arg)
         al_json_key(&ready, "pid") && al_json_u64(&ready, (uint64_t)getpid()) && al_json_key(&ready, "cell_name") &&
         al_json_string(&ready, al_host_cell_name(host)) &&
         (!socket || (al_json_key(&ready, "socket") && al_json_string(&ready, socket))) &&
+        (!al_host_run_once(host) || (al_json_key(&ready, "run_once") && al_json_bool(&ready, true))) &&
         extensions_ready(&ready) && al_json_object_end(&ready) && al_json_data(&ready)) {
         printf("%s\n", al_json_data(&ready));
         fflush(stdout); /* a closed stdout must not stop the host */

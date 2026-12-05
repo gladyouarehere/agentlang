@@ -230,6 +230,11 @@ fn seeded_check_pass_edits_are_exact_up_to_order() {
     let mut paths: Vec<_> = fs::read_dir(root).unwrap().map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "al")).collect();
     paths.sort();
+    // A run-once program (DESIGN.md §10.6.1) has no running cell, so it is never a patch base.
+    paths.retain(|path| {
+        let source = fs::read_to_string(path).unwrap();
+        !al_ir::is_run_once(&check(&source, path.to_str().unwrap()).unwrap().ast)
+    });
     let corpus: Vec<_> = paths.iter().map(|path| {
         let ir = check(&fs::read_to_string(path).unwrap(), path.to_str().unwrap()).unwrap();
         let final_ir = finalize(&ir, None).unwrap();

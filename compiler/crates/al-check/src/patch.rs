@@ -27,6 +27,10 @@ pub fn verify_patch(live: &ProgramIr, granted_caps: &[String], extra_grants: &[S
         Err(e) => { out.diagnostics.push(internal(e)); return out; }
     };
     let decl = &patch.kind;
+    if al_ir::is_run_once(&live.ast) {
+        out.diagnostics.push(crate::diff::run_once_patch(patch.diagnostic_span(), Some(&decl.name)));
+        return out;
+    }
     if decl.name != base.manifest.cell_name {
         out.diagnostics.push(error("E_PATCH_CELL_MISMATCH", patch.diagnostic_span(), "Patch names a different cell",
             json!({"expected":base.manifest.cell_name, "actual":decl.name})));
@@ -109,7 +113,7 @@ fn name(kind: &ItemKind) -> Option<String> {
     Some(match kind {
         ItemKind::Struct(s) => s.name.clone(), ItemKind::Enum(e) => e.name.clone(),
         ItemKind::Function(f) => qname(&f.signature.name), ItemKind::Extern(e) => qname(&e.signature.name),
-        ItemKind::Cell { .. } => return None,
+        ItemKind::Cell { .. } | ItemKind::Main(_) => return None,
     })
 }
 

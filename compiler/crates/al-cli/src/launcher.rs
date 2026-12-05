@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use crate::output::{EXIT_REFUSED, EXIT_TARGET, EXIT_USAGE, Failure};
 
 const HOST: &str = "agentlang-host";
-const READY_TIMEOUT: Duration = Duration::from_secs(60);
+pub const READY_TIMEOUT: Duration = Duration::from_secs(60);
+/// The descriptor on which a foreground host writes the program's standard output.
+const OUTPUT_FD: i32 = 3;
 
 /// `$AGENTLANG_HOST`, else `agentlang-host` next to this executable, else `runtime/build/` of the
 /// source checkout this executable (or the working directory) is in. Test harness executables are
@@ -58,6 +60,9 @@ pub struct Launch<'a> {
     pub runtime_dir: PathBuf,
     pub detach: bool,
     pub json: bool,
+    /// How long to wait for the ready line; `None` waits until the host exits (a run-once
+    /// program runs before its ready line, DESIGN.md §10.6.1).
+    pub ready_timeout: Option<Duration>,
 }
 
 /// The host's ready line.
@@ -67,13 +72,16 @@ pub struct Ready {
     pub socket: String,
     /// The `store` member of the ready line, verbatim; `None` without a store.
     pub store: Option<Value>,
+    /// The program ran once and the host is exiting (DESIGN.md §10.6.1).
+    pub run_once: bool,
 }
 
 fn parse_ready(line: &str) -> Option<Ready> {
     let v: Value = serde_json::from_str(line.trim()).ok()?;
     if v["ready"] != json!(true) { return None; }
     Some(Ready { pid: u32::try_from(v["pid"].as_u64()?).ok()?, cell_name: v["cell_name"].as_str()?.into(),
-        socket: v["socket"].as_str()?.into(), store: v.get("store").filter(|s| !s.is_null()).cloned() })
+        socket: v["socket"].as_str()?.into(), store: v.get("store").filter(|s| !s.is_null()).cloned(),
+        run_once: v["run_once"] == json!(true) })
 }
 
 /// The last structured `{"ok": false, "error": …}` line the host printed on stderr.
@@ -136,11 +144,46 @@ fn spawn_stdout_reader(stdout: impl Read + Send + 'static, forward_to_stdout: Op
     rx
 }
 
-fn command(l: &Launch) -> Command {
+/// The host command line. `--socket-dir DIR` stays the final pair: test cleanup identifies the
+/// hosts of a runtime directory by it, so the program output descriptor comes before it.
+fn command(l: &Launch, stdout_fd: i32) -> Command {
     let mut cmd = Command::new(&l.host);
     if let Some(so) = l.so { cmd.arg(so); }
-    cmd.args(&l.host_args).arg("--socket-dir").arg(&l.runtime_dir).stdin(Stdio::null());
+    cmd.args(&l.host_args).arg("--stdout-fd").arg(stdout_fd.to_string())
+        .arg("--socket-dir").arg(&l.runtime_dir).stdin(Stdio::null());
     cmd
+}
+
+fn ready_line(rx: &mpsc::Receiver<Option<String>>, timeout: Option<Duration>) -> Option<Ready> {
+    let line = match timeout { Some(t) => rx.recv_timeout(t).ok().flatten(), None => rx.recv().ok().flatten() };
+    line.and_then(|l| parse_ready(&l))
+}
+
+/// Gives the host this process's stdout (text mode) or stderr (JSON mode, which keeps stdout for
+/// the one envelope) as its program output descriptor OUTPUT_FD (DESIGN.md §10.6.1).
+/// Returns the parent's copy, to close after the spawn.
+fn output_descriptor(cmd: &mut Command, json: bool) -> Result<std::os::fd::OwnedFd, Failure> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let target = if json { libc::STDERR_FILENO } else { libc::STDOUT_FILENO };
+    // SAFETY: fcntl(F_DUPFD_CLOEXEC) has no memory-safety preconditions; a valid result is a new
+    // descriptor that this process owns. The copy is at least 10, so it is never OUTPUT_FD.
+    let copy = unsafe { libc::fcntl(target, libc::F_DUPFD_CLOEXEC, 10) };
+    if copy < 0 {
+        return Err(Failure::io(Path::new(if json { "<stderr>" } else { "<stdout>" }), "pass the program output to the host",
+            &std::io::Error::last_os_error()));
+    }
+    // SAFETY: `copy` was just returned by fcntl and is owned by nothing else.
+    let owned = unsafe { OwnedFd::from_raw_fd(copy) };
+    let raw = owned.as_raw_fd();
+    // SAFETY: dup2(2) is async-signal-safe and runs between fork and exec; the result has no
+    // close-on-exec flag, so the host inherits it as OUTPUT_FD.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::dup2(raw, OUTPUT_FD) < 0 { return Err(std::io::Error::last_os_error()); }
+            Ok(())
+        });
+    }
+    Ok(owned)
 }
 
 fn ensure_dir(dir: &Path) {
@@ -155,7 +198,8 @@ pub fn detach(l: &Launch) -> Result<(Ready, PathBuf), Failure> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let temp_log = l.runtime_dir.join(format!(".launch-{}-{nanos}.tmplog", std::process::id()));
     let log = File::create(&temp_log).map_err(|e| Failure::io(&temp_log, "create the launch log", &e))?;
-    let mut cmd = command(l);
+    // The program's standard output goes to the launch log with the host's log (§10.6.1).
+    let mut cmd = command(l, libc::STDERR_FILENO);
     // Its own process group: a later Ctrl-C in this terminal does not reach the detached host.
     cmd.stdout(Stdio::piped()).stderr(log).process_group(0);
     let mut child = cmd.spawn().map_err(|e| {
@@ -163,7 +207,7 @@ pub fn detach(l: &Launch) -> Result<(Ready, PathBuf), Failure> {
         Failure::new(EXIT_TARGET, "E_HOST_START", format!("cannot start {}: {e}", l.host.display()), json!({"host": l.host}))
     })?;
     let rx = spawn_stdout_reader(child.stdout.take().expect("piped"), None);
-    let ready = rx.recv_timeout(READY_TIMEOUT).ok().flatten().and_then(|l| parse_ready(&l));
+    let ready = ready_line(&rx, l.ready_timeout);
     let Some(ready) = ready else {
         let status = kill_and_reap(&mut child);
         let text = std::fs::read_to_string(&temp_log).unwrap_or_default();
@@ -179,7 +223,7 @@ pub fn detach(l: &Launch) -> Result<(Ready, PathBuf), Failure> {
 /// Runs the host in the foreground until it exits. Its log passes through on stderr; Ctrl-C reaches
 /// the host, which shuts down cleanly, while this process ignores it and waits.
 pub fn foreground(l: &Launch, on_ready: impl FnOnce(&Ready)) -> Result<(Ready, ExitStatus), Failure> {
-    let mut cmd = command(l);
+    let mut cmd = command(l, OUTPUT_FD);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     // From here on a terminal's Ctrl-C is for the host, which shuts down cleanly; this process
     // waits for it and reports. The child starts with the default disposition again.
@@ -192,8 +236,10 @@ pub fn foreground(l: &Launch, on_ready: impl FnOnce(&Ready)) -> Result<(Ready, E
             Ok(())
         });
     }
+    let output = output_descriptor(&mut cmd, l.json)?;
     let mut child = cmd.spawn().map_err(|e| Failure::new(EXIT_TARGET, "E_HOST_START",
         format!("cannot start {}: {e}", l.host.display()), json!({"host": l.host})))?;
+    drop(output);
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
     let stderr = child.stderr.take().expect("piped");
     let sink = Arc::clone(&lines);
@@ -209,7 +255,7 @@ pub fn foreground(l: &Launch, on_ready: impl FnOnce(&Ready)) -> Result<(Ready, E
         }
     });
     let rx = spawn_stdout_reader(child.stdout.take().expect("piped"), Some(!l.json));
-    let ready = rx.recv_timeout(READY_TIMEOUT).ok().flatten().and_then(|l| parse_ready(&l));
+    let ready = ready_line(&rx, l.ready_timeout);
     let Some(ready) = ready else {
         let status = kill_and_reap(&mut child);
         let _ = stderr_thread.join();

@@ -22,7 +22,7 @@ pub(crate) const FRAME_LIMIT: u64 = 64 * 1024;
 
 pub(crate) const BUILTINS: &[&str] = &[
     "arena_new", "arena_alloc", "arena_free", "arena_contains", "arena_get", "arena_len", "is_some", "is_none",
-    "unwrap", "unwrap_or", "wrapping_add", "wrapping_sub", "wrapping_mul", "swap",
+    "unwrap", "unwrap_or", "wrapping_add", "wrapping_sub", "wrapping_mul", "swap", "println",
 ];
 
 fn builtin_modes(name: &str) -> &'static [Mode] {
@@ -32,7 +32,7 @@ fn builtin_modes(name: &str) -> &'static [Mode] {
         "arena_alloc" | "arena_free" => &[InOut, Value],
         "arena_contains" | "arena_get" => &[In, Value],
         "arena_len" => &[In],
-        "is_some" | "is_none" | "unwrap" => &[Value],
+        "is_some" | "is_none" | "unwrap" | "println" => &[Value],
         "swap" => &[InOut, InOut],
         _ => &[Value, Value],
     }
@@ -1463,6 +1463,13 @@ impl<'a> Body<'a> {
             };
             let mode = modes[i];
             tys[i] = match mode {
+                Mode::Value if builtin && name == al_ir::PRINTLN => {
+                    // The text is passed like an `in str` import argument (DESIGN.md §10.6.1).
+                    self.in_str = true;
+                    let ty = self.value(&arg.value, wanted.as_ref(), STORE);
+                    self.in_str = false;
+                    ty
+                }
                 Mode::Value | Mode::Move => self.value(&arg.value, wanted.as_ref(), STORE),
                 _ if is_place(&arg.value) && !self.is_extent(&arg.value) => {
                     let p = self.place(&arg.value, Access::Deferred);
@@ -1600,7 +1607,7 @@ impl<'a> Body<'a> {
             },
             "is_some" | "is_none" => match &tys[0] { Ty::Option(_) => Ty::BOOL, _ => need(self, 0, "an Option") },
             "unwrap" | "unwrap_or" => match &tys[0] { Ty::Option(t) => (**t).clone(), _ => need(self, 0, "an Option") },
-            "swap" => Ty::Void,
+            "swap" | "println" => Ty::Void,
             _ => {
                 let i = usize::from(flexible(&args[0].value) && !flexible(&args[1].value));
                 if tys[i].is_int() || tys[i].is_error() { tys[i].clone() } else { need(self, i, "an integer type") }
@@ -1617,6 +1624,7 @@ fn builtin_expected(name: &str, i: usize, tys: &[Ty], expected: Option<&Ty>) -> 
         ("unwrap" | "unwrap_or", 0) => expected.map(|t| Ty::Option(Box::new(t.clone()))),
         ("unwrap_or", 1) => elem(&tys[0]).or_else(|| expected.cloned()),
         ("swap", 1) => Some(tys[0].clone()).filter(|t| !t.is_error()),
+        ("println", 0) => Some(Ty::Str),
         (n, _) if n.starts_with("wrapping_") => Some(tys[1 - i].clone()).filter(|t| !t.is_error()).or_else(|| expected.cloned()),
         _ => None,
     }

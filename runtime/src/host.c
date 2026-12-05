@@ -441,7 +441,8 @@ static bool hash_ok(const char *h, bool optional)
     return n > 0 && n <= 64;
 }
 
-static const char *descriptor_problem(const al_cell_descriptor_t *d)
+/* initial: the program the host starts with, which may be run-once (no step, DESIGN.md §10.6.1). */
+static const char *descriptor_problem(const al_cell_descriptor_t *d, bool initial)
 {
     if (!d->cell_name || !*d->cell_name) return "missing cell name";
     if (!hash_ok(d->ir_hash, false) || !hash_ok(d->state_type_hash, false) ||
@@ -451,7 +452,7 @@ static const char *descriptor_problem(const al_cell_descriptor_t *d)
     const al_type_desc_t *st = &d->types[d->state_type];
     if (!st->size || !st->align || st->align > 64 || (st->align & (st->align - 1)))
         return "invalid state layout";
-    if (!d->init || !d->step || !d->check_invariants) return "missing lifecycle hook";
+    if (!d->init || (!d->step && !initial) || !d->check_invariants) return "missing lifecycle hook";
     if ((d->trap_site_count && !d->trap_sites) || (d->import_count && !d->imports) ||
         (d->cap_count && !d->caps) || (d->invariant_count && !d->invariants))
         return "missing table";
@@ -474,7 +475,7 @@ static void code_unref(al_host_t *host, code_t *c)
 
 /* Gate 1 of DESIGN.md §7.3 up to the ABI check, plus descriptor sanity. */
 /* Only abi_version and descriptor_size may be read before this check passes. */
-static bool abi_gate(const al_cell_descriptor_t *d, al_host_error_t *err)
+static bool abi_gate(const al_cell_descriptor_t *d, bool initial, al_host_error_t *err)
 {
     if (d->abi_version != AL_RT_ABI_VERSION || d->descriptor_size != sizeof(*d)) {
         al_host_error_set(err, "E_ABI_MISMATCH", "descriptor ABI %u (size %u), host ABI %u (size %zu)",
@@ -485,17 +486,17 @@ static bool abi_gate(const al_cell_descriptor_t *d, al_host_error_t *err)
         al_host_error_u64(err, "expected_descriptor_size", sizeof(*d));
         return false;
     }
-    const char *problem = descriptor_problem(d);
+    const char *problem = descriptor_problem(d, initial);
     if (problem) al_host_error_set(err, "E_LOAD_FAILED", "malformed descriptor: %s", problem);
     return problem == NULL;
 }
 
-static code_t *code_load(al_host_t *host, const char *so_path, al_host_error_t *err)
+static code_t *code_load(al_host_t *host, const char *so_path, bool initial, al_host_error_t *err)
 {
     al_host_image_t *img = al_host_image_load(host, so_path, AL_CELL_DESCRIBE_SYMBOL, err);
     if (!img) return NULL;
     const al_cell_descriptor_t *d = img->desc;
-    if (!abi_gate(d, err)) {
+    if (!abi_gate(d, initial, err)) {
         al_host_image_unload(host, img);
         return NULL;
     }
@@ -1355,7 +1356,7 @@ bool al_host_cell_gates(al_host_t *host, const al_host_image_t *image, const al_
                         al_fnptr_t *slots, al_host_error_t *err)
 {
     const al_cell_descriptor_t *d = image->desc;
-    return abi_gate(d, err) &&
+    return abi_gate(d, false, err) &&
            lineage_check(host, d, lineage->ir_hash, lineage->base_ir_hash, lineage->base_ir_hash,
                          lineage->state_type_hash, err) &&
            resolve_into(d, slots, lineage->grants, lineage->grant_count, err);
@@ -1436,7 +1437,7 @@ static bool do_patch(al_host_t *host, const patch_req_t *p, al_host_error_t *err
                 strcat(t.grant_added, t.grants[i]);
             }
     }
-    t.code = code_load(host, p->so_path, err);
+    t.code = code_load(host, p->so_path, false, err);
     if (!t.code) return reject(host, &t, err, p->ir_hash);
     if (!lineage_check(host, t.code->d, p->ir_hash, p->base_ir_hash, host->active.code->ir_hash,
                        host->active.code->state_hash, err) ||
@@ -1587,6 +1588,7 @@ static double scheduled_dt(al_host_t *host)
 static bool do_step(al_host_t *host, bool debug, al_host_fault_t *f, al_host_error_t *checkpoint_error)
 {
     const code_t *code = host->active.code;
+    if (!code->d->step) return false; /* a run-once program never ticks */
     double dt = debug ? nominal_dt(host) : scheduled_dt(host);
     al_guard_result_t r;
     run_step(host, code, &host->live, dt, host->cfg.step_deadline_ms, &r);
@@ -2579,8 +2581,14 @@ static bool create_steps(al_host_t *h, const al_host_config_t *cfg, al_host_erro
                           "(al_host_run_cell_thread) and unblocked fault signals");
         return false;
     }
-    code_t *code = code_load(h, cfg->so_path, err);
+    code_t *code = code_load(h, cfg->so_path, true, err);
     if (!code) return false;
+    if (!code->d->step && (cfg->start_paused || cfg->store_dir || cfg->store.load_state || cfg->store.first_gen)) {
+        /* A run-once program exits after init: nothing to pause, store or restore (§10.6.1). */
+        al_host_error_set(err, "E_USAGE", "a run-once program cannot start paused or use a store");
+        code_unref(h, code);
+        return false;
+    }
     h->active.code = code; /* owned here until start succeeds */
     if (!(h->cell_name = strdup(code->d->cell_name))) {
         al_host_error_set(err, "E_OOM", "cannot copy the cell name");
@@ -2606,6 +2614,7 @@ static bool create_steps(al_host_t *h, const al_host_config_t *cfg, al_host_erro
         return false;
     }
     h->status = cfg->start_paused ? AL_HOST_PAUSED : AL_HOST_RUNNING;
+    if (!code->d->step) request_exit(h, 0); /* run once: shut down in order without a tick */
     return true;
 }
 
@@ -2662,6 +2671,7 @@ void al_host_destroy(al_host_t *host)
 al_guard_t *al_host_guard(al_host_t *h) { return h->guard; }
 uint64_t al_host_step_started_ns(const al_host_t *h) { return atomic_load(&h->step_started); }
 const char *al_host_cell_name(const al_host_t *h) { return h->cell_name; }
+bool al_host_run_once(const al_host_t *h) { return h->active.code && !h->active.code->d->step; }
 uint32_t al_host_tick_ms(const al_host_t *h) { return h->cfg.tick_ms; }
 
 bool al_host_should_exit(const al_host_t *h, int *status)

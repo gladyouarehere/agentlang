@@ -87,6 +87,19 @@ pub fn generate_unit(live: &ProgramIr, unit: &CheckedUnit, platform: &Platform) 
     for (name, (f, _)) in functions.iter().filter(|(name, _)| reachable.contains(*name)) {
         callees.insert(name.clone(), callee(name, &f.signature, None));
     }
+    if reachable.contains(al_ir::PRINTLN) {
+        // `println` lowers to the platform import `al_stdout_line` (DESIGN.md §10.6.1).
+        let slot = match imports.iter().position(|i| i.name == al_ir::STDOUT_IMPORT) {
+            Some(slot) => slot,
+            None => {
+                imports.push(ManifestImport { name: al_ir::STDOUT_IMPORT.into(), sig: al_ir::STDOUT_IMPORT_SIG.into(),
+                    cap: Some(al_ir::STDOUT_CAP.into()) });
+                imports.len() - 1
+            }
+        };
+        callees.insert(al_ir::PRINTLN.into(), crate::lower::Callee { c_name: names::fn_name(al_ir::STDOUT_IMPORT),
+            params: vec![(al_syntax::Mode::In, "str".into())], ret: None, import: Some(slot) });
+    }
 
     let ct = CTypes::with_extra(&canon.types, unit.new_types());
     let mut prog = Program { ct: &ct, source: &live_source, slots: expression_slots(items),

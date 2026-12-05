@@ -230,6 +230,12 @@ impl<'s> Parser<'s> {
         matches!(self.peek(), K::Struct | K::Enum | K::Cell | K::Fn | K::Extern | K::Patch)
     }
 
+    /// A token that begins a statement; anything else at top level is reported as before.
+    fn statement_start(&self) -> bool {
+        matches!(self.peek(), K::Let | K::If | K::While | K::For | K::Match | K::Return | K::Break | K::Continue
+            | K::Assert | K::UpdatePoint | K::Ident(_))
+    }
+
     fn program(&mut self) -> Program {
         let mut items = Vec::new();
         let mut patch = None;
@@ -242,6 +248,21 @@ impl<'s> Parser<'s> {
                     self.report("E_FILE_KIND", self.span().clone(), "A file contains program items or one patch, not both");
                 }
                 first_is_patch.get_or_insert(is_patch);
+            }
+            if !is_patch && self.statement_start() {
+                // Top-level statements: one main-block item per run (DESIGN.md §10.6.1).
+                if first_is_patch == Some(true) {
+                    self.report("E_FILE_KIND", self.span().clone(), "A file contains program items or one patch, not both");
+                }
+                first_is_patch.get_or_insert(false);
+                let span = self.span().clone();
+                let stmts = self.statements(1);
+                if !stmts.is_empty() {
+                    let block = Node::new(stmts, span.through(&self.last));
+                    items.push(Node::new(ItemKind::Main(block), span.through(&self.last)));
+                }
+                if self.idx == start { self.bump(); }
+                continue;
             }
             let ok = if is_patch {
                 self.patch().map(|decl| { patch.get_or_insert(decl); })

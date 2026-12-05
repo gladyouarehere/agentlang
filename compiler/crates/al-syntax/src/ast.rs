@@ -115,6 +115,8 @@ pub enum ItemKind {
     Cell { name: String, members: Vec<CellMember> },
     Function(Function),
     Extern(Extern),
+    /// Top-level statements: the main block of a run-once program (DESIGN.md §10.6.1).
+    Main(Block),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

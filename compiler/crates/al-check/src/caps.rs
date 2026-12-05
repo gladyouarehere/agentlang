@@ -12,9 +12,14 @@ use crate::{Platform, error};
 
 type Effects<'a> = BTreeMap<(&'a str, Option<&'a str>), &'a [String]>;
 
-/// The functions and imports whose calls are effects: those that declare a non-empty `caps`.
+/// The capability of the `println` built-in (DESIGN.md §10.6.1).
+static STDOUT_CAPS: std::sync::LazyLock<[String; 1]> = std::sync::LazyLock::new(|| [al_ir::STDOUT_CAP.to_string()]);
+
+/// The functions and imports whose calls are effects: those that declare a non-empty `caps`,
+/// and the `println` built-in.
 fn effect_table(items: &[Item]) -> Effects<'_> {
     let mut effects = Effects::new();
+    effects.insert((al_ir::PRINTLN, None), &STDOUT_CAPS[..]);
     for item in items {
         let signature = match &item.kind {
             ItemKind::Function(function) => &function.signature,

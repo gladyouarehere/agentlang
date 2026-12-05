@@ -234,6 +234,8 @@ al_guard_t *al_host_guard(al_host_t *host);
 uint64_t al_host_step_started_ns(const al_host_t *host); /* CLOCK_MONOTONIC; 0 when idle */
 bool al_host_should_exit(const al_host_t *host, int *exit_status);
 const char *al_host_cell_name(const al_host_t *host);
+/* A run-once program (descriptor without step, DESIGN.md §10.6.1): the host has requested its exit. */
+bool al_host_run_once(const al_host_t *host);
 uint32_t al_host_tick_ms(const al_host_t *host);
 
 /* ---- Methods ---------------------------------------------------------------- */

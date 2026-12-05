@@ -335,14 +335,26 @@ pub(crate) fn manifest(
     let FileKind::Program(items) = &ir.ast.kind else {
         return Err("a patch must be merged before building a manifest".into());
     };
-    let (cell_name, members) = items.iter().find_map(|item| match &item.kind {
+    // A run-once program has an implicit cell with a placeholder state (DESIGN.md §10.6.1).
+    let main = crate::main_block(items);
+    let run_once_cell = crate::RUN_ONCE_CELL.to_string();
+    let run_once_state = crate::RUN_ONCE_STATE.to_string();
+    let no_members = Vec::new();
+    let (cell_name, members) = match items.iter().find_map(|item| match &item.kind {
         ItemKind::Cell { name, members } => Some((name, members)),
         _ => None,
-    }).ok_or("a manifest requires a cell")?;
-    let state_name = members.iter().find_map(|member| match &member.kind {
-        CellMemberKind::State(name) => Some(name),
-        _ => None,
-    }).ok_or("a manifest requires a cell state type")?;
+    }) {
+        Some(cell) if main.is_none() => cell,
+        None if main.is_some() => (&run_once_cell, &no_members),
+        _ => return Err("a manifest requires exactly one cell or one main block".into()),
+    };
+    let state_name = match main {
+        Some(_) => &run_once_state,
+        None => members.iter().find_map(|member| match &member.kind {
+            CellMemberKind::State(name) => Some(name),
+            _ => None,
+        }).ok_or("a manifest requires a cell state type")?,
+    };
     let state = ir.types.get(state_name).ok_or("state type has no layout")?;
     let body_hash = |name: &str| bodies.get(name).cloned().ok_or_else(|| format!("missing body hash for {name}"));
 
@@ -362,6 +374,7 @@ pub(crate) fn manifest(
             CellMemberKind::State(_) => {}
         }
     }
+    if let Some(block) = main { caps = crate::main_caps(items, block); }
     caps.sort_unstable();
 
     let mut imports = Vec::new();
@@ -394,8 +407,12 @@ pub(crate) fn manifest(
             }
             ItemKind::Struct(decl) => { type_decls.insert(decl.name.as_str(), item); }
             ItemKind::Enum(decl) => { type_decls.insert(decl.name.as_str(), item); }
-            ItemKind::Cell { .. } => {}
+            ItemKind::Cell { .. } | ItemKind::Main(_) => {}
         }
+    }
+    if crate::uses_println(&ir.ast) && !imports.iter().any(|i| i.name == crate::STDOUT_IMPORT) {
+        imports.push(ManifestImport { name: crate::STDOUT_IMPORT.into(), sig: crate::STDOUT_IMPORT_SIG.into(),
+            cap: Some(crate::STDOUT_CAP.into()) });
     }
     imports.sort_unstable_by(|a, b| a.name.cmp(&b.name));
 

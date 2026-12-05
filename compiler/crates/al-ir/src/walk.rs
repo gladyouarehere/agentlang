@@ -3,6 +3,8 @@ use al_syntax::{Block, CellMemberKind, Else, ExprKind, FileKind, ForIter, ItemKi
 
 pub(crate) enum Event<'a> {
     Function(&'a Signature), EndFunction,
+    /// The main block of a run-once program; ends with `EndFunction`.
+    Main,
     Expr(&'a al_syntax::Expr), Type(&'a al_syntax::Type), Old(&'a NamedType, &'a Span),
     Local(Option<&'a al_syntax::Type>), Range, Handle, Payload(usize),
 }
@@ -29,6 +31,11 @@ pub(crate) fn program<'a>(ast: &'a Program, f: Visit<'a, '_>) {
             match &item.kind {
                 ItemKind::Function(fun) => function(fun, f),
                 ItemKind::Cell { members, .. } => for member in members { cell(&member.kind, f); },
+                ItemKind::Main(b) => {
+                    f(Main);
+                    block(b, f);
+                    f(EndFunction);
+                }
                 _ => {}
             }
         },

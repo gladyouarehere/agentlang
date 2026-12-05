@@ -10,11 +10,30 @@ pub fn check_structure(ir: &ProgramIr) -> Vec<Diagnostic> {
         return vec![error("E_FILE_KIND", &ir.ast.span, "Expected a complete program, not a patch", json!({"expected":"program"}))];
     };
     let mut out = Vec::new();
+    // A program with top-level statements is a run-once program without a cell (DESIGN.md §10.6.1).
+    let mains: Vec<_> = items.iter().filter_map(|item| match &item.kind {
+        ItemKind::Main(block) => Some(block),
+        _ => None,
+    }).collect();
+    if let [first, rest @ ..] = mains.as_slice() {
+        for block in rest {
+            let span = block.kind.first().map_or(&block.span, |stmt| &stmt.span);
+            out.push(error("E_MAIN_SPLIT", span, "Top-level statements must form one contiguous main block",
+                json!({"main_line": first.span.line})));
+        }
+        let cells: Vec<_> = items.iter().filter(|item| matches!(item.kind, ItemKind::Cell { .. })).collect();
+        for cell in &cells {
+            out.push(error("E_CELL_COUNT", cell.diagnostic_span(), "A program with top-level statements declares no cell",
+                json!({"expected":0, "found":cells.len()})));
+        }
+        check_flow(al_ir::MAIN_BLOCK, first, false, &first.span, &mut out);
+    }
     let mut cells = items.iter().filter_map(|item| match &item.kind {
-        ItemKind::Cell { name, members } => Some((item, name, members)),
+        ItemKind::Cell { name, members } if mains.is_empty() => Some((item, name, members)),
         _ => None,
     });
     match (cells.next(), cells.next()) {
+        _ if !mains.is_empty() => {}
         (Some((cell, name, members)), None) => {
             let mut states = members.iter().filter_map(|m| match &m.kind {
                 CellMemberKind::State(state) => Some((state, &m.span)),

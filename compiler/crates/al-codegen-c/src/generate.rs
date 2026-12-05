@@ -102,10 +102,15 @@ pub(crate) fn generate_unit(ir: &ProgramIr, opts: &GenOptions, patch: Option<&Pa
         return Err(internal("canonical source and finalized source differ"));
     }
     let FileKind::Program(items) = &canon.ast.kind else { return Err(internal("expected a program")) };
-    let (cell, members) = items.iter().find_map(|i| match &i.kind {
-        ItemKind::Cell { name, members } => Some((name.clone(), members)), _ => None,
-    }).ok_or_else(|| internal("program has no cell"))?;
-    let cell_item = items.iter().find(|i| matches!(i.kind, ItemKind::Cell { .. })).unwrap();
+    // A run-once program has an implicit cell without members (DESIGN.md §10.6.1).
+    let main = items.iter().find_map(|i| match &i.kind { ItemKind::Main(block) => Some((i, block)), _ => None });
+    let no_members = Vec::new();
+    let (cell, members, cell_item) = match main {
+        Some((item, _)) => (al_ir::RUN_ONCE_CELL.to_string(), &no_members, item),
+        None => items.iter().find_map(|i| match &i.kind {
+            ItemKind::Cell { name, members } => Some((name.clone(), members, i)), _ => None,
+        }).ok_or_else(|| internal("program has no cell"))?,
+    };
     let state_ty = fin.manifest.state_type.clone();
 
     let space = patch.map(|p| TypeSpace::new(p, &canon.types)).transpose()?;
@@ -121,6 +126,11 @@ pub(crate) fn generate_unit(ir: &ProgramIr, opts: &GenOptions, patch: Option<&Pa
         };
         let name = qname(&sig.name);
         callees.insert(name.clone(), callee(&name, sig, import));
+    }
+    if let Some(&slot) = import_slot.get(al_ir::STDOUT_IMPORT) {
+        // `println(s)` is a call of the platform import `al_stdout_line(in str)` (DESIGN.md §10.6.1).
+        callees.insert(al_ir::PRINTLN.into(), Callee { c_name: names::fn_name(al_ir::STDOUT_IMPORT),
+            params: vec![(al_syntax::Mode::In, "str".into())], ret: None, import: Some(slot) });
     }
 
     let mut prog = Program { ct: &ct, source: &source, slots, expr_types: &canon.expression_types, callees,
@@ -148,6 +158,19 @@ pub(crate) fn generate_unit(ir: &ProgramIr, opts: &GenOptions, patch: Option<&Pa
         checked.push(c_name);
     }
 
+    let mut main_hook = None;
+    if let Some((item, block)) = main {
+        let entry = prog.site(al_ir::RUN_ONCE_CELL, &item.span, "main block".into());
+        let c_name = "al_main_block";
+        let header = format!("static void {c_name}(al_ctx_t *ctx)");
+        writeln!(prototypes, "{header};").unwrap();
+        let drops = canon.drops.get(al_ir::MAIN_BLOCK).unwrap_or(&empty);
+        let body = FnLower::new(&mut prog, al_ir::RUN_ONCE_CELL, drops).function(&[], None, block, entry);
+        writeln!(bodies, "/* main block */\n{header}\n{{\n{body}}}\n").unwrap();
+        checked.push(c_name.to_string());
+        main_hook = Some((c_name, entry));
+    }
+
     // Hooks with the descriptor's signatures.
     let state_c = ct.c(&state_ty);
     let mut hooks = String::new();
@@ -155,18 +178,27 @@ pub(crate) fn generate_unit(ir: &ProgramIr, opts: &GenOptions, patch: Option<&Pa
         let name = format!("{cell}.{member}");
         entry_sites.get(&name).map(|s| (names::fn_name(&name), *s))
     };
-    let (init, init_site) = hook("init").ok_or_else(|| internal("cell has no init"))?;
-    let (step, step_site) = hook("step").ok_or_else(|| internal("cell has no step"))?;
-    write!(hooks, "static void al_g_init(al_ctx_t *ctx, void *state_out)\n{{\n{}", entry_check(init_site)).unwrap();
-    if ct.is_aggregate(&state_ty) {
-        writeln!(hooks, "    {init}(ctx, ({state_c} *)state_out);").unwrap();
+    let step_hook = if let Some((main_fn, site)) = main_hook {
+        // Run once: init runs the main block and stores the placeholder state; there is no step.
+        writeln!(hooks, "static void al_g_init(al_ctx_t *ctx, void *state_out)\n{{\n{}    {main_fn}(ctx);\n    *({state_c} *)state_out = false;\n}}\n",
+            entry_check(site)).unwrap();
+        checked.push("al_g_init".to_string());
+        "NULL"
     } else {
-        writeln!(hooks, "    *({state_c} *)state_out = {init}(ctx);").unwrap();
-    }
-    hooks.push_str("}\n\n");
-    writeln!(hooks, "static void al_g_step(al_ctx_t *ctx, void *state, double dt)\n{{\n{}    {step}(ctx, ({state_c} *)state, dt);\n}}\n",
-        entry_check(step_site)).unwrap();
-    checked.extend(["al_g_init".to_string(), "al_g_step".to_string()]);
+        let (init, init_site) = hook("init").ok_or_else(|| internal("cell has no init"))?;
+        let (step, step_site) = hook("step").ok_or_else(|| internal("cell has no step"))?;
+        write!(hooks, "static void al_g_init(al_ctx_t *ctx, void *state_out)\n{{\n{}", entry_check(init_site)).unwrap();
+        if ct.is_aggregate(&state_ty) {
+            writeln!(hooks, "    {init}(ctx, ({state_c} *)state_out);").unwrap();
+        } else {
+            writeln!(hooks, "    *({state_c} *)state_out = {init}(ctx);").unwrap();
+        }
+        hooks.push_str("}\n\n");
+        writeln!(hooks, "static void al_g_step(al_ctx_t *ctx, void *state, double dt)\n{{\n{}    {step}(ctx, ({state_c} *)state, dt);\n}}\n",
+            entry_check(step_site)).unwrap();
+        checked.extend(["al_g_init".to_string(), "al_g_step".to_string()]);
+        "al_g_step"
+    };
     let destroy = match hook("destroy") {
         Some((destroy, site)) => {
             writeln!(hooks, "static void al_g_destroy(al_ctx_t *ctx, void *state)\n{{\n{}    {destroy}(ctx, ({state_c} *)state);\n}}\n",
@@ -253,7 +285,7 @@ pub(crate) fn generate_unit(ir: &ProgramIr, opts: &GenOptions, patch: Option<&Pa
     writeln!(c, "    .imports = {imports},\n    .import_count = {}u,", manifest.imports.len()).unwrap();
     writeln!(c, "    .caps = {caps},\n    .cap_count = {}u,", manifest.caps.len()).unwrap();
     writeln!(c, "    .invariants = {invariants},\n    .invariant_count = {}u,", texts.len()).unwrap();
-    writeln!(c, "    .init = al_g_init,\n    .step = al_g_step,\n    .destroy = {destroy},\n    .check_invariants = al_g_check_invariants,").unwrap();
+    writeln!(c, "    .init = al_g_init,\n    .step = {step_hook},\n    .destroy = {destroy},\n    .check_invariants = al_g_check_invariants,").unwrap();
     match &migration {
         Some(m) => writeln!(c, "    .migrate_from_hash = \"{}\",\n    .migrate = al_g_migrate,", m.from_hash).unwrap(),
         None => writeln!(c, "    .migrate_from_hash = NULL,\n    .migrate = NULL,").unwrap(),
@@ -272,6 +304,7 @@ pub(crate) fn expression_slots(items: &[Item]) -> HashMap<usize, usize> {
         let mut add = |e: &Expr| { let n = slots.len(); slots.insert(e as *const Expr as usize, n); };
         match &item.kind {
             ItemKind::Function(f) => al_ir::visit_block_exprs(&f.body, &mut add),
+            ItemKind::Main(block) => al_ir::visit_block_exprs(block, &mut add),
             ItemKind::Cell { members, .. } => for m in members {
                 if let CellMemberKind::Invariant(e) = &m.kind { al_ir::visit_exprs(e, &mut add); }
             },

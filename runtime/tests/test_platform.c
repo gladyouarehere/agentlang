@@ -1,12 +1,15 @@
 #define _XOPEN_SOURCE 700
 #include "agentlang_platform.h"
 #include <assert.h>
+#include <signal.h>
 #include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 enum { CEIL_F64, SQRT_F32, FLOOR_F64, CEIL_F32, SQRT_F64, FLOOR_F32 };
 static const al_import_t math_imports[] = {
@@ -257,6 +260,11 @@ static void invoke_resolved(al_ctx_t *ctx, uint32_t i, const char *name, ordered
         ((void (*)(al_ctx_t *, al_str_t))fn)(ctx, (al_str_t){text, (size_t)n});
         assert(snprintf(o->text[o->calls], sizeof o->text[0], "str@%u", (unsigned)i) == n);
         o->len[o->calls++] = (size_t)n;
+    } else if (strcmp(name, "al_stdout_line") == 0) {
+        /* An output record goes to the output descriptor, not the log sink. */
+        char text[16];
+        int n = snprintf(text, sizeof text, "out@%u", (unsigned)i);
+        ((void (*)(al_ctx_t *, al_str_t))fn)(ctx, (al_str_t){text, (size_t)n});
     } else if (strcmp(name, "al_log_i64") == 0) {
         ((void (*)(al_ctx_t *, int64_t))fn)(ctx, -1000 - (int64_t)i);
         o->len[o->calls] = (size_t)snprintf(o->text[o->calls], sizeof o->text[0], "%d", -1000 - (int)i);
@@ -285,8 +293,11 @@ static void shuffled_imports(void) {
     size_t count = 0;
     const al_platform_import_t *registry = al_platform_imports(&count);
     enum { SLOTS = 16 };
-    assert(count == 10 && count <= SLOTS);
-    const char *const grants[] = {"log", "clock"};
+    assert(count == 11 && count <= SLOTS);
+    const char *const grants[] = {"log", "clock", "stdout"};
+    int out[2];
+    assert(pipe(out) == 0 && fcntl(out[0], F_SETFL, O_NONBLOCK) == 0);
+    al_platform_set_output_fd(out[1]);
     uint32_t perm[SLOTS];
     for (uint32_t i = 0; i < count; ++i) perm[i] = i;
     uint64_t state = UINT64_C(0x2545f4914f6cdd1d);
@@ -308,7 +319,7 @@ static void shuffled_imports(void) {
         for (uint32_t i = 0; i < count; ++i)
             wanted[i] = (al_import_t){registry[perm[i]].name, registry[perm[i]].sig, registry[perm[i]].cap};
         al_platform_error_t err = {0};
-        assert(al_platform_resolve(wanted, (uint32_t)count, grants, 2, slots, &err));
+        assert(al_platform_resolve(wanted, (uint32_t)count, grants, 3, slots, &err));
         for (uint32_t i = 0; i < count; ++i) assert(slots[i] == registry[perm[i]].fn);
 
         /* Call in a second, independent order; log records keep that order. */
@@ -323,8 +334,74 @@ static void shuffled_imports(void) {
         assert(got.calls == 3 && expected.calls == 3);
         for (size_t r = 0; r < got.calls; ++r)
             assert(got.len[r] == expected.len[r] && strcmp(got.text[r], expected.text[r]) == 0);
+        char line[32], want[32];
+        ssize_t n = read(out[0], line, sizeof line);
+        uint32_t at = 0;
+        while (strcmp(wanted[at].name, "al_stdout_line") != 0) ++at;
+        assert(n == snprintf(want, sizeof want, "out@%u\n", (unsigned)at) && memcmp(line, want, (size_t)n) == 0);
     }
     al_platform_set_log_sink(NULL, NULL);
+    al_platform_set_output_fd(STDOUT_FILENO);
+    close(out[0]);
+    close(out[1]);
+}
+
+/* println (DESIGN.md §10.6.1): output records reach the output descriptor byte for byte with
+ * one LF each, in issue order with log records, under the shared budget and prefix rule. */
+static void output_records(void) {
+    const al_import_t wanted[] = {
+        {"al_stdout_line", "fn al_stdout_line(in str) caps [stdout] -> void", "stdout"},
+        log_imports[LOG_STR],
+    };
+    al_fnptr_t slots[2] = {0};
+    al_platform_error_t err = {0};
+    const char *const log_only[] = {"log"};
+    assert(!al_platform_resolve(wanted, 2, log_only, 1, slots, &err));
+    assert(strcmp(err.code, "E_CAP_NOT_GRANTED") == 0 && strcmp(err.name, "al_stdout_line") == 0);
+    const char *const grants[] = {"stdout", "log"};
+    assert(al_platform_resolve(wanted, 2, grants, 2, slots, &err));
+    al_ctx_t ctx = {.imports = slots};
+    void (*line)(al_ctx_t *, al_str_t) = (void (*)(al_ctx_t *, al_str_t))slots[0];
+    void (*log_str)(al_ctx_t *, al_str_t) = (void (*)(al_ctx_t *, al_str_t))slots[1];
+    int out[2];
+    assert(pipe(out) == 0 && fcntl(out[0], F_SETFL, O_NONBLOCK) == 0);
+    al_platform_set_output_fd(out[1]);
+    ordered_t o = {0};
+    al_platform_set_log_sink(ordered_log, &o);
+
+    static const char nul[] = {'a', '\0', 'b'};
+    line(&ctx, (al_str_t){"Hello, world!", 13});
+    log_str(&ctx, (al_str_t){"between", 7});
+    line(&ctx, (al_str_t){NULL, 0});
+    line(&ctx, (al_str_t){nul, sizeof nul});
+    char got[64];
+    assert(read(out[0], got, sizeof got) < 0); /* nothing before the flush */
+    al_platform_log_flush();
+    static const char want[] = "Hello, world!\n\na\0b\n";
+    assert(read(out[0], got, sizeof got) == (ssize_t)(sizeof want - 1) && memcmp(got, want, sizeof want - 1) == 0);
+    assert(o.calls == 1 && strcmp(o.text[0], "between") == 0);
+
+    /* Output and log share the 64 KiB budget: once a record is dropped, later ones are too. */
+    static char big[40000];
+    memset(big, 'x', sizeof big);
+    o.calls = 0;
+    line(&ctx, (al_str_t){big, sizeof big});
+    line(&ctx, (al_str_t){big, sizeof big}); /* does not fit: dropped */
+    line(&ctx, (al_str_t){"late", 4});      /* would fit, still dropped */
+    al_platform_log_flush();
+    size_t total = 0;
+    for (ssize_t n; (n = read(out[0], got, sizeof got)) > 0;) total += (size_t)n;
+    assert(total == sizeof big + 1);
+    assert(o.calls == 1 && strcmp(o.text[0], "agentlang: 2 log records dropped") == 0);
+
+    /* A closed reader is ignored (SIGPIPE is the embedder's choice; here it is ignored). */
+    signal(SIGPIPE, SIG_IGN);
+    close(out[0]);
+    line(&ctx, (al_str_t){"lost", 4});
+    al_platform_log_flush();
+    al_platform_set_output_fd(STDOUT_FILENO);
+    al_platform_set_log_sink(NULL, NULL);
+    close(out[1]);
 }
 
 /* Counted multi-byte UTF-8 (2-, 3- and 4-byte sequences) reaches the sink byte for byte. */
@@ -434,5 +511,6 @@ int main(void) {
     diagnostics();
     shuffled_imports();
     utf8_log_round_trip();
+    output_records();
     return 0;
 }

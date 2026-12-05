@@ -45,6 +45,13 @@ void al_platform_set_log_sink(al_platform_log_sink_t fn, void *user);
  * its outcome, before the host acts on that outcome. */
 void al_platform_log_flush(void);
 
+/* Standard output of the program (DESIGN.md §10.6.1). al_stdout_line stages an
+ * output record in the same buffer, under the same budget and prefix rule, as a
+ * log record; al_platform_log_flush writes it, in issue order, as its bytes
+ * followed by "\n" to this descriptor (default STDOUT_FILENO) with write(2),
+ * ignoring failures. Set it before starting cells or while quiescent. */
+void al_platform_set_output_fd(int fd);
+
 /* Clock. al_clock_now_ns returns a process-wide published reading of
  * CLOCK_MONOTONIC (a lock-free load, never a system call or a trap). This
  * publishes and returns the calling thread's sample; a later sample from

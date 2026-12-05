@@ -2462,6 +2462,54 @@ static void test_private_image(void)
     stop(&l);
 }
 
+/* Run-once programs (DESIGN.md §10.6.1): a descriptor without step is accepted only as the
+ * initial program; its init runs once, the output reaches the output descriptor, and the host
+ * requests exit 0 without a tick. Pausing, a missing grant and a patch candidate are refused. */
+static void test_run_once(void)
+{
+    int out[2];
+    CHECK(pipe(out) == 0 && fcntl(out[0], F_SETFL, O_NONBLOCK) == 0);
+    al_platform_set_output_fd(out[1]);
+    live_host_t l = start_default("cell_run_once");
+    al_host_t *h = l.h;
+    int status = -1;
+    CHECK(al_host_run_once(h) && al_host_should_exit(h, &status) && status == 0);
+    char line[32];
+    CHECK(read(out[0], line, sizeof line) == 9 && memcmp(line, "run once\n", 9) == 0);
+    al_host_tick(h); /* never runs a step */
+    CHECK(al_host_tick_count(h) == 0 && read(out[0], line, sizeof line) < 0);
+    al_host_error_t err;
+    al_host_error_init(&err);
+    CHECK(al_host_finalize(h, &err));
+    stop(&l);
+    al_platform_set_output_fd(STDOUT_FILENO);
+    CHECK(close(out[0]) == 0 && close(out[1]) == 0);
+
+    al_host_config_t cfg;
+    config(&cfg);
+    cfg.start_paused = true;
+    reply_t r = create_fails(&cfg, "cell_run_once");
+    EXPECT(r, is_str(&r, "error.code", "E_USAGE"));
+    drop(&r);
+    config(&cfg);
+    cfg.grants_set = true; /* no grants: stdout is not ambient */
+    r = create_fails(&cfg, "cell_run_once");
+    EXPECT(r, is_str(&r, "error.code", "E_CAP_NOT_GRANTED"));
+    drop(&r);
+
+    l = start_default("cell_counter_v1");
+    h = l.h;
+    CHECK(!al_host_run_once(h));
+    ticks(h, 1);
+    char *before = state_text(h);
+    r = patch(h, "cell_run_once", H64("a1a1a1a1"), IR_C1, "\"grant\":[\"stdout\"]");
+    expect_error(&r, "E_LOAD_FAILED");
+    drop(&r);
+    expect_untouched(h, before, 1, 0);
+    free(before);
+    stop(&l);
+}
+
 /* swap.load-gates and swap.import-gates (§7.3) */
 static void test_load_import_gates(void)
 {
@@ -3801,7 +3849,7 @@ static void *cell_main(void *arg)
         {"snapshot_rollback_oom", test_snapshot_rollback_oom},
         {"dt_nominal_gap", test_dt_nominal_gap}, {"tick_timeout", test_tick_timeout},
         {"step_timing", test_step_timing}, {"park_spin_state", test_park_spin_state},
-        {"cell_stack", test_cell_stack}, {"log_boundary", test_log_boundary},
+        {"cell_stack", test_cell_stack}, {"log_boundary", test_log_boundary}, {"run_once", test_run_once},
         /* A native signal taints the process: the tests that raise one come last. */
         {"forced_signals", test_forced_signals}, /* first: asserts the process is not yet tainted */
         {"invalid_state", test_invalid_state},

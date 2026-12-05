@@ -56,6 +56,18 @@ fn input(ctx: &mut Ctx, path: &str) -> Result<(PathBuf, Value, Option<Scratch>),
     build_input(&pipeline::check_file(ctx, path)?)
 }
 
+/// A source program with a main block runs once (DESIGN.md §10.6.1): it has nothing to detach,
+/// pause or store, and it may run longer than the ready timeout before its ready line.
+fn refuse_run_once_flags(args: &Args) -> Result<(), Failure> {
+    for flag in ["--detach", "--paused", "--store", "--restore"] {
+        if args.has(flag) || args.ordered.iter().any(|(name, _)| name == flag) {
+            return Err(Failure::new(EXIT_USAGE, "E_USAGE", format!("{flag} does not apply to a run-once program (top-level statements)"),
+                json!({"flag": flag, "run_once": true})));
+        }
+    }
+    Ok(())
+}
+
 fn build_input(ir: &al_ir::ProgramIr) -> Result<(PathBuf, Value, Option<Scratch>), Failure> {
     let scratch = Scratch::new("run")?;
     let report = pipeline::build(ir, &scratch.0)?;
@@ -72,12 +84,17 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
         Some(opts) if store::is_cell_name_target(target) => Some(store::stored_cell_dir(target, opts, COMMAND.spec.usage)?),
         _ => None,
     };
-    let project = pipeline::is_project(target).then(|| pipeline::check_file(ctx, target)).transpose()?;
+    // Check a source program before looking up the host, so a run-once program is known early.
+    let p = Path::new(target.as_str());
+    let source = (stored.is_none() && (pipeline::is_project(target) || (!p.is_dir() && !target.ends_with(".so"))))
+        .then(|| pipeline::check_file(ctx, target)).transpose()?;
+    let run_once = source.as_ref().is_some_and(|ir| al_ir::is_run_once(&ir.ast));
+    if run_once { refuse_run_once_flags(args)?; }
     let host = launcher::find_host()?;
     let (so, facts, scratch) = match &stored {
         Some(_) => (None, json!({}), None),
         None => {
-            let (so, facts, scratch) = match &project {
+            let (so, facts, scratch) = match &source {
                 Some(ir) => build_input(ir)?,
                 None => input(ctx, target)?,
             };
@@ -97,7 +114,8 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
         if let Some(v) = value { host_args.push(v.clone()); }
     }
     let dir = runtime_dir(ctx);
-    let launch = Launch { host: host.clone(), so: so.as_deref(), host_args, runtime_dir: dir.clone(), detach: args.has("--detach"), json: ctx.json };
+    let launch = Launch { host: host.clone(), so: so.as_deref(), host_args, runtime_dir: dir.clone(), detach: args.has("--detach"), json: ctx.json,
+        ready_timeout: (!run_once).then_some(launcher::READY_TIMEOUT) };
     let base = |ready: &launcher::Ready| {
         let mut v = facts.clone();
         if !v.is_object() { v = json!({}); }
@@ -107,6 +125,7 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
         v["id"] = json!(format!("{}-{}", ready.cell_name, ready.pid));
         v["runtime_dir"] = json!(dir);
         v["host"] = json!(host);
+        if ready.run_once { v["run_once"] = json!(true); }
         if store_opts.is_some() { v["store_dir"] = json!(store_dir); }
         if let Some(s) = &ready.store { v["store"] = s.clone(); }
         v
@@ -127,13 +146,15 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     let mut scratch = scratch;
     let (ready, status) = launcher::foreground(&launch, |ready| {
         scratch.take();
-        if !json_mode {
+        if !json_mode && !ready.run_once {
             eprintln!("agentlang: {}-{} running (socket {}); Ctrl-C stops it", ready.cell_name, ready.pid, ready.socket);
         }
     })?;
     let mut result = base(&ready);
     result["detached"] = json!(false);
     result["exit_status"] = json!(status.code());
-    let human = format!("{}-{} exited with status {}", ready.cell_name, ready.pid, status.code().unwrap_or(0));
+    // A run-once program's stdout is its own output only (§10.6.1).
+    let human = if ready.run_once { String::new() }
+        else { format!("{}-{} exited with status {}", ready.cell_name, ready.pid, status.code().unwrap_or(0)) };
     Ok(Success::with_human(result, human))
 }

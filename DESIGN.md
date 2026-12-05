@@ -261,7 +261,8 @@ To stop a `step` that does not return, the host raises `TRAP_INTERRUPT` / `TRAP_
 
 #### Syntax
 ```ebnf
-program        := item* EOF ;
+program        := (item | main_block)* EOF ;   (* main_block: §10.6.1 *)
+main_block     := stmt+ ;
 item           := struct_decl | enum_decl | cell_decl | fn_decl | extern_decl | patch_decl ;
 
 struct_decl    := "struct" IDENT "{" (field ("," field)* ","?)? "}" ;
@@ -451,6 +452,7 @@ Ownership rules for `Owned` values (v0.1: arenas and aggregates containing them)
 | `unwrap_or(o, d)` | `-> T` | |
 | `wrapping_add(a, b)`, `wrapping_sub`, `wrapping_mul` | integer `T` | modular arithmetic, never traps |
 | `swap(inout p, inout q)` | `-> void` | exchanges two disjoint places of the same type, `Owned` included |
+| `println(s)` | `str -> void` | writes `s` and one line feed to standard output; requires capability `stdout` (§10.6.1) |
 | `cast<T>(e)`, `truncate<T>(e)` | `-> T` | §4.8 |
 
 ### 4.8 Defined Behavior: Every Operation Yields a Value or a Trap
@@ -1113,6 +1115,7 @@ agentlang-host [<cell.so>]                      (the cell may be omitted with --
     [--snapshots 1] [--mem-limit BYTES] [--request-timeout-ms 5000]
     [--paused] [--store [DIR]] [--restore] [--checkpoint-every N]      (DIR is the cell's store directory itself)
     [--expect-cell NAME]                        (with --store and no cell: the stored head must be cell NAME, §7.8)
+    [--stdout-fd N]                             (program output descriptor, default 1, §10.6.1)
 agentlang-host --print-platform
 ```
 
@@ -1129,7 +1132,7 @@ Positions are 1-based; columns count Unicode scalar values. Trap names appear in
 | Lexer | `E_LEX_UNEXPECTED_CHAR`, `E_LEX_INVALID_UTF8`, `E_LEX_UNTERMINATED_STRING`, `E_LEX_BAD_ESCAPE`, `E_LEX_BAD_NUMBER`, `E_LEX_BAD_HASH`, `E_LEX_BLOCK_COMMENT` (`/* */` does not exist) |
 | Parser | `E_PARSE_UNEXPECTED_TOKEN` (generic, with the expected tokens), `E_PARSE_TOO_DEEP`, `E_PARSE_EXPR_STMT`, `E_PARSE_CHAINED_COMPARISON`, `E_PARSE_STRUCT_LITERAL_IN_COND`, `E_PARSE_MISSING_RETURN_TYPE` (`-> void` is mandatory), `E_PARSE_LET_NEEDS_INIT`, `E_PARSE_NO_INCREMENT` (`x++`), `E_PARSE_TAIL_EXPR` (a block's last expression without `return`), `E_PARSE_CELL_MEMBER_SEP` (`,` instead of `;`), `E_NO_REFERENCE_TYPES` (`&T`, `&mut T`, `*T`, `&x` arguments), `E_NO_UPDATE_POINT_STMT`, `E_FILE_KIND` (a file is either a program or exactly one `patch`) |
 | Declarations (`al-ir`) | `E_UNKNOWN_TYPE`, `E_DUPLICATE_DEF`, `E_EMPTY_STRUCT`, `E_ARRAY_LEN_ZERO`, `E_OPTION_ELEM_NOT_COPY`, `E_STR_NOT_STORABLE`, `E_TARGET_UNSUPPORTED` |
-| Types (`al-check`) | `E_TYPE_MISMATCH`, `E_TYPE_ANNOTATION_NEEDED`, `E_CAST_INVALID`, `E_UNKNOWN_NAME`, `E_UNKNOWN_VARIANT`, `E_DUPLICATE_FIELD`, `E_ARG_COUNT`, `E_ARG_MODE_MISMATCH`, `E_MATCH_DUPLICATE_ARM`, `E_BREAK_OUTSIDE_LOOP`, `E_DIV_ZERO_CONST`, `E_INDEX_OOB_CONST`, `E_CELL_COUNT`, `E_HOOK_SIG`, `E_MIGRATE_ONLY_SYNTAX`, `E_NOT_COPY` (a by-value use of an `Owned` type where `move` cannot apply) |
+| Types (`al-check`) | `E_TYPE_MISMATCH`, `E_TYPE_ANNOTATION_NEEDED`, `E_CAST_INVALID`, `E_UNKNOWN_NAME`, `E_UNKNOWN_VARIANT`, `E_DUPLICATE_FIELD`, `E_ARG_COUNT`, `E_ARG_MODE_MISMATCH`, `E_MATCH_DUPLICATE_ARM`, `E_BREAK_OUTSIDE_LOOP`, `E_DIV_ZERO_CONST`, `E_INDEX_OOB_CONST`, `E_CELL_COUNT`, `E_HOOK_SIG`, `E_MIGRATE_ONLY_SYNTAX`, `E_NOT_COPY` (a by-value use of an `Owned` type where `move` cannot apply), `E_MAIN_SPLIT` (a declaration, or a project member boundary, between two runs of top-level statements, §10.6.1) |
 | Ownership | `E_MOVE_REQUIRED` (an `Owned` place used as a value without `move`) |
 | Mutability | `E_MUTATE_IN` covers every write or `inout` borrow through something immutable, including assignment to an immutable `let` |
 | Units and tools | `E_UNIT_STALE_BASE`, `E_EVAL_RESULT_NOT_COPY`, `E_CALL_ARG`, `E_CALL_ARG_UNSUPPORTED`, `E_APPLY_BASE_REQUIRED`, `E_APPLY_MIGRATE_FILE`, `E_APPLY_UNREPRESENTABLE`, `E_CC_FAILED`, `E_INTERNAL`, `E_USAGE` |
@@ -1156,6 +1159,7 @@ Each compiler crate publishes its codes in a table (code, title, explanation, mi
 | `al_clock_now_ns() -> u64` (monotonic) | `clock` |
 | `al_log_str(in str)`, `al_log_i64(i64)`, `al_log_f64(f64)` | `log` |
 | `al_sqrt_f32 / f64`, `al_floor_f32 / f64`, `al_ceil_f32 / f64` | none (pure, exactly rounded) |
+| `al_stdout_line(in str)` (the lowering of `println`, §10.6.1) | `stdout` |
 
 **Log delivery.** A log import never calls the external sink on the cell stack: the sink formats and writes (stdio, or a replaceable callback), which has no native stack bound (§7.4, A28). Each call instead appends one record to a fixed 64 KiB staging buffer of the executing cell thread. A record costs 5 bytes plus its payload (the string's bytes, or 8 for a number) and is committed atomically with respect to a trap or a tier-2 landing: an interrupted call leaves no partial record. The host delivers the staged records after **every** guarded activation (`init`, `step`, `migrate`, invariant checks, `destroy`, `eval` / `exec` units), on return, trap, timeout and native signal alike, and before it acts on the outcome (history entry, park, rollback, reply). Then the buffer is empty for the next activation.
 
@@ -1426,6 +1430,22 @@ The core runtime retains its zero-dependency C17 contract. Linux adapters may us
 
 The first ready task delivers the one-line program. Each later ticket must name a runnable example or comparison, the files it owns and a verification command. A new platform, approval service or VM recovery experiment cannot displace these outcomes. A 1.0 release requires the final qualification ticket, with working applications, verified live edits and measurements within the published budgets.
 
+#### 10.6.1 First program: the main block (A61)
+
+**Surface.** Top-level statements form the program's *main block* (`main_block` in §4.5): `println("Hello, world!");` alone is a complete program. A program has at most one main block; its statements are contiguous, and a declaration or project member boundary followed by more top-level statements is `E_MAIN_SPLIT` at the first statement of the second run. A program with a main block declares no `cell` (`E_CELL_COUNT`, `expected: 0`); a program with neither remains `E_CELL_COUNT`. A patch file contains no top-level statement (`E_FILE_KIND`). Struct, enum, function and extern declarations may precede or follow the main block. The block is checked as the body of a function without parameters that returns `void`: the existing statement, binding, ownership, evaluation-order, trap and frame rules apply, `return;` ends it, and its bindings are not visible inside functions.
+
+**`println(s)`.** A reserved built-in with one by-value argument of type `str`, written without a marker; in 1.0 a `str` value is a string literal. It returns `void` and writes the UTF-8 bytes of `s`, then one LF, to the program's standard output. It is an effect with capability `stdout`: a function that calls it declares `caps [stdout]` (`E_CAP_MISSING` with the usual fix otherwise); invariants, migrations and `eval` units reject it with their impurity codes; an `exec` unit needs `stdout` in the cell's ceiling. `println` lowers to the platform import `al_stdout_line(in str) caps [stdout] -> void` (§8.5). The manifest lists that import whenever a program calls `println`; an explicit `extern` of the same import is still accepted.
+
+**Effects and canonical lowering.** The main block has no `caps` clause. Its requested capabilities are exactly the union of the capabilities of the effectful calls written directly in it: `println` contributes `stdout`, a user function its declared `caps`, an import its capability. A callee's own effects are already bounded by its declaration. In `ir/v1` the main block is one item, `{"main": <block>}`, at its source position (an additive item tag); expression preorder follows item order and the canonical source is the block as formatted, without an implicit declaration. The compiler lowers a program with a main block to a **run-once program**: an implicit cell named `main` whose manifest `caps` are the inferred set, whose state is a placeholder `bool` (`false`, no invariants), whose `init` hook runs the main block, and which has no `step` or `destroy` (descriptor `step == NULL`, ABI 1). The `ir_hash` covers the main block and therefore determines the inferred capabilities.
+
+**Grant.** The standalone default grant is the requested ceiling (§8.5), so a local launch grants `stdout` exactly to a program that prints. Nothing writes to standard output without that capability; `--grant ''` refuses the program at gate 2 with `E_CAP_NOT_GRANTED` before any statement runs.
+
+**Running once.** The host accepts `step == NULL` only for the initial program; a patch candidate without `step` remains `E_LOAD_FAILED`, and a host older than this amendment refuses such a bundle the same way. The host runs `init` under its guard, delivers the staged output, shuts down in order without a tick and exits 0. Its ready line, printed after `init`, adds `"run_once": true`. A trap or deadline in the main block is `E_INIT_FAILED` with `details.fault` (host exit 1, `agentlang run` exit 4); output staged before the trap is still delivered. `--store`, `--restore` and `--paused` are `E_USAGE` for a run-once program. `agentlang run` refuses `--detach` for a source program with a main block (`E_USAGE`) and waits for it without the 60-second ready timeout. Cells keep their lifecycle, including `println` from a hook or entry.
+
+**Routing.** `al_stdout_line` stages one record in the activation's buffer under the rules of §8.5 *Log delivery*: the same 64 KiB budget, atomic records, delivery after every guarded activation in issue order together with log records, and the gap-free prefix rule. The one drop notice counts both kinds and goes to the log sink. The host writes each output record as its bytes followed by LF to its **output descriptor**: standard output, or the descriptor named by `agentlang-host --stdout-fd N`; a write failure, including a closed pipe, is ignored. `agentlang run` always passes a descriptor: in text mode its own standard output, in JSON mode its standard error, and with `--detach` the launch log. JSON mode therefore leaves exactly one envelope on stdout (§8.3). In text mode a successful run-once program adds nothing else to stdout; the CLI's own messages go to stderr. Binary-safe streams, stdin, partial writes and per-stream errors are specified by the streams task, not here.
+
+**Admission (§2.3).** (1–2) No allocation mechanism, borrow or update point: the block runs inside the initial activation. (3) One canonical IR item; the placeholder state has a reflected scalar layout. (4) Output is the explicit `stdout` capability resolved through the import table. (5–6) Registered diagnostics and existing traps. (7) No new nondeterminism; output, like a log line or a sent byte, cannot be retracted by a memory rollback.
+
 ### Constraints retained for future multi-cell and desktop designs
 
 - **Nothing may assume one cell per process.** Context passing instead of globals, per-instance allocation domains, and per-instance guards exist for this reason.
@@ -1502,3 +1522,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A58 | Admit disk-backed guest cold-restart qualification only (§10.5). | The published process-restart tests retain a tmpfs; they cannot establish recovery after loss of the guest kernel. No durability or platform guarantee is widened before the gate passes. |
 | A59 | Set the 1.0 product and active queue to a general-purpose, live-editable Linux language (§§1, 2.3, 10.6). Admit the application outcomes, short local program form, library and optional provider work, comparison and performance gates (comparison requirement superseded by A60). | v0.6 qualified managed disk recovery while a local program still lacked storable text, file access and network I/O. Application capability now determines release order. |
 | A60 | Define Linux 1.0 by the applications people can build and change while running (§§1, 10.6). Evaluate performance on those applications and retain verified metaprogramming and interactive recovery for concrete authoring needs. | A59 turned an example of application reach into a requirement to reproduce another language’s facilities. The CLI, game and server exercise reusable user-space capabilities directly. |
+| A61 | Admit the main block, the `println` built-in, the `stdout` capability, run-once programs and the host output descriptor (§§4.5, 4.7, 8.3, 8.4, 8.5, 10.6.1). | The first 1.0 workload is a one-line program. It needs a short program form, console output with an explicit grant and a defined output channel that does not mix with the CLI's JSON envelope, while existing cells keep their lifecycle. |

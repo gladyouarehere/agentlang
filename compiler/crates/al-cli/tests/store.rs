@@ -270,7 +270,8 @@ fn run_passes_the_store_to_the_host() {
     std::fs::write(stored.join("journal.ndjson"), "").unwrap();
     let v = t.json_env(&["run", "counter", "--store", "stored", "--restore", "--checkpoint-every", "5", "--paused", "--detach"], &env, 0);
     assert_eq!(recorded(&record), [format!("--store={}", stored.display()), "--expect-cell".into(), "counter".into(),
-        "--restore".into(), "--checkpoint-every".into(), "5".into(), "--paused".into(), "--socket-dir".into(), rt.clone()]);
+        "--restore".into(), "--checkpoint-every".into(), "5".into(), "--paused".into(), "--stdout-fd".into(), "2".into(),
+        "--socket-dir".into(), rt.clone()]);
     assert_eq!(v["result"]["store"], json!({"dir": "/the/store", "gen": 3, "tick": 42}), "{v}");
     assert_eq!(v["result"]["store_dir"], json!(stored), "{v}");
     assert_eq!(v["result"]["detached"], json!(true));
@@ -280,7 +281,7 @@ fn run_passes_the_store_to_the_host() {
     std::fs::write(default.join("journal.ndjson"), "").unwrap();
     let v = t.json_env(&["run", "counter", "--store"], &env, 0);
     assert_eq!(recorded(&record), [format!("--store={}", default.display()), "--expect-cell".into(), "counter".into(),
-        "--socket-dir".into(), rt.clone()]);
+        "--stdout-fd".into(), "3".into(), "--socket-dir".into(), rt.clone()]);
     assert_eq!(v["result"]["detached"], json!(false));
     assert_eq!(v["result"]["store"]["gen"], json!(3), "{v}");
     // Human output of a detached run names the store.
@@ -299,7 +300,7 @@ fn run_passes_the_store_to_the_host() {
     t.json_env(&["run", counter, "--store", "--detach"], &env, 0);
     let argv = recorded(&record);
     assert!(argv[0].ends_with(".so"), "{argv:?}");
-    assert_eq!(argv[1..], [format!("--store={}", default.display()), "--socket-dir".into(), rt.clone()]);
+    assert_eq!(argv[1..], [format!("--store={}", default.display()), "--stdout-fd".into(), "2".into(), "--socket-dir".into(), rt.clone()]);
     // An explicit relative directory is made absolute against the working directory.
     let v = t.json_env(&["run", counter, "--store", "rel/dir", "--detach"], &env, 0);
     assert_eq!(recorded(&record)[1], format!("--store={}", t.path("rel/dir").display()));
@@ -311,7 +312,7 @@ fn run_passes_the_store_to_the_host() {
     let so = std::fs::read_dir(&bundle).unwrap().filter_map(|e| e.ok()).map(|e| e.path())
         .find(|p| p.extension().is_some_and(|x| x == "so")).unwrap();
     let v = t.json_env(&["run", so.to_str().unwrap(), "--store", "--detach"], &env, 0);
-    assert_eq!(recorded(&record)[1..], ["--store".to_string(), "--socket-dir".into(), rt.clone()]);
+    assert_eq!(recorded(&record)[1..], ["--store".to_string(), "--stdout-fd".into(), "2".into(), "--socket-dir".into(), rt.clone()]);
     assert_eq!(v["result"]["store_dir"], Value::Null, "{v}");
     // A bundle directory: the cell name comes from its manifest; `--store` before it stays bare.
     t.json_env(&["run", "--store", bundle.to_str().unwrap(), "--detach"], &env, 0);
@@ -336,7 +337,7 @@ fn run_forwards_all_host_options_in_both_dt_modes() {
         t.json_env(&args, &[("AGENTLANG_HOST", host.to_str().unwrap())], 0);
         let mut expected = vec![store_arg.as_str(), "--expect-cell", "counter"];
         expected.extend(flags);
-        expected.extend(["--socket-dir", sockets.to_str().unwrap()]);
+        expected.extend(["--stdout-fd", "3", "--socket-dir", sockets.to_str().unwrap()]);
         assert_eq!(recorded(&record), expected, "--dt {dt}");
     }
 }

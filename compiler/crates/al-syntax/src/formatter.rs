@@ -181,6 +181,17 @@ impl<'a> Formatter<'a> {
                     if i != 0 {
                         self.line();
                     }
+                    if let ItemKind::Main(block) = &item.kind {
+                        // Top-level statements at column 1, one per line (DESIGN.md §10.6.1).
+                        self.comments(&item.trivia.leading);
+                        self.mark(item, SpanKind::Item, |f| f.mark(block, SpanKind::Block, |f| {
+                            for stmt in &block.kind {
+                                f.decorated(stmt, SpanKind::Statement, "", |f| f.stmt(stmt));
+                            }
+                            f.comments(&block.trivia.end);
+                        }));
+                        continue;
+                    }
                     self.decorated(item, SpanKind::Item, "", |f| match &item.kind {
                         ItemKind::Struct(decl) => f.struct_decl(decl, &item.trivia.end),
                         ItemKind::Enum(decl) => f.enum_decl(decl, &item.trivia.end),
@@ -196,6 +207,7 @@ impl<'a> Formatter<'a> {
                         }
                         ItemKind::Function(function) => f.function(function),
                         ItemKind::Extern(decl) => f.extern_decl(decl),
+                        ItemKind::Main(_) => {}
                     });
                 }
             }

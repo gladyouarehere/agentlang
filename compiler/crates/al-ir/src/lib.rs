@@ -4,6 +4,7 @@ mod layout;
 mod lower;
 mod manifest;
 mod migrate;
+mod run_once;
 mod walk;
 mod wire;
 
@@ -13,6 +14,7 @@ pub use layout::{ArrayCountError, FieldLayout, TypeLayout, TypeTable, array_coun
 pub use lower::{FrameSlot, lower, qname, signature, type_name};
 pub use manifest::*;
 pub use migrate::{MigrateFn, lower_migrate};
+pub use run_once::*;
 pub use walk::{visit_block_exprs, visit_exprs};
 use al_syntax::{Diagnostic, FileKind, ItemKind, Program, Span, SpanMap, diag::{DiagCodeInfo, Severity}};
 use std::{collections::{BTreeMap, BTreeSet}, fmt::Write};
