@@ -1,5 +1,59 @@
 # Release verification
 
+## v0.4.0 release — qualified
+
+**Decision: v0.4.0 is release-qualified on the x86-64 Linux/glibc profile below, for the fixed-array extent contract of [`DESIGN.md` §10.3](../../DESIGN.md#103-v04-fixed-array-extents) (A53) only.** Every check ran on candidate `7617a71f77a2003930d0b85989319f9cfb00bc86` in a clean linked worktree; `git status --porcelain` was empty before and after the gates. The later commit that adds this record changes only documentation. Product version 0.4.0 (`compiler/Cargo.toml`, `compiler/Cargo.lock`, `bench/latency/Cargo.lock`, set on the candidate before testing); runtime ABI remains 1; managed wire remains 2; checkpoint layout unchanged. No new target, latency or language claim beyond `p.len` and `[e; _]`.
+
+**Prerequisites.** All 6 v0.4 predecessors of this decision are `done`, and every integration commit named in their closing notes is an ancestor of the candidate: old-writer control `19852d4` (tk-3d5f50), `.len` places `a80cc61`/`f847c44` (tk-a72367), contextual repeat `5920532`/`e690bd4` (tk-889cf2), single-extent FIFO and oracle `b8c4bc6` (tk-28a925), standalone upgrade and resize `16ea8af` (tk-9e0f82), two-UID resize `6eef6fe`/`00d61bc` (tk-272fbd). Release base: `main` at `56ccd5b29b75`.
+
+**Platform.** Unchanged from v0.3.0: Linux 7.2.15 x86-64, Intel Core Ultra 7 255H (16 logical CPUs), glibc 2.44, GCC 16.2.1, Clang 23.1.3, Rust/Cargo 1.100.1, Python 3.14.8, bubblewrap 0.13.1, util-linux 2.42.4. **Principals:** operator UID 1000, agent UID 100000 (first subordinate UID, logged by the launcher and by the `array_extents` scenario), mapped through the setcap `newuidmap`/`newgidmap` helpers from a session with `NoNewPrivs: 0`. **Executables** (SHA-256 prefix): debug CLI `f3d8db3fef47`, release CLI `ced3cbf6f198`, production host `ecbf384d6253`, ASan/UBSan host `22d7f476a71f`. **Frozen baseline:** v0.3.0 tools rebuilt offline from `fa021db2da86` (tree `e7a2ef48b74c`, 1,161 source files verified): CLI `29691298206a…`, host `ecbf384d6253…`. The candidate's production host is byte-identical to the v0.3.0 host: v0.4 changed no runtime code.
+
+**The one-literal change.** [`examples/work-queue/with-extents/`](../../examples/work-queue/with-extents/) declares `items: [i64; 4]` once; operations and invariants read `q.items.len`, `init` returns `QueueState { items: [0; _], … }`. Growing the queue edits exactly that line in `types.al` (`tests/projects/work_queue/extents/four.al` and `eight.al` differ in line 7 only). [`migrate_capacity.al`](../../examples/work-queue/with-extents/migrate_capacity.al) builds `next` with `[0; _]` (new extent) and reads `old.items[(old.head + i) % old.items.len]` (old extent).
+
+| Program | `ir_hash` | `QueueState` hash | Size |
+|---|---|---|---:|
+| v0.3.0 seed `tests/projects/work_queue/expected.al` (checked by the candidate) | `6cfe4fec…` (unchanged) | `8fe98006…` | 56 |
+| v0.4 four-slot spelling `extents/four.al` | `36315656…` | `8fe98006…` (same schema) | 56 |
+| v0.4 eight-slot resize `extents/eight.al` | `3cfb8764…` | `37ebd1f0…` (changed) | 88 |
+
+| Check on the candidate | Observed result |
+|---|---|
+| `make test-array-extents` (default production host) | 14 of 14 `PASS` lines, no skip, report `v04-array-extents-standalone`. `v03_control` (the frozen v0.3.0 control passes with this candidate); `old_store` (v0.3.0 writes gen 2, wrapped queue `[55, 66, 0, 44]` head 3, checkpoint); `reopen_v03_store` (candidate reader restores it); `adopt_same_layout` (gen 3 at `36315656…` keeps state hash `8fe98006…` and state); `resize_without_migration` `E_MIGRATE_UNDERIVABLE` and `resize_wrong_source_hash` `E_PATCH_HASH_MISMATCH`, nothing sent, journal byte-identical; `resize_trapping_migration` `E_MIGRATION_TRAP`/`TRAP_INDEX_OOB` and `resize_failed_probation` `E_PROBATION_TRAP` (gen 4 rolled back), gen 3 and state kept; `resize_success` gen 3 → 5, `8fe98006…` → `37ebd1f0…`, `[55, 66, -7, 44]` head 3 → `[44, 55, 66, -7, …]` head 0; `snapshot_rollback` (gen 6 restores the pre-resize snapshot, resized again at gen 7); `fill_drain_reuse` (eighth job accepted, ninth refused, freed slots reused); `checkpoint_restart` (`kill -9`, restore, FIFO order); inputs unchanged. Observed host `exe` and euid 1000 match the selected binary. |
+| `AGENTLANG_HOST=runtime/build/asan/agentlang-host make test-array-extents` | Same 14 of 14 with the ASan/UBSan host. |
+| `make test-projects`, then with the ASan/UBSan host | 9 of 9 `PASS` lines in each profile, no skip; the v0.3 FIFO oracle (`ir_hash 6cfe4fec…`, `malformed_member` at `queue/operations.al:21:73`, bytes 791..803) is unchanged. |
+| `make test-managed` (default production host) | `ok: true`, **257 checks passed**, 0 skipped; scenarios `boundary`, `limits`, `recovery`, `projects`, `array_extents`. The 43 `array extents` checks: distinct unprivileged UIDs; frozen v0.3 seed bootstrapped without grants; the agent derives the same-layout adoption and then the resize offline from saved `source` replies; manifest, workspace and migration paths sent as patch text are refused with no read; resize without migration refused offline; stale `commit_id` with the current `ir_hash` refused with head, grants, state and journals unchanged; trapping migration rolled back with a failed receipt; resize committed once across disconnect; wrapped `[44, 55, 66]` with 1 of 4 free becomes 5 of 8 free, reflected `[i64; 8]`; no capability to approve; live source keeps `.len` and `[0; _]`; durable reopen. |
+| `AGENTLANG_HOST=runtime/build/asan/agentlang-host make test-managed` | `ok: true`, **257 checks passed**, 0 skipped, same five scenarios. |
+| `examples/managed-counter/run.sh` | Exit 0, `Demo complete`; operator host UID 1000, agent host UID 100000. |
+| `make test` | 451 Cargo tests passed, 0 failed, 0 ignored, no `skipped:` note (59 result groups); standalone E2E `8 passed, 0 failed, 0 skipped`; patch-queue model 4,202 states; 11 benchmark report tests; quick benchmark completed. |
+| `make asan` | Passed; sanitizer host profile qualified; standalone E2E with that host 8/8, 0 skipped. |
+| `make -C runtime check-compilers` | Passed; GCC and Clang production host profiles qualified. |
+| Standalone foreign-UID case | `rpc: foreign_uid ok` without a `SKIP` line for `build`, `build/asan`, `build/gcc` and `build/clang`, in the user namespace shown in the [v0.2.0 record](#v020-release--qualified). The non-root runtime suites skip it, as before. |
+| `python3 -B tests/verification/check_evidence.py` | 576 references checked, 0 unresolved; 99 planned keys, 0 mismatches; 139 `E_`, 4 `W_`, 15 `TRAP_` names, none without a test mention. |
+
+The normal run (`make test`, `make test-projects`, `make test-array-extents`, `make test-managed`) and the sanitized run (`make asan` and the three `AGENTLANG_HOST=runtime/build/asan/agentlang-host` gates) are recorded separately above. The flaky `recovery.checkpoint_lag` case reported in tk-880976 passed in both managed runs; it is tracked there, not closed by this run.
+
+### v0.4.0 authoring cost
+
+[`bench/project_authoring.py`](../../bench/project_authoring.py) on the candidate's release CLI, run alone after all gates, same machine and method as the [v0.3 measurement](#local-project-authoring-cost) (21 fresh processes per case after one warm-up; the v0.3 FIFO and its documented edit). Other agents' work was running on the machine: one-minute load 4.50 before and 4.30 after the run.
+
+| Command on the FIFO | Median (ms) | p95 (ms) |
+|---|---:|---:|
+| `check` one file | 2.13 | 2.70 |
+| `check` three-member project | 2.08 | 2.72 |
+| `pack` project | 2.02 | 2.56 |
+| `diff` single-file base → edited project | 5.61 | 6.92 |
+| `build` project | 98.64 | 120.36 |
+
+Not comparable with the v0.3 table as a regression measurement: the load differed and there is no latency criterion. These are not managed commit latencies or release thresholds.
+
+### Limits of the v0.4.0 qualification
+
+- **Two expressions, no constants.** `p.len` reads a fixed-array place; `[e; _]` takes its count from a concrete expected type. There are no named constants, `[T; _]` types, array views or runtime resize. Changing an extent still changes the state layout and needs a migration.
+- **Newer source needs a newer compiler.** Programs using `.len` on arrays or `[e; _]` (the `context_repeat` IR node) are rejected by a v0.3 compiler; there is no downgrade path. Old v0.3 sources, stored artifacts and checkpoints keep their identities and were read by the candidate.
+- **Evidence on one program.** The one-literal resize was shown for the FIFO work queue (four to eight slots) on one toolchain and machine. The v0.3.0 limits (one cell, one namespace, no workspace snapshot, artifact identity on one profile, unchanged managed boundary) and the §7.8 fault-injection, hardware and sandboxing limits of the [v0.2.0 record](#limits-of-this-qualification) still apply.
+
+No later release is assigned. §10.2 remains research; a v0.5 needs a demonstrated use case and an admitted amendment.
+
 ## v0.3 post-release audit
 
 Reviewed `0b70f933bb..d7a8b436ce` (19 integrated commits, all eight v0.3 tasks done) and the older single-file, bundle, migration and host-test paths they use. Fixes, regression tests and the benchmark are at `424a002ac55c83ab69cd2f1fda3b41d5d020e591`. This is a post-release audit, **not** a new product version or a qualification of v0.4. The v0.3.0 candidate and its original results remain below.

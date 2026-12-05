@@ -55,11 +55,11 @@ If a proposed feature violates any of the 10 Core Principles or touches an Expli
 
 ## Working with `agenticket`
 
-The shared ticket store is `.tickets/*.md`. The [v0.4 implementation queue](README.md#v04-implementation-queue) is assigned; [DESIGN.md §10.3](DESIGN.md#103-v04-fixed-array-extents) and §11 A53 define its scope. The [v0.3](README.md#v03-implementation-queue) and [v0.2](README.md#v02-implementation-queue) queues and the v0.1 table below are historical. The [qualification record](tests/verification/README.md) identifies what has actually shipped.
+The shared ticket store is `.tickets/*.md`. No release queue is assigned: v0.4.0 is qualified, and the next one needs an admitted amendment and tagged tickets ([DESIGN.md §10.2](DESIGN.md#102-choosing-what-follows)). The [v0.4](README.md#v04-implementation-queue), [v0.3](README.md#v03-implementation-queue) and [v0.2](README.md#v02-implementation-queue) queues and the v0.1 table below are historical. The [qualification record](tests/verification/README.md) identifies what has actually shipped.
 
 1. For the assigned release, create each implementing agent's dedicated linked worktree from the current release integration base (`origin/main`). Set `RELEASE_TAG` to the assigned release's tag and inspect or atomically claim **only ready release tasks**:
    ```sh
-   RELEASE_TAG=v0.4
+   RELEASE_TAG=v0.X   # the assigned release's tag
    agenticket list --available --type task --tag "${RELEASE_TAG:?}" --json
    agenticket claim --next --type task --tag "${RELEASE_TAG:?}" --by "$AGENT_NAME" --ttl 45m --json
    ```

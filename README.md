@@ -8,7 +8,8 @@ The long-term goal is an **agentic operating system**: one in which the composit
 
 > **Status:** v0.2.0 was qualified for **one supervised cell** on the [recorded x86-64 Linux/glibc revision and profile](tests/verification/README.md). A separate agent UID can read and submit source; only the operator can grant capabilities. Start with the [managed counter](examples/managed-counter/).
 > The standalone interface still accepts **trusted native clients**. It is not a fallback for a managed agent.
-> **v0.3.0** adds [multi-file projects](examples/work-queue/) for one cell: `pack` reproduces the single-file program and `diff` derives an ordinary source patch offline, qualified on the [same profile](tests/verification/README.md#v030-release--qualified). The [v0.3 post-release audit](tests/verification/README.md#v03-post-release-audit) and [v0.4 implementation queue](#v04-implementation-queue) are separate from that release decision.
+> **v0.3.0** adds [multi-file projects](examples/work-queue/) for one cell: `pack` reproduces the single-file program and `diff` derives an ordinary source patch offline, qualified on the [same profile](tests/verification/README.md#v030-release--qualified). The [v0.3 post-release audit](tests/verification/README.md#v03-post-release-audit) is separate from that release decision.
+> **v0.4.0** makes an array declaration its [only capacity literal](examples/work-queue/README.md#one-capacity-literal-with-extents): `p.len` reads a fixed-array place and `[e; _]` takes its count from the expected type, so the live FIFO grows from four to eight slots by editing one line plus its migration. [Qualified on the same profile](tests/verification/README.md#v040-release--qualified). No later release is assigned yet.
 
 ---
 
@@ -166,7 +167,7 @@ and the operator's is `agentlang --json operator --socket "$RUNTIME/operator.soc
 
 ## v0.4 implementation queue
 
-**Goal:** make the FIFO's array declaration its only capacity literal. An author can then grow a live four-slot queue to eight without editing its initializer, invariants, index arithmetic and old-state modulus separately. [Language, IR and compatibility contract: DESIGN.md §10.3](DESIGN.md#103-v04-fixed-array-extents). This is planned work: the qualified language is still v0.3.0. No new runtime or managed protocol version.
+**Goal:** make the FIFO's array declaration its only capacity literal. An author can then grow a live four-slot queue to eight without editing its initializer, invariants, index arithmetic and old-state modulus separately. [Language, IR and compatibility contract: DESIGN.md §10.3](DESIGN.md#103-v04-fixed-array-extents). No new runtime or managed protocol version.
 
 | Work | Prerequisites |
 |---|---|
@@ -178,7 +179,7 @@ and the operator's is `agentlang --json operator --socket "$RUNTIME/operator.soc
 | [Prove the source-only transition under two real UIDs](.tickets/tk-272fbd.md) | Old-writer control + new FIFO |
 | [Qualify one integrated v0.4.0 candidate, or record no-go](.tickets/tk-fbc78e.md) | Both live proofs |
 
-Start at `origin/main` in a dedicated linked worktree. `agenticket list --available --type task --tag v0.4 --json` lists only unclaimed tasks whose prerequisites are integrated and marked done.
+All 7 release tasks above are complete. The [qualification record](tests/verification/README.md#v040-release--qualified) names the tested revision, both host profiles, the four-/eight-slot identities and the limits.
 
 ## v0.3 implementation queue
 
