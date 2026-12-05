@@ -15,7 +15,7 @@ from launcher import CELL, Demo, DemoError, main
 
 
 def qualify():
-    report = {'ok': False, 'checks': [],
+    report = {'ok': False, 'checks': [], 'scenarios': [],
               'host': os.environ.get('AGENTLANG_HOST') or 'runtime/build/agentlang-host'}
     try:
         for stage, argv in [('build', ['make', '-s', 'build-compiler']),
@@ -24,6 +24,8 @@ def qualify():
             for line in child.stdout.splitlines():
                 if line.startswith('CHECK '):
                     report['checks'].append(line[6:])
+                elif line.startswith('SCENARIO '):
+                    report['scenarios'].append(line[9:])
             if child.returncode:
                 raise DemoError(f'{stage} ({child.returncode}): {(child.stdout + child.stderr)[-6000:]}')
         if not report['checks'] or report['checks'][-1] != 'all scenarios completed':
@@ -116,7 +118,7 @@ class Client:
 
 class Suite(Demo):
     def run_demo(self):
-        import boundary, recovery, limits, projects
+        import array_extents, boundary, recovery, limits, projects
         self.check_namespace()
         g = Client(self)
         # Failed admission must not clean up files the launcher did not create.
@@ -131,7 +133,7 @@ class Suite(Demo):
         self.provision()
         self.probe_sandbox()
         g.check('production host qualification record', Path(self.bin, 'agentlang-host.profile').stat().st_size > 0)
-        for scenario in (boundary, limits, recovery, projects):
+        for scenario in (boundary, limits, recovery, projects, array_extents):
             self.store = os.path.join(self.store_fs, scenario.__name__)
             self.cell, self.seed = CELL, os.path.join(self.op_dir, 'counter.al')
             if hasattr(scenario, 'prepare'):
@@ -139,6 +141,7 @@ class Suite(Demo):
             self.start_daemon(initial=True)
             scenario.run(g)
             self.stop_daemon()
+            print('SCENARIO ' + scenario.__name__, flush=True)
         for path in Path(self.logs).glob('*.log'):
             text = path.read_text(errors='replace')
             for marker in ('ERROR: AddressSanitizer', 'ERROR: LeakSanitizer', 'runtime error:'):

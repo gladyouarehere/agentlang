@@ -19,6 +19,25 @@ The scenarios run in order, each with a fresh store: `boundary`, `limits` and `r
 - a manifest or path sent instead of patch text;
 - reopening the store after each commit.
 
+`array_extents` covers the v0.4 one-literal resize ([DESIGN.md §10.3](../../../DESIGN.md#103-v04-fixed-array-extents), [`array_extents.py`](array_extents.py)). The operator bootstraps the frozen v0.3 program `tests/projects/work_queue/expected.al`. The agent copies `examples/work-queue/with-extents` into its own `0700` workspace and reaches the eight-slot program through ordinary patches only, each derived offline from one saved `source` reply:
+
+1. It adopts the four-slot spelling at the same layout and state type hash.
+2. It briefly replaces the step so that the live queue operations wrap a queue of distinct jobs (`[55, 66, 0, 44]`, head 3), then restores the project's step.
+3. It changes exactly `items: [i64; 4]` to `8` and supplies `migrate_capacity.al`.
+
+Expected states, FIFO orders and hashes come from the independent oracle in `tests/projects/work_queue/extents/expectations.json`. The scenario checks:
+
+- the distinct operator and agent UIDs and the selected host binary;
+- a manifest or path sent instead of patch text;
+- offline `diff` refusing the resize without a migration;
+- a stale `commit_id` whose `ir_hash` is current again;
+- a migration that traps on the wrapped ring: failed receipt, state, head and grants unchanged;
+- the resize committing directly, with no capability to approve, while the agent's stream is disconnected and the daemon is killed;
+- the receipt from a fresh delegation, the wrapped jobs in order in eight slots (reflected as `[i64; 8]`), and the eight-slot canonical source;
+- a durable reopen.
+
+The JSON report lists each completed scenario under `scenarios`.
+
 Each invocation emits one JSON report with `ok`, `host`, the names and count of passed checks, and an error on failure. Missing isolation or an unqualified host fails the gate; nothing is counted as skipped. Standalone `make test-e2e` does not run this gate.
 
 The 64 MiB **store** is a private tmpfs for these tests; it survives process restarts, not unmount or power loss. The 64 MiB **host quota** applies per allocation domain, not to total process or machine memory. Process crashes and journal publication tests are not physical power-cut tests.
