@@ -8,7 +8,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
-| [tk-d2b234](.tickets/tk-d2b234.md) | open | critical | task | Run a one-line Hello World from source |  |
 | [tk-0d4ad9](.tickets/tk-0d4ad9.md) | open | high | task | Edit a running program in a local interactive session |  |
 | [tk-18cbf9](.tickets/tk-18cbf9.md) | open | high | task | Store, build and search UTF-8 strings |  |
 | [tk-544f6c](.tickets/tk-544f6c.md) | open | high | task | Play and change a game while it runs |  |
@@ -55,6 +54,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-246e7e](.tickets/tk-246e7e.md) | done | critical | task | Distinguish committed state transitions from program hashes during restore |  |
 | [tk-db5d5d](.tickets/tk-db5d5d.md) | done | critical | task | Bound native stack consumption before freezing the entry-check ABI |  |
 | [tk-53b022](.tickets/tk-53b022.md) | done | critical | task | Admit the first runnable, pinned native-service host profile |  |
+| [tk-d2b234](.tickets/tk-d2b234.md) | done | critical | task | Run a one-line Hello World from source |  |
 | [tk-2c263f](.tickets/tk-2c263f.md) | done | high | task | &#91;P1&#93; runtime: allocation domains &#38; generational Arena (domain.c, arena.c) |  |
 | [tk-8db467](.tickets/tk-8db467.md) | done | high | task | &#91;P1&#93; al-syntax: lexer, parser, AST with trivia &#38; lossless canonical formatter |  |
 | [tk-032412](.tickets/tk-032412.md) | done | high | task | &#91;P2&#93; al-ir: typed IR, canonical JSON hashing, layout engine, manifest &#38; source rendering |  |
