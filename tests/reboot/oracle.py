@@ -412,7 +412,7 @@ def _parse_ledger(raw, where, allow_torn):
         need(match is not None, f"{where}: row {index} is not [seq,event,digest]")
         prefix = line[: match.start()]
         need(
-            sha256_hex(prefix.encode("utf-8")) == match.group(1),
+            sha256_hex((prefix + "]").encode("utf-8")) == match.group(1),
             f"{where}: row {index} digest does not cover its bytes",
         )
         try:
@@ -1112,10 +1112,13 @@ def verify(transcript, expectations=None):
                         f"{where}: the reopened root source was not the seed source",
                     )
                 else:
-                    need(
-                        text != expectations.source("seed"),
-                        f"{where}: the recovered source was reinitialized to the seed",
-                    )
+                    # A same-IR repair changes the artifact, not the program source: the merge
+                    # keeps the base source, so only a different program must explain a change.
+                    if commit["ir_hash"] != root["ir_hash"]:
+                        need(
+                            text != expectations.source("seed"),
+                            f"{where}: the recovered source was reinitialized to the seed",
+                        )
                     if commit is capability:
                         need(
                             "al_log_i64" in text,
@@ -1434,8 +1437,8 @@ def _ndjson(rows):
 
 
 def _ledger_line(index, event):
-    body = json.dumps([index, event], separators=(",", ":"), ensure_ascii=False)[:-1]
-    return body + ',"' + sha256_hex(body.encode("utf-8")) + '"]'
+    body = json.dumps([index, event], separators=(",", ":"), ensure_ascii=False)
+    return body[:-1] + ',"' + sha256_hex(body.encode("utf-8")) + '"]'
 
 
 def _commit(
@@ -2022,6 +2025,14 @@ def _self_test():
         if observation["op"] == "state" and observation["boot"] == "boot-reopen":
             observation["reply"]["value"]["marker"] = 41
     expect("reinitialized old state", transcript, "reinitialized")
+
+    # A same-IR repair head keeps the base program source (only the artifact changes).
+    transcript = copy.deepcopy(_synthetic("unclean_pending"))
+    for observation in transcript["observations"]:
+        if observation["op"] == "source" and observation["boot"] == "boot-reopen":
+            observation["reply"]["text"] = Expectations.load().source("seed")
+    verify(transcript)
+    checks += 1
 
     # Reuse of a previous boot id.
     transcript = copy.deepcopy(_synthetic("clean"))
