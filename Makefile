@@ -35,6 +35,14 @@ endif
 test-projects: all
 	sh ./tests/e2e/projects/run.sh
 
+# Standalone v0.4 fixed-array extents proof (tests/e2e/array_extents/README.md). The frozen
+# v0.3.0 tools are built offline into AGENTLANG_COMPAT_OLD on first use.
+AGENTLANG_COMPAT_OLD ?= $(CURDIR)/build/compat-v0.3.0
+.PHONY: test-array-extents
+test-array-extents: all
+	@test -f '$(AGENTLANG_COMPAT_OLD)/provenance.json' || python3 -B tests/projects/work_queue/compat/run.py prepare --old '$(AGENTLANG_COMPAT_OLD)'
+	AGENTLANG_COMPAT_OLD='$(AGENTLANG_COMPAT_OLD)' python3 -B tests/e2e/array_extents/run.py
+
 .PHONY: test-managed
 test-managed:
 	@command -v python3 >/dev/null || { echo '{"ok":false,"error":"python3 required"}'; exit 1; }

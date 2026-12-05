@@ -9,7 +9,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
 | [tk-272fbd](.tickets/tk-272fbd.md) | in_progress | high | task | Prove a source-only fixed-array migration under two distinct UIDs | claude until 2026-12-05T06:39:26Z |
-| [tk-9e0f82](.tickets/tk-9e0f82.md) | open | high | task | Prove a v0.3 store upgrade and one-literal FIFO resize in a live cell |  |
 | [tk-fbc78e](.tickets/tk-fbc78e.md) | open | high | task | Qualify v0.4.0 fixed-array extents on one integrated revision or record no-go |  |
 
 ## Closed tickets
@@ -114,6 +113,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-889cf2](.tickets/tk-889cf2.md) | done | high | task | Infer fixed-array repeat counts from a concrete expected type |  |
 | [tk-a72367](.tickets/tk-a72367.md) | done | high | task | Expose fixed-array extent as a checked read-only place projection |  |
 | [tk-28a925](.tickets/tk-28a925.md) | done | high | task | Publish the one-extent work queue and an independent resize oracle |  |
+| [tk-9e0f82](.tickets/tk-9e0f82.md) | done | high | task | Prove a v0.3 store upgrade and one-literal FIFO resize in a live cell |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
