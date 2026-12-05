@@ -179,9 +179,9 @@ For this edit, `added_caps` is `[]`, the receipt is `committed`, and the empty q
 
 The managed gate also checks a stale pair after an intervening same-hash commit, a denied capability and an exact approval, and reopening the durable store. See [`tests/e2e/managed/projects.py`](../../tests/e2e/managed/projects.py).
 
-### Prepared handoff: `agentlang prepare` (unreleased)
+### Prepared handoff: `agentlang prepare`
 
-> **Not released yet.** This runbook belongs to the [v0.5 queue](../../README.md#v05-implementation-queue) ([DESIGN.md §10.4](../../DESIGN.md#104-v05-exact-base-managed-handoff)). v0.4.0 is still the last qualified release. The manual procedure above stays valid.
+> **Qualified in v0.5.0** ([DESIGN.md §10.4](../../DESIGN.md#104-v05-exact-base-managed-handoff); [release record and limits](../../tests/verification/README.md#v050-release--qualified)). The manual procedure above stays valid.
 
 `agentlang prepare` does the agent's offline steps from above in one command. It reads the saved `source` reply, the unedited copy of your project that the edit started from and your edited project. It checks the copy against the reply and derives the ordinary patch. Its output is exactly the `verify` params, or with `--nonce` the `submit` params. It has no socket and no target, writes no files and generates no nonce. It grants nothing. The operator's side is unchanged.
 

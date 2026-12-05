@@ -1,5 +1,61 @@
 # Release verification
 
+## v0.5.0 release — qualified
+
+**Decision: v0.5.0 is release-qualified on the x86-64 Linux/glibc profile below, for the exact-base managed handoff of [`DESIGN.md` §10.4](../../DESIGN.md#104-v05-exact-base-managed-handoff) (A54) only.** Every gate ran on candidate `58e5d834e3713fc6b516dbf37ea2d2225e1cc254` in a clean linked worktree. `git status --porcelain` was empty before and after the gates. The candidate was recorded on the release ticket before the first gate started. The later commit that adds this record changes only documentation. Product version 0.5.0 (`compiler/Cargo.toml`, `compiler/Cargo.lock`, `bench/latency/Cargo.lock`, set on the candidate before testing; build manifests record `compiler_version` 0.5.0). Runtime ABI remains 1, managed wire remains 2 and the checkpoint layout is unchanged. v0.5 changed no file under `runtime/`. The new command is local `agentlang prepare`. There is no new managed method, no new language feature and no latency claim.
+
+**Prerequisites.** All 5 predecessors of this decision are `done`, and every integration commit named in their closing notes is an ancestor of the candidate. Pristine-workspace base check: `e179e81`/`2a439f5` (tk-aeb065). Independent offline oracle: `d5cee19` (tk-131d25). `prepare`: `e4b28f9` (tk-9d3d84). Two-UID handoff proof and runbook: `604bebd` (tk-ac2246). Post-v0.4 resize recovery rerun: `777d2a4` on `87e9ae5` (tk-849a13). Release base: `main` at `5f7e6d77e86d`.
+
+**Platform.** Unchanged from v0.4.0: Linux 7.2.15 x86-64, Intel Core Ultra 7 255H (16 logical CPUs), glibc 2.44, GCC 16.2.1, Clang 23.1.3, Rust/Cargo 1.100.1, Python 3.14.8, bubblewrap 0.13.1, util-linux 2.42.4. **Principals:** operator UID 1000, agent UID 100000 (first subordinate UID), mapped through the setcap `newuidmap`/`newgidmap` helpers from a session with `NoNewPrivs: 0`. Both UIDs are logged by the launcher and asserted by the `prepared` scenario. **Executables** (SHA-256 prefix): debug CLI `d977f3bc047f`; production host `ecbf384d6253`, byte-identical to the v0.4.0 and v0.3.0 hosts; ASan/UBSan host `fd662a650e81`; GCC host `ecbf384d6253`; Clang host `bb53638dd131`. The frozen v0.3.0 control was rebuilt offline from `fa021db2da86` (tree `e7a2ef48b74c`, 1,161 source files verified): CLI `a2f3517367dd…`, host `ecbf384d6253…`.
+
+**The handoff on live programs.** The `prepared` scenario (`tests/e2e/managed/prepared.py`) runs the four [`prepared-*` runbook blocks](../../examples/work-queue/README.md#prepared-handoff-agentlang-prepare) verbatim as the agent UID. Only the agent kit's `agentlang` is on `PATH`. The scenario starts from the frozen v0.3 FIFO seed. The gate compares these values but does not print them. To record them, a separate run used a throwaway detached worktree at the candidate SHA with the production host. It added a single `print` line to `prepared.py` and nothing else. That run also passed 301/301. It is evidence for the values below, not a gate result.
+
+| Step | Saved `source` pair | Prepared change | Receipt | Journal commit |
+|---|---|---|---|---|
+| FIFO edit | commit 2, `6cfe4fec…` (seed) | `work_queue.step` dequeues | committed, commit 4, gen 2 | seq 4, parent 2, `c3f58771…`, no grant |
+| Stale pristine copy | fresh reply at commit 4, pristine copy still the seed | — | — (`E_PATCH_STALE_BASE` locally, `expected` `c3f58771…`, `actual` `6cfe4fec…`; nothing sent) | none |
+| Reconciled revert | commit 4, `c3f58771…` | step restored | committed, commit 6, gen 3 | seq 6, parent 4, `6cfe4fec…` again |
+| Old params, same hash | commit 2, `6cfe4fec…` (head is commit 6 at the same hash) | the commit-2 params, prepared again locally | `E_PATCH_STALE_BASE` for `verify` and `submit`, no receipt | none |
+| Capability edit | commit 6, `6cfe4fec…` | log job 404, `extern al_log_i64` | pending, then committed after exact approval, commit 8, gen 4 | seq 8, parent 6, `7acb6fb5…`, grants `[log]` |
+| Lost submit reply | commit 8, `7acb6fb5…` | dequeue, extern removed | reconciled after a daemon `kill -9` with the same params and nonce: committed, commit 10, gen 5 | seq 10, parent 8, `6913eda6…`, grants `[log]` (exactly one row) |
+
+The published `HEAD` file read `10`. After the durable reopen the head was commit 10 at `6913eda6…`, with grants `[log]` and state hash `8fe98006…` (the v0.3 FIFO schema, unchanged by every step). The state was `items [0, 0, 33, 404]`, head 2, len 2, rejected 0, i.e. FIFO `[33, 404]`. No store file contains a workspace path.
+
+| Check on the candidate | Observed result |
+|---|---|
+| `python3 -B tests/projects/managed_prepare/oracle.py --reference` | `ok`. Pinned programs, hashes and canonical forms (`seed` `36315656…`, `live` `bfc6b79c…`, `edited` `6c00fdc2…`, `stale_edited` `a4dbfe50…`, `eight` `3cfb8764…`) were proved with existing commands only. The stale-workspace `diff` would revert `work_queue.step`. 10 of 10 self-check mutants were rejected. |
+| `python3 -B tests/projects/managed_prepare/oracle.py --candidate` | `ok`. `prepare` matches all 50 pinned cases in text and `--json` mode, including commit 9007199254740993 and `u64::MAX` without rounding, a 16 MiB reply, the 1 MiB UTF-8 source bound, the stale workspace and repeated or denied options. 10 of 10 self-check mutants were rejected. |
+| `make test-managed` (default production host) | `ok: true`, **301 checks passed**, 0 skipped; scenarios `boundary`, `limits`, `recovery`, `projects`, `array_extents`, `prepared`. The 41 `prepared` checks match the table above: exact verify/submit key sets copied from the saved reply, and a patch equal to the ordinary `diff`. Verify alone leaves head, grants, state and journals unchanged. Offline `prepare` is byte-repeatable. The operator review shows the exact prepared source and base. A stale pristine copy is refused before sending. Same-hash old params are refused at a later commit. A capability stays pending until its exact proposal ID is approved. A lost reply reconciles to one durable commit. The service never received a workspace path. The 44 `array extents` checks still pass, including the post-v0.4 HEAD-publication recovery regression `receipt matches the published commit and its parent`. |
+| `AGENTLANG_HOST=runtime/build/asan/agentlang-host make test-managed` | `ok: true`, **301 checks passed**, 0 skipped, same six scenarios. No sanitizer marker in any daemon log (the gate fails on one). |
+| `make test-array-extents`, then with the ASan/UBSan host | 14 of 14 `PASS` lines in each profile, no skip, report `v04-array-extents-standalone`. Same cases and generations as v0.4.0: `v03_control`, `old_store`, `reopen_v03_store`, `adopt_same_layout` gen 3, both refused resizes, `resize_trapping_migration` `TRAP_INDEX_OOB`, `resize_failed_probation` burnt gen 4, `resize_success` gen 5, `snapshot_rollback` gen 6 → 7, `fill_drain_reuse`, `checkpoint_restart`, `inputs_unchanged`. Observed host `exe` and euid 1000 match the selected binary. |
+| `make test-projects`, then with the ASan/UBSan host | 9 of 9 `PASS` lines in each profile, no skip. |
+| `examples/managed-counter/run.sh` | Exit 0, `Demo complete`; operator host UID 1000, agent host UID 100000. |
+| `make test` | 472 Cargo tests passed, 0 failed, 0 ignored, no `skipped:` note (60 result groups). Among them are the post-v0.4 compiler regressions `borrowing_an_extent_in_a_migration_requires_a_live_source` (migration/move), `assigning_a_large_repeat_keeps_only_the_element_across_place_evaluation` and `repeats_poll_at_the_4096_element_boundary` (large repeat). Standalone E2E `8 passed, 0 failed, 0 skipped`; patch-queue model 4,202 states; 11 benchmark report tests; quick benchmark completed. |
+| `make asan` | Passed; sanitizer host profile qualified; standalone E2E with that host 8/8, 0 skipped. |
+| `make -C runtime check-compilers` | Passed; GCC and Clang production host profiles qualified. |
+| Standalone foreign-UID case | `rpc: foreign_uid ok` without a `SKIP` line for `build`, `build/asan`, `build/gcc` and `build/clang`, in the user namespace shown in the [v0.2.0 record](#v020-release--qualified). The non-root runtime suites skip it, as before. |
+| `python3 -B tests/verification/check_evidence.py` | 576 references checked, 0 unresolved; 99 planned keys, 0 mismatches; 139 `E_`, 4 `W_`, 15 `TRAP_` names, none without a test mention. |
+
+The normal run (`make test`, `make test-projects`, `make test-array-extents`, `make test-managed`) and the sanitized run (`make asan` and the three `AGENTLANG_HOST=runtime/build/asan/agentlang-host` gates) are recorded separately above. No result was carried over from an earlier revision. The record commit also drops the "unreleased" marker from the executed runbook heading and from `SKILL.md`, so `make test-managed` (301/301, 0 skipped) and the standalone E2E suite (8/8, 0 skipped) were run again on it.
+
+### The v0.5.0 handoff contract
+
+An agent saves one `managed source --json` reply and a read-only copy of the unedited project before editing. `agentlang prepare REPLY.json PRISTINE EDITED [--migrate FILE] [--nonce HEX]` then prints exactly the existing `verify` params, or the `submit` params with the agent's own nonce. The agent sends that file unchanged. [The runbook](../../examples/work-queue/README.md#prepared-handoff-agentlang-prepare) has the copyable save, verify, submit and reconcile steps. The manual procedure remains valid.
+
+- `prepare` is offline. It has no socket, no target, no compiler run, no file writes, no nonce generation and no grants. Its params contain no path, receipt or approval.
+- A pristine copy that does not check to the saved hash is `E_PATCH_STALE_BASE` (exit 1) before the edit is read. Reconcile the copy, save a fresh reply and reapply the edit. Same hash with different text is `E_USAGE`.
+- The commit number is copied from the reply, never inferred. Local success does not mean the base is current: params for an old commit are prepared, and then refused by the service with `E_PATCH_STALE_BASE`, even when the head has returned to the same hash.
+- A lost submit reply is reconciled by resending the retained params with the **same** nonce. A new nonce is a different proposal.
+- A capability stays pending until the operator approves that exact proposal ID. Frame limits, caps, probation and commit are still decided only by the managed service.
+
+### Limits of the v0.5.0 qualification
+
+- **Consistency, not authentication.** The pristine check proves that the unedited copy is the saved live program. It does not prove where the edit came from or that the saved reply is still current. The service is still the only authority on the current pair.
+- **No merge.** A stale workspace is refused, not rebased. An edit that adds a declaration away from the merge position commits with `reordered: true`. The live program then differs from the project, and the next `prepare` from that project correctly fails as stale. The runbook says to place added declarations at the end of the last member and check `diff --json` `result.reordered`.
+- **Evidence on one program.** The handoff was shown for the FIFO work queue on one toolchain and machine. No remote `prepare`, authenticated receipt, alternate backend, speed guarantee or second cell. The v0.4.0 and v0.3.0 limits and the §7.8 fault-injection, hardware and sandboxing limits of the [v0.2.0 record](#limits-of-this-qualification) still apply.
+
+At qualification no later release was assigned. §10.2 remains research.
+
 ## v0.4.0 release — qualified
 
 **Decision: v0.4.0 is release-qualified on the x86-64 Linux/glibc profile below, for the fixed-array extent contract of [`DESIGN.md` §10.3](../../DESIGN.md#103-v04-fixed-array-extents) (A53) only.** Every check ran on candidate `7617a71f77a2003930d0b85989319f9cfb00bc86` in a clean linked worktree; `git status --porcelain` was empty before and after the gates. The later commit that adds this record changes only documentation. Product version 0.4.0 (`compiler/Cargo.toml`, `compiler/Cargo.lock`, `bench/latency/Cargo.lock`, set on the candidate before testing); runtime ABI remains 1; managed wire remains 2; checkpoint layout unchanged. No new target, latency or language claim beyond `p.len` and `[e; _]`.
@@ -52,7 +108,7 @@ Not comparable with the v0.3 table as a regression measurement: the load differe
 - **Newer source needs a newer compiler.** Programs using `.len` on arrays or `[e; _]` (the `context_repeat` IR node) are rejected by a v0.3 compiler; there is no downgrade path. Old v0.3 sources, stored artifacts and checkpoints keep their identities and were read by the candidate.
 - **Evidence on one program.** The one-literal resize was shown for the FIFO work queue (four to eight slots) on one toolchain and machine. The v0.3.0 limits (one cell, one namespace, no workspace snapshot, artifact identity on one profile, unchanged managed boundary) and the §7.8 fault-injection, hardware and sandboxing limits of the [v0.2.0 record](#limits-of-this-qualification) still apply.
 
-At qualification no later release was assigned. The subsequent [v0.5 handoff assignment](../../README.md#v05-implementation-queue) does not extend this decision to another revision. The alternative backend and language proposals in §10.2 remain research.
+At qualification no later release was assigned. The later [v0.5.0 qualification](#v050-release--qualified) is a separate decision on another revision. The alternative backend and language proposals in §10.2 remain research.
 
 ## v0.4 post-release audit
 

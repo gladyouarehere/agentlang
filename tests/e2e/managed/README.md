@@ -36,7 +36,7 @@ Expected states, FIFO orders and hashes come from the independent oracle in `tes
 - the receipt from a fresh delegation, the wrapped jobs in order in eight slots (reflected as `[i64; 8]`), and the eight-slot canonical source;
 - a durable reopen.
 
-`prepared` covers the unreleased v0.5 handoff ([DESIGN.md §10.4](../../../DESIGN.md#104-v05-exact-base-managed-handoff), [`prepared.py`](prepared.py)). The operator bootstraps the frozen v0.3 program. The agent runs the [`prepared-*` runbook blocks](../../../examples/work-queue/README.md#prepared-handoff-agentlang-prepare-unreleased) verbatim, as its own UID, with only its kit's `agentlang` on `PATH`. Each block saves one `source` reply and a read-only copy of the unedited project, or turns an edit into exact params with offline `agentlang prepare` and sends that file unchanged. The scenario checks:
+`prepared` covers the v0.5.0 handoff ([DESIGN.md §10.4](../../../DESIGN.md#104-v05-exact-base-managed-handoff), [`prepared.py`](prepared.py)). The operator bootstraps the frozen v0.3 program. The agent runs the [`prepared-*` runbook blocks](../../../examples/work-queue/README.md#prepared-handoff-agentlang-prepare) verbatim, as its own UID, with only its kit's `agentlang` on `PATH`. Each block saves one `source` reply and a read-only copy of the unedited project, or turns an edit into exact params with offline `agentlang prepare` and sends that file unchanged. The scenario checks:
 
 - the distinct operator and agent UIDs and the selected host binary;
 - the prepared `verify` and `submit` objects: exact keys, the saved commit and hash, the ordinary offline patch and no path. `--json` wraps the same object, and identical inputs give identical bytes;
