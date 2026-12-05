@@ -3,15 +3,15 @@ mod migrations;
 
 use std::path::Path;
 
-use al_check::diff::{check_exact, derive_patch};
-use al_ir::{PrefixError, resolve_prefix};
+use al_check::diff::{DerivedPatch, check_exact, derive_patch};
+use al_ir::{PrefixError, ProgramIr, resolve_prefix};
 use al_syntax::{FileKind, Program};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{Command, connect, patch, verify};
 use crate::args::{Args, Spec};
 use crate::output::{Ctx, EXIT_DIAGNOSTICS, EXIT_USAGE, Failure, Outcome, Success};
-use crate::pipeline;
+use crate::pipeline::{self, Live, Verified};
 
 pub const COMMAND: Command = Command {
     name: "apply",
@@ -39,6 +39,56 @@ fn check_base(args: &Args, live: &str) -> Result<(), Failure> {
     }
 }
 
+/// A patch derived from an edited full program and verified as the exact bytes a client replays.
+pub(super) struct Derivation {
+    pub changed: Vec<String>,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub verified: Verified,
+    /// The merge keeps an order that differs from the edited source.
+    pub reordered: bool,
+}
+
+/// Derives a patch against `base`, renders and reparses it, verifies those bytes with
+/// `extra_grants` beyond the base's own grants and checks that the merge reproduces `edited`.
+/// Shared by the live `apply` and the offline `diff`; neither writes nor submits anything here.
+pub(super) fn derive(ctx: &mut Ctx, base: &Live, edited: &ProgramIr, migrate: Option<&str>, label: &str,
+    extra_grants: &[String],
+) -> Result<Derivation, Failure> {
+    let blocks = match migrate {
+        Some(path) => migrations::load(path, &base.cell_name, &base.ir_hash)?,
+        None => Vec::new(),
+    };
+    let DerivedPatch { patch, changed, added, removed } = derive_patch(&base.ir, edited, &blocks).map_err(|ds| {
+        ctx.extend(ds);
+        Failure::diagnostics(&ctx.diagnostics)
+    })?;
+    let file = Program { span: patch.span.clone(), kind: FileKind::Patch(patch),
+        focus: None, parts: None, cap_locations: None, trivia: Default::default() };
+    let text = al_syntax::fmt_program(&file);
+    // Verify the exact bytes that can be replayed, including migrate-body source spans.
+    let (Some(Program { kind: FileKind::Patch(patch), .. }), _) = al_syntax::parse_program(&text, label) else {
+        return Err(Failure::internal("the derived patch could not be parsed"));
+    };
+    let mut outcome = base.verify(&patch, extra_grants);
+    if !outcome.diagnostics.is_empty() {
+        ctx.add_source(label, &text);
+        migrations::add_fixes(&mut outcome.diagnostics, &base.ir, edited, &patch.kind);
+    }
+    let verified = pipeline::checked_patch(ctx, text, outcome)?;
+    let reordered = check_exact(verified.outcome.merged.as_ref().expect("verified"), edited).map_err(Failure::internal)?;
+    Ok(Derivation { changed, added, removed, verified, reordered })
+}
+
+/// The derivation facts `apply` and `diff` both report.
+pub(super) fn report(result: &mut Value, d: &Derivation) {
+    result["changed"] = json!(d.changed);
+    result["added"] = json!(d.added);
+    result["removed"] = json!(d.removed);
+    result["migration"] = json!(d.verified.outcome.plan);
+    result["reordered"] = json!(d.reordered);
+}
+
 fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     let grants = args.list("--grant");
     let params = patch::params(args, &grants)?;
@@ -46,45 +96,21 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     let live = verify::fetch_live(&mut client)?;
     check_base(args, &live.ir_hash)?;
     let edited = pipeline::check_file(ctx, &args.pos[1])?;
-    let blocks = match args.get("--migrate") {
-        Some(path) => migrations::load(path, &live.cell_name, &live.ir_hash)?,
-        None => Vec::new(),
-    };
-    let derived = derive_patch(&live.ir, &edited, &blocks).map_err(|ds| {
-        ctx.extend(ds);
-        Failure::diagnostics(&ctx.diagnostics)
-    })?;
-    let file = Program { span: derived.patch.span.clone(), kind: FileKind::Patch(derived.patch),
-        focus: None, parts: None, cap_locations: None, trivia: Default::default() };
-    let text = al_syntax::fmt_program(&file);
-    // Verify the exact bytes that can be replayed, including migrate-body source spans.
     let label = args.get("--emit-patch").unwrap_or("<derived-patch>");
-    let (Some(Program { kind: FileKind::Patch(patch), .. }), _) = al_syntax::parse_program(&text, label) else {
-        return Err(Failure::internal("the derived patch could not be parsed"));
-    };
-    let mut outcome = live.verify(&patch, &grants);
-    if !outcome.diagnostics.is_empty() {
-        ctx.add_source(label, &text);
-        migrations::add_fixes(&mut outcome.diagnostics, &live.ir, &edited, &patch.kind);
-    }
-    let verified = pipeline::checked_patch(ctx, text, outcome)?;
-    let reordered = check_exact(verified.outcome.merged.as_ref().expect("verified"), &edited).map_err(Failure::internal)?;
+    let derivation = derive(ctx, &live, &edited, args.get("--migrate"), label, &grants)?;
+    let verified = &derivation.verified;
     if let Some(path) = args.get("--emit-patch") {
         al_codegen_c::write_atomic(Path::new(path), verified.source.as_bytes()).map_err(|e| Failure::io(path, "write", &e))?;
     }
     let mut success = if args.has("--dry-run") {
-        let facts = pipeline::verified_facts(&verified, &live);
+        let facts = pipeline::verified_facts(verified, &live);
         let human = verify::human(&facts);
         Success::with_human(facts, human)
     } else {
-        patch::submit(&mut client, &live, &verified, params)?
+        patch::submit(&mut client, &live, verified, params)?
     };
-    success.result["changed"] = json!(derived.changed);
-    success.result["added"] = json!(derived.added);
-    success.result["removed"] = json!(derived.removed);
-    success.result["migration"] = json!(verified.outcome.plan);
-    success.result["reordered"] = json!(reordered);
-    if reordered && let Some(human) = &mut success.human {
+    report(&mut success.result, &derivation);
+    if derivation.reordered && let Some(human) = &mut success.human {
         human.push_str(" (source order follows the patch merge)");
     }
     Ok(success)

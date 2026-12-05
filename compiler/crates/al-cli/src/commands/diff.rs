@@ -1,0 +1,53 @@
+//! `agentlang diff <base> <edited> [--migrate FILE]`: derive the ordinary patch that turns one
+//! checked full program into another, offline (DESIGN.md §10.1).
+//!
+//! Both operands are complete programs (`.al` or `.alproj`). The base plays the running program
+//! of `apply`: the patch is anchored to its full IR hash, rendered, reparsed and verified exactly
+//! as `apply` verifies it. Capabilities the edited program declares form a hypothetical ceiling
+//! for that local verification only; nothing here is a grant. No target, host, store, socket,
+//! C compiler or file write is involved.
+
+use serde_json::{Value, json};
+
+use super::{Command, apply};
+use crate::args::{Args, Spec};
+use crate::output::{Ctx, Failure, Outcome, Success};
+use crate::pipeline::{self, Live};
+
+pub const COMMAND: Command = Command {
+    name: "diff",
+    summary: "derive a patch offline from two checked full programs",
+    spec: Spec {
+        usage: "agentlang diff <base.al | base.alproj> <edited.al | edited.alproj> [--migrate FILE]",
+        valued: &["--migrate"], flags: &[], positional: (2, 2),
+    },
+    run,
+};
+
+/// Treats a checked program as the base of a derivation. Like a fetched live program, it is the
+/// decoding of its canonical `ir.json`, so `diff` and `apply` derive from identical input. It
+/// carries no granted capabilities.
+fn base(ctx: &mut Ctx, path: &str) -> Result<Live, Failure> {
+    let checked = pipeline::finalize(&pipeline::check_file(ctx, path)?)?;
+    let ir = al_ir::parse(&checked.ir_json)
+        .map_err(|e| Failure::internal(format!("cannot decode the base program's ir.json: {e}")))?;
+    Ok(Live { cell_name: checked.manifest.cell_name, ir, ir_hash: checked.ir_hash, granted: Vec::new(), generation: Value::Null })
+}
+
+fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
+    let base = base(ctx, &args.pos[0])?;
+    let edited = pipeline::check_file(ctx, &args.pos[1])?;
+    let ceiling = pipeline::finalize(&edited)?.manifest.caps;
+    let derivation = apply::derive(ctx, &base, &edited, args.get("--migrate"), "<derived-patch>", &ceiling)?;
+    let verified = &derivation.verified;
+    let merged = verified.outcome.merged.as_ref().expect("verified");
+    let mut result = json!({
+        "cell_name": merged.manifest.cell_name,
+        "text": verified.source,
+        "base_ir_hash": base.ir_hash,
+        "ir_hash": merged.ir_hash,
+    });
+    apply::report(&mut result, &derivation);
+    let text = verified.source.clone();
+    Ok(Success::verbatim(result, text))
+}
