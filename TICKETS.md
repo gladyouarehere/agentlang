@@ -22,7 +22,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-238334](.tickets/tk-238334.md) | open | medium | task | Reuse typed algorithms and collection definitions |  |
 | [tk-44a000](.tickets/tk-44a000.md) | open | medium | task | Publish a Linux guide from install to live edits |  |
 | [tk-469599](.tickets/tk-469599.md) | open | medium | task | Launch a child process with arguments and pipes |  |
-| [tk-46b6af](.tickets/tk-46b6af.md) | open | medium | task | Locate and correct a source error from the terminal |  |
 | [tk-4efdc1](.tickets/tk-4efdc1.md) | open | medium | task | Pass callable values with owned captured data |  |
 | [tk-556bd6](.tickets/tk-556bd6.md) | open | medium | task | Look up text keys in maps and sets |  |
 | [tk-5a6d09](.tickets/tk-5a6d09.md) | open | medium | task | Read stdin and write binary-safe stdout and stderr |  |
@@ -246,6 +245,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-459421](.tickets/tk-459421.md) | done | medium | bug | Reject an empty prepare migration path before opening inputs |  |
 | [tk-dced2b](.tickets/tk-dced2b.md) | done | medium | task | Prove a checkpointed live edit survives an orderly guest shutdown and cold boot |  |
 | [tk-29800d](.tickets/tk-29800d.md) | cancelled | medium | task | Implement symbolic list and tree processing |  |
+| [tk-46b6af](.tickets/tk-46b6af.md) | done | medium | task | Locate and correct a source error from the terminal |  |
 | [tk-89bcd8](.tickets/tk-89bcd8.md) | cancelled | medium | task | Close the Common Lisp application capability matrix |  |
 | [tk-ae7737](.tickets/tk-ae7737.md) | cancelled | medium | task | Establish an executable Common Lisp comparison corpus |  |
 | [tk-daf635](.tickets/tk-daf635.md) | cancelled | medium | task | Support extensible generic dispatch in live programs |  |
