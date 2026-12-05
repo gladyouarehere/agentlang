@@ -9,7 +9,7 @@ The long-term goal is an **agentic operating system**: one in which the composit
 > **Status:** v0.2.0 was qualified for **one supervised cell** on the [recorded x86-64 Linux/glibc revision and profile](tests/verification/README.md). A separate agent UID can read and submit source; only the operator can grant capabilities. Start with the [managed counter](examples/managed-counter/).
 > The standalone interface still accepts **trusted native clients**. It is not a fallback for a managed agent.
 > **v0.3.0** adds [multi-file projects](examples/work-queue/) for one cell: `pack` reproduces the single-file program and `diff` derives an ordinary source patch offline, qualified on the [same profile](tests/verification/README.md#v030-release--qualified). The [v0.3 post-release audit](tests/verification/README.md#v03-post-release-audit) is separate from that release decision.
-> **v0.4.0** makes an array declaration its [only capacity literal](examples/work-queue/README.md#one-capacity-literal-with-extents): `p.len` reads a fixed-array place and `[e; _]` takes its count from the expected type, so the live FIFO grows from four to eight slots by editing one line plus its migration. [Qualified on the same profile](tests/verification/README.md#v040-release--qualified). No later release is assigned yet.
+> **v0.4.0** makes an array declaration its [only capacity literal](examples/work-queue/README.md#one-capacity-literal-with-extents): `p.len` reads a fixed-array place and `[e; _]` takes its count from the expected type, so the live FIFO grows from four to eight slots by editing one line plus its migration. [Qualified on the same profile](tests/verification/README.md#v040-release--qualified). **Next, not yet shipped:** [v0.5 exact-base managed handoff](#v05-implementation-queue).
 
 ---
 
@@ -164,6 +164,18 @@ and the operator's is `agentlang --json operator --socket "$RUNTIME/operator.soc
 - **[.tickets/](.tickets/)** — the backlog, managed with `agenticket`.
 
 ---
+
+## v0.5 implementation queue
+
+**Goal:** refuse to prepare a full-source edit from a stale project and preserve the exact commit of the saved live source. `prepare` will emit the existing managed `verify` or `submit` params locally; it will neither submit them nor grant capabilities. [Contract: DESIGN.md §10.4](DESIGN.md#104-v05-exact-base-managed-handoff). v0.4.0 remains the last qualified release.
+
+| Work | Prerequisites |
+|---|---|
+| [Validate the saved reply against the pristine workspace](.tickets/tk-aeb065.md) | None |
+| [Freeze an independent offline handoff oracle](.tickets/tk-131d25.md) | None |
+| [Implement `prepare` using the ordinary checked patch](.tickets/tk-9d3d84.md) | Base check + oracle |
+| [Prove the handoff under two UIDs and publish the runbook](.tickets/tk-ac2246.md) | `prepare` |
+| [Qualify one v0.5.0 candidate, or record no-go](.tickets/tk-b2da4a.md) | Two-UID handoff proof + [post-v0.4 resize recovery check](.tickets/tk-849a13.md) |
 
 ## v0.4 implementation queue
 

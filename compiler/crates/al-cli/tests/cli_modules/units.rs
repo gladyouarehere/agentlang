@@ -95,6 +95,8 @@ fn live_calls_route_by_signature_and_preserve_exact_integers() {
         assert_eq!(row["status"], json!("applied"));
         assert!(row["source"].as_str().unwrap().contains(name), "{row}");
     }
+    t.json(&["call", CELL, "put", r#"{"some":{"high":18446744073709551615,"l\u006fw":-9}}"#], 0);
+    assert_eq!(t.json(&["state", CELL, "--path", "count"], 0)["result"]["value"], -9);
     t.json(&["stop", CELL], 0);
     t.assert_clean();
 }
@@ -152,6 +154,14 @@ fn invalid_call_arguments_are_rejected_without_dispatch() {
         assert_eq!(error_code(&reply), "E_CALL_ARG");
         assert_eq!(reply["error"]["details"]["parameter"], json!(parameter));
         assert_eq!(reply["error"]["details"]["expected"], json!(ty));
+    }
+    for arg in [
+        r#"{"some":{"low":1,"high":2},"s\u006fme":{"low":3,"high":4}}"#,
+        r#"{"some":{"low":1,"l\u006fw":3,"high":2}}"#,
+    ] {
+        let reply = t.json(&["call", CELL, "put", arg], 1);
+        assert_eq!(error_code(&reply), "E_CALL_ARG");
+        assert_eq!(reply["error"]["details"]["parameter"], "value");
     }
     assert!(matches!(requests.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
 }

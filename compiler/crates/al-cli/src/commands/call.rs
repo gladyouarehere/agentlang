@@ -4,6 +4,7 @@ use std::fmt::Write;
 
 use al_ir::{ProgramIr, TypeTable, qname, type_name};
 use al_syntax::{CellMemberKind, FileKind, ItemKind, Mode, Signature};
+use serde::de::{Deserializer as _, MapAccess, Visitor};
 use serde_json::{json, value::RawValue};
 
 use super::{Command, connect, unit, verify};
@@ -66,12 +67,34 @@ fn float(v: &RawValue, ty: &str) -> Option<String> {
     }
 }
 
+fn fields(v: &RawValue) -> Option<BTreeMap<String, &RawValue>> {
+    struct Fields;
+    impl<'de> Visitor<'de> for Fields {
+        type Value = BTreeMap<String, &'de RawValue>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object with one value per field")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut fields = BTreeMap::new();
+            while let Some((name, value)) = map.next_entry()? {
+                if fields.insert(name, value).is_some() {
+                    return Err(serde::de::Error::custom("duplicate argument field"));
+                }
+            }
+            Ok(fields)
+        }
+    }
+    serde_json::Deserializer::from_str(v.get()).deserialize_map(Fields).ok()
+}
+
 // Keep JSON number tokens intact until the declared leaf type determines their precision.
 fn literal(types: &TypeTable, ty: &str, v: &RawValue, out: &mut String) -> Option<()> {
     let t = types.get(ty)?;
     match t.kind.as_str() {
         "struct" => {
-            let fields: BTreeMap<String, &RawValue> = serde_json::from_str(v.get()).ok()?;
+            let fields = fields(v)?;
             if fields.len() != t.fields.len() { return None; }
             write!(out, "{ty} {{").ok()?;
             for f in &t.fields {
@@ -95,7 +118,7 @@ fn literal(types: &TypeTable, ty: &str, v: &RawValue, out: &mut String) -> Optio
         }
         "option" => {
             if v.get() == "null" { out.push_str("None"); } else {
-                let fields: BTreeMap<String, &RawValue> = serde_json::from_str(v.get()).ok()?;
+                let fields = fields(v)?;
                 if fields.len() != 1 { return None; }
                 out.push_str("Some(");
                 literal(types, t.elem.as_deref()?, fields.get("some")?, out)?;

@@ -52,7 +52,17 @@ Not comparable with the v0.3 table as a regression measurement: the load differe
 - **Newer source needs a newer compiler.** Programs using `.len` on arrays or `[e; _]` (the `context_repeat` IR node) are rejected by a v0.3 compiler; there is no downgrade path. Old v0.3 sources, stored artifacts and checkpoints keep their identities and were read by the candidate.
 - **Evidence on one program.** The one-literal resize was shown for the FIFO work queue (four to eight slots) on one toolchain and machine. The v0.3.0 limits (one cell, one namespace, no workspace snapshot, artifact identity on one profile, unchanged managed boundary) and the §7.8 fault-injection, hardware and sandboxing limits of the [v0.2.0 record](#limits-of-this-qualification) still apply.
 
-No later release is assigned. §10.2 remains research; a v0.5 needs a demonstrated use case and an admitted amendment.
+At qualification no later release was assigned. The subsequent [v0.5 handoff assignment](../../README.md#v05-implementation-queue) does not extend this decision to another revision. The alternative backend and language proposals in §10.2 remain research.
+
+## v0.4 post-release audit
+
+The [audit ticket](../../.tickets/tk-eb4948.md) records the integrated fixes and the checks run. This is not a new release qualification.
+
+- A migration reading an array extent through a moved binding is rejected. Assigning a repeated element no longer requires a whole-array stack temporary; both repeat spellings poll at the 4096-element boundary. The native regression observes the interrupted state, not just emitted C.
+- Typed `call` arguments reject duplicate decoded struct or option fields before dispatch. The managed editing guide now checks the pristine local program before any edit.
+- The resize recovery proof cuts after the host publishes its durable `HEAD`, not when part of a journal append becomes readable. It matches the recovered receipt to the unique commit and parent. The FIFO oracle compares the actual reflected slots, including a valid occupied job `0`; JSON `false` is not that job.
+
+The corrected standalone upgrade/resize proof passed all 14 observations with the production host. The managed launcher refused this restricted session (`NoNewPrivs: 1`; subordinate UID mapping unavailable). The [two-profile rerun](../../.tickets/tk-849a13.md) is open; it is not counted as a pass.
 
 ## v0.3 post-release audit
 

@@ -32,5 +32,8 @@ fn unitcounter.add(inout s: State, delta: i64) -> i64 { s.count += delta; return
 fn unitcounter.logged(in s: State) caps [log] -> i64 { al_log_str(in "repl"); return s.count; }
 fn unitcounter.quiet(in s: State) -> void { }
 fn unitcounter.ends(in s: State, low: i64, high: u64) -> Ends { return Ends { low: low, high: high }; }
+fn unitcounter.put(inout s: State, value: Option<Ends>) -> void {
+    if is_some(value) { let ends = unwrap(value); s.count = ends.low; }
+}
 fn unitcounter.handle(in s: State, handles_: HandleArgs) -> bool { return is_none(handles_.items[0usize]); }
 fn unitcounter.helper(n: i64) -> i64 { return n; }

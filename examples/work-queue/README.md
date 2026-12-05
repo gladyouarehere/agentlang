@@ -125,7 +125,12 @@ umask 077
 work=$(mktemp -d "$HOME/al-work-queue.XXXXXX")
 printf '%s\n' '{}' | agentlang --json managed --fd "$AGENT_FD" source > "$work/reply.json"
 jq -ej '.result.text | strings' "$work/reply.json" > "$work/base.al"
+agentlang --json check "$AGENT_PROJECT/queue.alproj" > "$work/pristine.json"
+jq -e --slurpfile saved "$work/reply.json" \
+  '.ok and (.result.ir_hash == $saved[0].result.ir_hash)' "$work/pristine.json" >/dev/null
 ```
+
+If the hashes differ, **stop before editing**. Reconcile your unedited project with the saved source first. A diff from the correct live text to an older project can silently undo someone else's change. If your edits already exist, compare their pristine revision, not the edited files.
 
 For a visible change, replace the empty `work_queue.step` in your copy of `cell.al` with:
 
@@ -137,15 +142,18 @@ fn work_queue.step(inout s: QueueState, _dt: f64) -> void {
 }
 ```
 
-Derive and verify the patch. The `jq` check stops before submission if `diff` did not use the saved hash:
+Derive and verify the patch. Compare the saved hash and copy the commit as an exact integer; not every JSON processor preserves all 64 bits.
 
 ```sh
 agentlang --json diff "$work/base.al" "$AGENT_PROJECT/queue.alproj" > "$work/derived.json"
-jq -e --slurpfile saved "$work/reply.json" '
-  $saved[0].result as $base
-  | select(.ok and (.result.base_ir_hash == $base.ir_hash))
-  | {base_commit: $base.commit_id, base_ir_hash: $base.ir_hash, source: .result.text}
-' "$work/derived.json" > "$work/patch.json"
+python3 - "$work/reply.json" "$work/derived.json" > "$work/patch.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f: base = json.load(f)["result"]
+with open(sys.argv[2]) as f: edit = json.load(f)["result"]
+if edit["base_ir_hash"] != base["ir_hash"]:
+    sys.exit("diff does not match the saved live base")
+json.dump(dict(base_commit=base["commit_id"], base_ir_hash=base["ir_hash"], source=edit["text"]), sys.stdout)
+PY
 agentlang --json managed --fd "$AGENT_FD" verify < "$work/patch.json" > "$work/verified.json"
 jq -e --slurpfile d "$work/derived.json" '.ok and .result.ir_hash == $d[0].result.ir_hash' "$work/verified.json"
 jq '.result.added_caps' "$work/verified.json"
@@ -154,8 +162,8 @@ jq '.result.added_caps' "$work/verified.json"
 `verify` reports the capability delta without building or installing anything. The edited project's declared capabilities only set the ceiling for offline `diff`; they do not grant them. To submit, add a fresh nonce and retain the exact request until its receipt is terminal:
 
 ```sh
-nonce=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
-jq -e --arg nonce "$nonce" '. + {nonce: $nonce}' "$work/patch.json" > "$work/submit.json"
+python3 -c 'import json, secrets, sys; p = json.load(sys.stdin); p["nonce"] = secrets.token_hex(16); json.dump(p, sys.stdout)' \
+  < "$work/patch.json" > "$work/submit.json"
 agentlang --json managed --fd "$AGENT_FD" submit < "$work/submit.json" > "$work/receipt.json"
 jq '.result' "$work/receipt.json"
 printf '%s\n' '{}' | agentlang --json managed --fd "$AGENT_FD" state | jq '.result.value'
@@ -165,7 +173,7 @@ For this edit, `added_caps` is `[]`, the receipt is `committed`, and the empty q
 
 - A patch without added capabilities needs no operator approval. If it passes probation, its receipt has `status: "committed"`, the new `commit_id` and `generation`.
 - A patch that declares a new capability, such as `caps: [log]` with `extern "C" fn al_log_i64`, stays `pending`. Head, grants and state stay unchanged until the operator runs `review` and then `approve` with that exact `proposal_id`. `deny` makes it terminal with `E_CAP_NOT_GRANTED`. Another nonce produces another proposal, and approving the first one does not cover it.
-- A request whose pair is no longer the live head fails with `E_PATCH_STALE_BASE`. This includes a same-hash repair that committed in between. No receipt is recorded and nothing changes. Fetch one new `source` reply and derive again.
+- A request whose pair is no longer the live head fails with `E_PATCH_STALE_BASE`, even if a same-hash repair committed in between. No receipt is recorded. Fetch one new `source` reply, reconcile the pristine project and reapply the intended edit; never just replace the commit ID.
 - A manifest or a path in place of patch text is a compiler diagnostic (exit 1). The service never opens agent files.
 - The service has no `pack`, `diff` or `apply`, and no entry calls. The agent observes a change through `state`, for example by editing `step`.
 
