@@ -1,5 +1,59 @@
 # Release verification
 
+## v0.6.0 release — qualified
+
+**Decision: v0.6.0 is release-qualified for the disk-backed cold restart of [`DESIGN.md` §10.5](../../DESIGN.md#105-v06-disk-backed-cold-restart) (A58) only, on the one recorded x86-64 QEMU guest, ext4 filesystem and virtual-disk combination below.** Every gate ran on candidate `946f1e4574aa46131a5e10507162f13613e39647` in a clean linked worktree. `git status --porcelain` was empty before and after every gate. The candidate was recorded on the release ticket before the first gate started. The later commit that adds this record changes only documentation. Product version 0.6.0 (`compiler/Cargo.toml`, `compiler/Cargo.lock`, `bench/latency/Cargo.lock`, set on the candidate before testing). Runtime ABI remains 1 and managed wire remains 2. The checkpoint, cell-journal and control-ledger formats are unchanged. Since the v0.5.0 candidate, product code changed only through the [post-v0.5 audit fixes](#v05-post-release-audit): the managed client, `prepare` and the qualification checker, with no change under `runtime/src/`. v0.6 itself adds test equipment under `tests/reboot/` and documentation. The production host is byte-identical to the v0.5.0 host. This is no physical power-loss claim.
+
+**Prerequisites.** All predecessors of this decision are `done`, and every integration commit named in their closing notes is an ancestor of the candidate. Independent oracle: `1b1f4f1` (tk-928ed1). Guest fixture: `6059d5a`/`ac96699` (tk-c208da). Orderly cold restart: `91ff8a0` (tk-dced2b). External guest cut: `88c4a70`/`dc0d799` (tk-28459a). Oracle ledger framing and same-IR source fixes: `95c30ac` (tk-d8b746, tk-db06b8). Two-UID rerun: `daa1b5f`/`f7c212d` (tk-235579). Post-v0.5 fixes `7d1f4c9`, `668ff93`, `0fbdda6`, `13927e4`. Release base: `main` at `26cd989`.
+
+**Review finding fixed before the candidate was frozen.** tk-28459a required an external cut after an acknowledged **approved** change, but only the pending, lost-reply and never-sent cuts had been implemented. No operator decision had crossed a guest cut. [tk-80a49a](../../.tickets/tk-80a49a.md) (`26cd989`) adds the `unclean_approved` case to the fixture, the guest driver and `unclean.py`, plus a self-test mutation that loses the approved decision. It also fixes an operator-precedence bug in the oracle's capability-parent check, which passed unconditionally when no repair existed.
+
+**Platform.** Outer host unchanged from v0.5.0: Linux 7.2.15 x86-64, Intel Core Ultra 7 255H (16 logical CPUs), glibc 2.44, GCC 16.2.1, Clang 23.1.3, Rust/Cargo 1.100.1, Python 3.14.8, QEMU 11.1.2 with KVM. The outer host needs no root. **Executables** (SHA-256 prefix): debug CLI `39ba1dc4984f`, `agentlangd` `43cc65f79221`; production host `ecbf384d6253` (profile `ebdad6b7e4da`), identical to the v0.5.0 host; ASan/UBSan host `0066504f69bf`; GCC host `ecbf384d6253`; Clang host `bb53638dd131`.
+
+**Guest and disks** ([fixture](../reboot/README.md)). Base image `Arch-Linux-x86_64-cloudimg-20261201.633489.qcow2`, SHA-256 `5f4797b16fa8…`; prepared image `69a53d0a0e8b59af0d90f00131080b39d1d4887e31d4a3b69417a105c57e0678` (pinned glibc `2.44+r50+g1848099f063e-1`, gcc `16.2.1+r23`, bubblewrap `0.13.1-1`; package manifest `a32ecf96bc1c…`); guest kernel `7.3.6-arch1-2`; the guest's loader/libc/libm build IDs equal the outer host's (`c609e8ec…`, `d320029a…`, `0bfcc019…`). Every run used a fresh private `mkdtemp` directory with a new qcow2 overlay of the prepared image and a **new** 1 GiB raw ext4 store disk (`mkfs.ext4 -U <fresh UUID> -L al-store`, no lazy init). QEMU flags: `-machine q35,accel=kvm -cpu host -smp 2 -m 2048 -no-reboot`; both disks virtio-blk; store `cache.direct=off,cache.no-flush=off` (guest flushes reach the host). Guest mount `ext4 defaults` (journal barriers). Read-only 9p source share; no writable host share. An orderly stop is `systemctl poweroff` inside the guest. An external stop is `SIGKILL` to QEMU, so no guest sync or shutdown hook runs. **Principals** in the guest: operator UID 1000 and agent UID 100000 (first subordinate UID). The production supervisor, worker sandbox and §8.5.1 isolation are unchanged. Each reopen starts `agentlangd` without `--initial` on a freshly created socketpair.
+
+| Reboot gate on `946f1e4` | Observed result |
+|---|---|
+| `python3 -B tests/reboot/oracle.py --self-test` | `ok`, 19 checks: 5 valid cases accepted (`clean`, `unclean_pending`, `unclean_approved`, `unclean_lost_reply`, `unclean_never_sent`). 13 mutations rejected with the named reason: duplicate same-IR repair, lost acknowledged commit, unapproved grant, approved decision lost across the cut, reinitialized state, ledger row hashed without `]`, reused boot ID, another disk, lost reply without a published commit, resubmission, checkpoint without its journal row, never-sent submission and substituted nonce. Plus the same-IR head with the seed source accepted. No QEMU, CLI or compiler. |
+| `python3 -B tests/reboot/vm.py --check --cache /nonexistent`, `--check-identities 1000 1000` | Both exit 2 with a structured error before any boot. |
+| `python3 -B tests/reboot/vm.py --smoke` | `ok`, 18 checks over three boots `b19a683e…`, `026bb1a6…`, `4a8cf5f9…` (orderly, live `SIGKILL`, orderly) on store UUID `bccea06a-7679-4038-8393-53a2a50b7615`. |
+| `python3 -B tests/reboot/clean.py` | `ok`, 26 checks, oracle accepted `clean`. Seeded once, then reopened twice: boots `2c9962ef…` (seed), `0f9f837b…`, `ae8896a8…`, all orderly, store `db8e00e6-2124-432a-998e-78bc60cbd3b6` on all three. Root commit 2 (`48c9c707…`). The same-IR repair committed as commit 4, gen 2, parent 2, same `ir_hash`, marker 41 → 42, proposal `82acaa03…`. The `log` capability stayed pending and committed after exact approval as commit 6, gen 3, parent 4, `623bebdb…`, grants `["log"]`, proposal `7c47f338…`. Request checkpoint `7.alstate`, 214 bytes, tick 26. Both reopens: head 6, grants `["log"]`, marker 42, `restored_tick` 26, both receipts at their original commits; read-only lookups published nothing. |
+| `python3 -B tests/reboot/unclean.py` | `ok`, 4/4 cases. Each case used its own new disk, one external cut and two reopens. The surviving journals were captured read-only before the daemon started; the second reopen saw the same bytes as the first. Oracle accepted each transcript. |
+
+| Unclean case | Store UUID / boots (cut, reopen, reopen) | Acknowledged before the cut | After both reopens |
+|---|---|---|---|
+| `unclean_pending` | `f417bfa9…` / `605469b2…`, `8e037c6e…`, `4776a2a0…` | repair committed (commit 4, gen 2); capability queried `unknown_proposal`, then submitted `pending`; request checkpoint tick 17, 214 B | head 4, grants `[]`, marker 42, `restored_tick` 17; repair committed at 4, capability still `pending`, no approval or finish row |
+| `unclean_approved` | `103aa6a9…` / `d76e04b9…`, `bdabd2bd…`, `19d71d17…` | repair commit 4; capability `pending`, operator approval acknowledged, receipt committed (commit 6, gen 3); request checkpoint tick 29, 214 B | head 6, grants `["log"]`, marker 42, `restored_tick` 29; both receipts at their original commits, exactly one `operator_approve` row |
+| `unclean_lost_reply` | `dfe03164…` / `d1f29925…`, `d2b1ef0a…`, `6b421b52…` | real `submit` whose reply was discarded on the delegated stream: client `E_TRANSPORT` with the proposal ID; the operator observed the published commit 4 | head 4, marker 42, the receipt looked up as committed at 4 on each reopen; one journal row, no resubmission |
+| `unclean_never_sent` | `9e9133ab…` / `3895e3fc…`, `a0d5cd2d…`, `70f6fcfe…` | nothing submitted | head 2 (root), marker 41; the would-be proposal ID stays `unknown_proposal`, no intent row |
+
+All unclean boots ran under UIDs 1000/100000, the same host `ecbf384d6253…` and the same prepared image. Every surviving capture ended with complete rows (no torn tail on these runs).
+
+| Retained gate on `946f1e4` | Observed result |
+|---|---|
+| `make test` | 475 Cargo tests passed, 0 failed, 0 ignored, no `skipped:` note (60 result groups). Standalone E2E `8 passed, 0 failed, 0 skipped`; patch-queue model 4,202 states; quick benchmark completed. |
+| `make asan` | Passed; sanitizer host profile qualified; standalone E2E with that host 8/8, 0 skipped. |
+| `make -C runtime check-compilers` | Passed; GCC and Clang production host profiles qualified. |
+| `make test-managed` (production host) | `ok: true`, **302 checks passed**, 0 failed, 0 skipped; scenarios `boundary`, `limits`, `recovery`, `projects`, `array_extents`, `prepared`. |
+| `AGENTLANG_HOST=runtime/build/asan/agentlang-host make test-managed` | `ok: true`, **302 checks passed**, 0 skipped, same six scenarios; no sanitizer marker in any daemon log. |
+| `make test-projects`, then with the ASan/UBSan host | 9 of 9 `PASS` lines in each profile, no skip. |
+| `make test-array-extents`, then with the ASan/UBSan host | 14 of 14 `PASS` lines in each profile, no skip. |
+| `python3 -B tests/projects/managed_prepare/oracle.py --reference` / `--candidate` | Both `ok`, 10 of 10 self-check mutants rejected in each. |
+| `examples/managed-counter/run.sh` | Exit 0, `Demo complete`; operator host UID 1000, agent host UID 100000. |
+| Standalone foreign-UID case | `rpc: foreign_uid ok` without a `SKIP` line for `build`, `build/asan`, `build/gcc` and `build/clang`, in the user namespace of the [v0.2.0 record](#v020-release--qualified). |
+| `python3 -B tests/verification/check_evidence.py` | 576 references checked, 0 unresolved; 99 planned keys, 0 mismatches; 139 `E_`, 4 `W_`, 15 `TRAP_` names, none without a test mention. |
+
+The session ran with `NoNewPrivs: 0` as UID 1000, without root or `sudo`. No result was carried over from an earlier revision. The record commit also corrects the operator runbook in [`examples/managed-counter/README.md`](../../examples/managed-counter/README.md). That runbook said `--initial` on a nonempty store "would replace the recovered identity and user data". In fact the ledger refuses a different seed (`seed identity mismatch`) and never re-seeds an existing store.
+
+### Limits of the v0.6.0 qualification
+
+- **One recorded combination.** One QEMU/KVM version, guest kernel, glibc build, ext4 with default mount options, and virtio-blk raw disk. No other CPU, libc, kernel, storage controller or filesystem is qualified.
+- **Loss of the guest, not of the host.** An external `SIGKILL` of QEMU discards guest RAM and the guest page cache. The store image lived in the outer host's private temp directory, which on the recording host is a tmpfs. That file and the host page cache survive the stop. A write the guest had issued to the virtual disk therefore persisted whether or not it was flushed. The run proves that the supervisor's acknowledgements follow its writes to the disk. It does **not** exercise flush ordering, a volatile disk cache, torn sectors or physical power loss.
+- **Causal cut points only.** Each cut follows an observed acknowledgement. No cut was placed inside a write, so the "surviving valid prefix" rule was checked on complete journals only. The oracle self-test covers torn tails synthetically.
+- **One program and one cell.** The marker fixture and the managed counter on one machine. The 64 MiB per-domain quota is not the bound here; the 1 GiB filesystem is. The v0.5.0 handoff limits and the §7.8 fault-injection, hardware and sandboxing limits of the [v0.2.0 record](#limits-of-this-qualification) still apply.
+
+At qualification no later release was assigned. §10.2 remains research.
+
 ## v0.5 post-release audit
 
 Review base: integrated `0b123d1`, after the qualified `58e5d83` candidate below. The following are corrections, **not another release qualification**. The tickets record the integrated changes and the checks run on them:

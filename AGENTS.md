@@ -55,11 +55,11 @@ If a proposed feature violates any of the 10 Core Principles or touches an Expli
 
 ## Working with `agenticket`
 
-The shared ticket store is `.tickets/*.md`. The [v0.6 queue](README.md#v06-implementation-queue) is assigned: qualify cold restart of one managed cell on a persistent ext4 disk ([DESIGN.md §10.5](DESIGN.md#105-v06-disk-backed-cold-restart)). v0.5.0 is the latest **qualified** release; its queue and earlier queues are historical. The [qualification record](tests/verification/README.md) names the tested revision and limits.
+The shared ticket store is `.tickets/*.md`. No release queue is assigned: v0.6.0 is qualified (disk-backed cold restart, [DESIGN.md §10.5](DESIGN.md#105-v06-disk-backed-cold-restart)), and the next one needs an admitted amendment and tagged tickets ([DESIGN.md §10.2](DESIGN.md#102-choosing-what-follows)). The [v0.6](README.md#v06-implementation-queue) and earlier queues are historical. The [qualification record](tests/verification/README.md) names the tested revision and limits.
 
 1. For the assigned release, create each implementing agent's dedicated linked worktree from the current release integration base (`origin/main`). Set `RELEASE_TAG` to the assigned release's tag and inspect or atomically claim **only ready release tasks**:
    ```sh
-   RELEASE_TAG=v0.6
+   RELEASE_TAG=v0.X   # the assigned release's tag
    agenticket list --available --type task --tag "${RELEASE_TAG:?}" --json
    agenticket claim --next --type task --tag "${RELEASE_TAG:?}" --by "$AGENT_NAME" --ttl 45m --json
    ```

@@ -264,8 +264,9 @@ keep the same store directory on ext4 with flushes enabled and follow the seed-o
 2. **Stop and boot anew.** Stop the daemon (`SIGTERM`) and power off the guest. In the new OS
    instance mount the **same** ext4 filesystem (same UUID); never re-format or re-seed it.
 3. **Reopen without `--initial`.** Start `agentlangd --cell NAME --store DIR --runtime-dir DIR
-   --agent-fd FD` with a fresh socket pair. `--initial` on a nonempty store would replace the
-   recovered identity and user data, so it is only for the first boot. `inspect` reports the
+   --agent-fd FD` with a fresh socket pair. `--initial` is only for the first
+   boot: on a store that already holds a managed identity a different seed is refused
+   (`seed identity mismatch`), and the daemon never re-seeds or reformats an existing store. `inspect` reports the
    recovered `commit_id`, `ir_hash`, `granted` and `restored_tick`; read `state` and `source`.
 4. **Look up, do not resend.** Query `managed proposal` with the recorded proposal IDs. A
    committed receipt names the same `commit_id`/`generation` as before the reboot; a pending
