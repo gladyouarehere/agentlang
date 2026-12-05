@@ -1,5 +1,36 @@
 # Release verification
 
+## v0.3 post-release audit
+
+Reviewed `0b70f933bb..d7a8b436ce` (19 integrated commits, all eight v0.3 tasks done) and the older single-file, bundle, migration and host-test paths they use. Fixes, regression tests and the benchmark are at `424a002ac55c83ab69cd2f1fda3b41d5d020e591`. This is a post-release audit, **not** a new product version or a qualification of v0.4. The v0.3.0 candidate and its original results remain below.
+
+- **Authoring inputs:** project reads pin and check file type before opening for data; searchable directories need not be listable. Build and emitted patch outputs now refuse aliases of their inputs before writing or submitting. Legitimate rebuilds to independent outputs still work. Member errors are not hidden by a missing host on `run`. The lexer shares a member path across its spans rather than copying the entire path per token; byte and Unicode positions remain member-relative.
+- **Artifacts and migrations:** full output devices are `E_IO`, not successful empty artifacts; an intentional pipe close retains the old contract. Text fixes for another file name that file. Migration scaffolds for retargeted nested handles request the conversion actually needed; `diff` avoids a redundant finalization. Standalone's stale-base check is a **content hash**, not a generation counter; managed updates bind both commit and hash.
+- **Live evidence:** the harness checks the executable actually running, checks JSON booleans without treating numbers as equal, and observes the managed log effect after approval. Cleanup no longer signals a PID solely because a sidecar names it. The standalone example now actually starts from `.alproj`; the managed instructions compare the offline base with the saved source reply before verification/submission.
+
+| Checks on the corrected paths | Observed result |
+|---|---|
+| Focused Cargo targets (`--locked`) | **270 passed:** `al-syntax` lib/project/roundtrip/robustness 38; `al-check` lib/diff/patch_checks/structure/unit_checks 44; `al-cli` lib/cli/project_cli/project_diff/store/managed_build 114; `al-codegen-c` lib/codegen/migrate_codegen/descriptor 58; `al-ir` pipeline/manifest 16. |
+| `make test-projects` and `./tests/e2e/run.sh`, each on stock and ASan/UBSan hosts | **9/9 project observations and 8/8 standalone suites in each profile**, no skips. Same 3,103 packed bytes, `ir_hash 6cfe4fec…`, six byte-identical bundle artifacts, `bundle_hash 2b9f4eeb…`; matching live trap sites, wrapped-queue resize and restart. Malformed member: the exact identifier at `21:73` / bytes `791..803`, after a multibyte character on the same line. |
+| `make test-managed`, then `AGENTLANG_HOST=runtime/build/asan/agentlang-host make test-managed` | **214/214 in each profile**, no skips. The restricted launcher refused before startup (`NoNewPrivs: 1`); the passing runs used the normal unprivileged user session with the existing subordinate-ID mapping, not a single-UID fallback. The managed demo also reached `Demo complete`, operator UID 1000 / agent UID 100000. |
+| Standalone `AL_TEST_RPC_ONLY=foreign_uid` in the mapped user namespace | `rpc: foreign_uid ok`, without a skip, for the production and ASan/UBSan hosts. |
+| Frozen single-file compatibility and the published walkthrough | Built the v0.2 CLI **and host** from `e1f416b64a7ffb0eb7c819426c62b0974a8b72ab`: `tests/projects/work_queue/oracle.py` passed with those executables, including both pinned hashes and live FIFO behavior. The v0.3 runbook's standalone shell blocks, including the reference edit, passed with twelve successful `jq` checks. |
+| `python3 -B tests/verification/check_evidence.py` | 576 references, 0 unresolved; 99 planned keys, 0 mismatches. |
+
+### Local project authoring cost
+
+[`bench/project_authoring.py`](../../bench/project_authoring.py), release CLI, Intel Core Ultra 7 255H, x86-64 Linux 7.2.15/glibc 2.44, GCC 16.2.1, Rust 1.100.1, Python 3.14.8. Each row is 21 fresh processes after one warm-up, warm files, rotating case order. Time is end-to-end through receipt of stdout. Every result was checked against the independent seed or documented edit; `build` really invokes the native toolchain. [Reproduction](../../bench/README.md#parts).
+
+| Command on the FIFO | Median (ms) | p95 (ms) |
+|---|---:|---:|
+| `check` one file | 1.69 | 1.94 |
+| `check` three-member project | 1.64 | 2.11 |
+| `pack` project | 1.45 | 1.79 |
+| `diff` single-file base → edited project | 3.83 | 4.12 |
+| `build` project | 78.17 | 79.71 |
+
+The two `check` medians differ by less than their run-to-run spread. Native build is the costly operation on this small program; neither a speed advantage for projects nor a benefit from a particular backend follows. These are **not** managed commit latencies, cold-cache measurements or release thresholds. The next assignment addresses the observed five-edit capacity change: [fixed-array extents, §10.3](../../DESIGN.md#103-v04-fixed-array-extents).
+
 ## v0.3.0 release — qualified
 
 **Decision: v0.3.0 is release-qualified on the x86-64 Linux/glibc profile below, for the one-cell multi-file authoring contract of [`DESIGN.md` §10.1](../../DESIGN.md#101-v03-reproducible-multi-file-programs) only.** Every check ran on candidate `fa021db2da866c12898079836ba100ee7e507989` in a clean linked worktree. The later commit that adds this record changes only documentation. Product version 0.3.0 (`compiler/Cargo.toml`, set on the candidate before testing); runtime ABI remains 1; managed wire remains 2. No new target, latency or language claim.

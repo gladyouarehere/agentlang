@@ -8,7 +8,7 @@ The long-term goal is an **agentic operating system**: one in which the composit
 
 > **Status:** v0.2.0 was qualified for **one supervised cell** on the [recorded x86-64 Linux/glibc revision and profile](tests/verification/README.md). A separate agent UID can read and submit source; only the operator can grant capabilities. Start with the [managed counter](examples/managed-counter/).
 > The standalone interface still accepts **trusted native clients**. It is not a fallback for a managed agent.
-> **v0.3.0** adds [multi-file projects](examples/work-queue/) for one cell: `pack` reproduces the single-file program and `diff` derives an ordinary source patch offline, qualified on the [same profile](tests/verification/README.md#v030-release--qualified). No later release is assigned yet.
+> **v0.3.0** adds [multi-file projects](examples/work-queue/) for one cell: `pack` reproduces the single-file program and `diff` derives an ordinary source patch offline, qualified on the [same profile](tests/verification/README.md#v030-release--qualified). The [v0.3 post-release audit](tests/verification/README.md#v03-post-release-audit) and [v0.4 implementation queue](#v04-implementation-queue) are separate from that release decision.
 
 ---
 
@@ -20,7 +20,7 @@ The long-term goal is an **agentic operating system**: one in which the composit
 4. **The process is its own source of truth.** A running cell carries its canonical IR, its source (comments included), and a **Live Schema IDL** with content hashes, sizes, and offsets of every type. `agentlang source <cell>` returns the code that is actually running.
 5. **Typed live evaluation.** `eval` runs a type-checked, pure expression against live state; `exec` runs a verified one-shot transaction that is undone if it traps or breaks an invariant.
 6. **Typed, non-destructive state migration.** Changing a live type requires a `migrate` that is checked against the exact running `type_hash`. It reads the old state and builds the new one; the untouched old state is the rollback snapshot. Unchanged fields are derived (`..old`), including the elements of arenas, with handles preserved.
-7. **Patches cannot be lost or misapplied.** Each patch names the `base` hash of the program it was written against; a stale patch is rejected instead of overwriting someone else's change. With a store configured, the host journals committed generations and can restore checkpointed state on restart.
+7. **Patches name their base.** Standalone checks the current program's `ir_hash`; a same-IR state repair cannot be distinguished by that hash alone. Managed updates also bind the store commit and return a durable receipt. With a store configured, the host journals committed generations and can restore checkpointed state on restart.
 8. **No ambient authority.** A cell reaches native code only through capabilities resolved by the host. A patch cannot bind arbitrary C symbols or widen its capabilities without an explicit grant.
 
 ---
@@ -164,6 +164,22 @@ and the operator's is `agentlang --json operator --socket "$RUNTIME/operator.soc
 
 ---
 
+## v0.4 implementation queue
+
+**Goal:** make the FIFO's array declaration its only capacity literal. An author can then grow a live four-slot queue to eight without editing its initializer, invariants, index arithmetic and old-state modulus separately. [Language, IR and compatibility contract: DESIGN.md §10.3](DESIGN.md#103-v04-fixed-array-extents). This is planned work: the qualified language is still v0.3.0. No new runtime or managed protocol version.
+
+| Work | Prerequisites |
+|---|---|
+| [Freeze the v0.3 FIFO and old-writer checkpoint control](.tickets/tk-3d5f50.md) | None |
+| [Read `.len` from a checked fixed-array place](.tickets/tk-a72367.md) | None |
+| [Inherit a concrete expected array extent in `[e; _]`](.tickets/tk-889cf2.md) | None |
+| [Publish the single-extent FIFO and its independent resize oracle](.tickets/tk-28a925.md) | Both language forms |
+| [Prove standalone upgrade, resize, rollback and restart](.tickets/tk-9e0f82.md) | Old-writer control + new FIFO |
+| [Prove the source-only transition under two real UIDs](.tickets/tk-272fbd.md) | Old-writer control + new FIFO |
+| [Qualify one integrated v0.4.0 candidate, or record no-go](.tickets/tk-fbc78e.md) | Both live proofs |
+
+Start at `origin/main` in a dedicated linked worktree. `agenticket list --available --type task --tag v0.4 --json` lists only unclaimed tasks whose prerequisites are integrated and marked done.
+
 ## v0.3 implementation queue
 
 **Release goal:** an author can keep state types, operations and a cell in separate files, get diagnostics in the file to change, and turn an edit into an ordinary patch without a privileged connection. The running program and its hashes must match the single-file equivalent. This is one program with one namespace, not a package system. [Exact format, CLI and trust boundary](DESIGN.md#101-v03-reproducible-multi-file-programs).
@@ -181,7 +197,7 @@ and the operator's is `agentlang --json operator --socket "$RUNTIME/operator.soc
 
 All 8 release tasks above are complete. The [qualification record](tests/verification/README.md#v030-release--qualified) names the tested revision, both host profiles, the project/single-file identities and the limits.
 
-After the gate, compare the need for data-carrying enum variants with the measured case for a faster backend. Neither is assigned a version yet. [What would justify either choice](DESIGN.md#102-choosing-what-follows).
+The FIFO exposed a repeated capacity bound, so the [next release](#v04-implementation-queue) addresses fixed arrays. Payload enums and an alternate backend remain [unscheduled](DESIGN.md#102-choosing-what-follows); local CLI timings are not managed patch latency or proof of a faster backend.
 
 ## v0.2 implementation queue
 
