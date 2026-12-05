@@ -1,0 +1,129 @@
+{
+  "cell": "work_queue",
+  "capacity": 4,
+  "program": "expected.al",
+  "project": "examples/work-queue/queue.alproj",
+  "seed": {
+    "ir_hash": "6cfe4fec4a84afce6caadc1655f927b5a3cf3116ec55c66295df21792f7f94b1",
+    "state_type": "QueueState",
+    "state_type_hash": "8fe9800643624f547980835c1bc6a046a9e2a55a01c1f6da350c6e001cc4c6db"
+  },
+  "entries": {
+    "enqueue": {"params": ["i64"], "result": "bool"},
+    "dequeue": {"params": [], "result": "Option<i64>"},
+    "peek": {"params": [], "result": "Option<i64>"},
+    "size": {"params": [], "result": "usize"}
+  },
+  "scenario": [
+    {
+      "name": "empty queue",
+      "steps": [
+        {"source": "seed"},
+        {"state": {"items": [0, 0, 0, 0], "head": 0, "len": 0, "rejected": 0}},
+        {"call": "size", "args": [], "value": 0},
+        {"call": "peek", "args": [], "value": null},
+        {"call": "dequeue", "args": [], "value": null},
+        {"state": {"items": [0, 0, 0, 0], "head": 0, "len": 0, "rejected": 0}}
+      ]
+    },
+    {
+      "name": "two different enqueues",
+      "steps": [
+        {"call": "enqueue", "args": [101], "value": true},
+        {"call": "enqueue", "args": [202], "value": true},
+        {"call": "size", "args": [], "value": 2},
+        {"call": "peek", "args": [], "value": {"some": 101}},
+        {"state": {"items": [101, 202, 0, 0], "head": 0, "len": 2, "rejected": 0}}
+      ]
+    },
+    {
+      "name": "FIFO order",
+      "steps": [
+        {"call": "dequeue", "args": [], "value": {"some": 101}},
+        {"call": "peek", "args": [], "value": {"some": 202}},
+        {"state": {"items": [0, 202, 0, 0], "head": 1, "len": 1, "rejected": 0}}
+      ]
+    },
+    {
+      "name": "capacity boundary",
+      "steps": [
+        {"call": "enqueue", "args": [303], "value": true},
+        {"call": "enqueue", "args": [404], "value": true},
+        {"call": "enqueue", "args": [505], "value": true},
+        {"call": "size", "args": [], "value": 4},
+        {"state": {"items": [505, 202, 303, 404], "head": 1, "len": 4, "rejected": 0}}
+      ]
+    },
+    {
+      "name": "full rejection keeps queued jobs",
+      "steps": [
+        {"call": "enqueue", "args": [606], "value": false},
+        {"call": "size", "args": [], "value": 4},
+        {"call": "peek", "args": [], "value": {"some": 202}},
+        {"state": {"items": [505, 202, 303, 404], "head": 1, "len": 4, "rejected": 1}}
+      ]
+    },
+    {
+      "name": "drain back to empty",
+      "steps": [
+        {"call": "dequeue", "args": [], "value": {"some": 202}},
+        {"call": "dequeue", "args": [], "value": {"some": 303}},
+        {"call": "dequeue", "args": [], "value": {"some": 404}},
+        {"call": "dequeue", "args": [], "value": {"some": 505}},
+        {"call": "dequeue", "args": [], "value": null},
+        {"call": "size", "args": [], "value": 0},
+        {"state": {"items": [0, 0, 0, 0], "head": 1, "len": 0, "rejected": 1}}
+      ]
+    },
+    {
+      "name": "seed accepts a non-positive job id",
+      "steps": [
+        {"call": "enqueue", "args": [7], "value": true},
+        {"call": "enqueue", "args": [-5], "value": true},
+        {"call": "enqueue", "args": [8], "value": true},
+        {"state": {"items": [0, 7, -5, 8], "head": 1, "len": 3, "rejected": 1}}
+      ]
+    },
+    {
+      "name": "positive job id edit preserves queued jobs",
+      "steps": [
+        {"apply": "edit"},
+        {"source": "edit"},
+        {"state": {"items": [0, 7, -5, 8], "head": 1, "len": 3, "rejected": 1}},
+        {"call": "enqueue", "args": [0], "value": false},
+        {"call": "enqueue", "args": [-1], "value": false},
+        {"call": "enqueue", "args": [9], "value": true},
+        {"state": {"items": [9, 7, -5, 8], "head": 1, "len": 4, "rejected": 1}},
+        {"stale_apply": "edit"},
+        {"call": "dequeue", "args": [], "value": {"some": 7}},
+        {"call": "dequeue", "args": [], "value": {"some": -5}},
+        {"call": "dequeue", "args": [], "value": {"some": 8}},
+        {"call": "dequeue", "args": [], "value": {"some": 9}},
+        {"call": "dequeue", "args": [], "value": null},
+        {"state": {"items": [0, 0, 0, 0], "head": 1, "len": 0, "rejected": 1}}
+      ]
+    }
+  ],
+  "edit": {
+    "member": "queue/operations.al",
+    "old": [
+      "/// Appends `job` at the tail. Returns false and leaves every queued job in place when the",
+      "/// queue is full; the refusal is counted in `rejected`.",
+      "fn queue_push(inout q: QueueState, job: i64) -> bool {",
+      ""
+    ],
+    "new": [
+      "/// Appends `job` at the tail. Returns false and leaves every queued job in place when the",
+      "/// queue is full; the refusal is counted in `rejected`. Job ids are positive: 0 marks a free",
+      "/// slot, so a job id of 0 or below is refused without being counted.",
+      "fn queue_push(inout q: QueueState, job: i64) -> bool {",
+      "    if job <= 0 {",
+      "        return false;",
+      "    }",
+      ""
+    ],
+    "changed": ["queue_push"],
+    "ir_hash": "72676cbf375dfb251112ff5feeb73fcc3be195044d5ba273f2558804855dd87c",
+    "state_type_hash": "8fe9800643624f547980835c1bc6a046a9e2a55a01c1f6da350c6e001cc4c6db"
+  }
+}
