@@ -1179,6 +1179,162 @@ static void test_allocate_gate(void)
     al_domain_destroy(d);
 }
 
+/* ---- 10. Payload enums (DESIGN.md §10.6.2) --------------------------------------- */
+
+/* enum ParseResult { Ok(i64), Err(usize) }, enum Jobs { Empty, Queue(Arena<u32>) },
+ * enum Flag { Clear, Set(bool) }, laid out as generated C declares them. */
+typedef struct { uint32_t tag; union { int64_t v0; uint64_t v1; } payload; } pe_parse_t;
+typedef struct { uint32_t tag; union { al_arena_t v1; } payload; } pe_jobs_t;
+typedef struct { uint32_t tag; union { uint8_t v1; } payload; } pe_flag_t;
+typedef struct { pe_parse_t r; pe_jobs_t q; pe_flag_t f; pe_parse_t e; } pe_root_t;
+enum { E_I64, E_USIZE, E_U32, E_BOOL, E_ARENA, E_PARSE, E_JOBS, E_FLAG, E_ROOT, E_N };
+static const char *const pe_parse_names[] = {"Ok", "Err"};
+static const char *const pe_jobs_names[] = {"Empty", "Queue"};
+static const char *const pe_flag_names[] = {"Clear", "Set"};
+static const al_field_desc_t pe_parse_variants[] = {{"Ok", E_I64, 8}, {"Err", E_USIZE, 8}};
+static const al_field_desc_t pe_jobs_variants[] = {{"Empty", UINT32_MAX, 8}, {"Queue", E_ARENA, 8}};
+static const al_field_desc_t pe_flag_variants[] = {{"Clear", UINT32_MAX, 4}, {"Set", E_BOOL, 4}};
+static const al_field_desc_t pe_root_fields[] = {
+    FIELD(pe_root_t, r, E_PARSE), FIELD(pe_root_t, q, E_JOBS), FIELD(pe_root_t, f, E_FLAG),
+    FIELD(pe_root_t, e, E_PARSE),
+};
+static const al_type_desc_t pe_types[E_N] = {
+    [E_I64] = SCALAR(AL_K_I64, int64_t), [E_USIZE] = SCALAR(AL_K_USIZE, size_t),
+    [E_U32] = SCALAR(AL_K_U32, uint32_t), [E_BOOL] = SCALAR(AL_K_BOOL, bool),
+    [E_ARENA] = {.kind = AL_K_ARENA, .size = sizeof(al_arena_t), .align = 8, .elem = E_U32},
+    [E_PARSE] = {.kind = AL_K_PAYLOAD_ENUM, .size = 16, .align = 8, .is_copy = 1, .count = 2,
+                 .payload_offset = 8, .fields = pe_parse_variants, .variants = pe_parse_names},
+    [E_JOBS] = {.kind = AL_K_PAYLOAD_ENUM, .size = 48, .align = 8, .count = 2,
+                .payload_offset = 8, .fields = pe_jobs_variants, .variants = pe_jobs_names},
+    [E_FLAG] = {.kind = AL_K_PAYLOAD_ENUM, .size = 8, .align = 4, .is_copy = 1, .count = 2,
+                .payload_offset = 4, .fields = pe_flag_variants, .variants = pe_flag_names},
+    [E_ROOT] = STRUCT(pe_root_t, pe_root_fields, 0),
+};
+_Static_assert(sizeof(pe_parse_t) == 16 && offsetof(pe_parse_t, payload) == 8, "ParseResult");
+_Static_assert(sizeof(pe_jobs_t) == 48 && offsetof(pe_jobs_t, payload) == 8, "Jobs");
+_Static_assert(sizeof(pe_flag_t) == 8 && offsetof(pe_flag_t, payload) == 4, "Flag");
+
+/* Wire offsets in the payload of the Queue state: r (4 + 8), q (4 + 8 + 3 slots
+ * of 8), f (4 + 1), e (4 + 8). */
+enum { PE_R_TAG = 0, PE_Q_TAG = 12, PE_Q_HIGH = 16, PE_F_TAG = 48, PE_F_BOOL = 52, PE_E_TAG = 53,
+       PE_QUEUE_LEN = 65, PE_EMPTY_LEN = 12 + 4 + 4 + 12 };
+
+/* garbage fills every byte the value does not define, inactive payloads included. */
+static void build_pe(al_domain_t *d, pe_root_t *s, bool queue, unsigned char garbage)
+{
+    memset(s, garbage, sizeof(*s));
+    s->r.tag = 0;
+    s->r.payload.v0 = -5;
+    s->e.tag = 1;
+    s->e.payload.v1 = 7;
+    s->q.tag = queue;
+    s->f.tag = queue;
+    if (!queue) return;
+    s->f.payload.v1 = 1;
+    al_arena_t *a = &s->q.payload.v1;
+    al_arena_init_in(a, 4, 4);
+    al_handle_t h[3];
+    for (uint32_t i = 0; i < 3; i++) {
+        uint32_t v = 10 * (i + 1);
+        CHECK(al_arena_alloc_in(d, a, &v, sizeof(v), &h[i]));
+    }
+    CHECK(al_arena_free_in(a, h[1]));
+}
+
+static void test_payload_enum(void)
+{
+    al_domain_t *d = al_domain_create(0);
+    CHECK(d != NULL);
+    if (!d) return;
+    al_alstate_anchor_t anchor = golden_anchor();
+    al_alstate_error_t err;
+    pe_root_t s, a, b;
+    build_pe(d, &s, true, 0xA5);
+    const char *why = NULL;
+    CHECK(al_reflect_validate(pe_types, E_ROOT, &s, &why));
+
+    /* Round trip of the owned payload: discriminant, then the active arena. */
+    buf_t first = {0}, second = {0};
+    CHECK(encode(pe_types, E_ROOT, &s, &anchor, &first, &err));
+    CHECK(first.len == PAYLOAD_OFF + PE_QUEUE_LEN + 4);
+    const unsigned char *wp = first.data + PAYLOAD_OFF;
+    CHECK(get_u32(wp + PE_R_TAG) == 0 && get_u32(wp + PE_Q_TAG) == 1 && get_u32(wp + PE_Q_HIGH) == 3);
+    CHECK(get_u32(wp + PE_F_TAG) == 1 && wp[PE_F_BOOL] == 1 && get_u32(wp + PE_E_TAG) == 1);
+    void *state = NULL;
+    al_domain_t *dd = NULL;
+    CHECK(decode_mem(first.data, first.len, &anchor, pe_types, E_ROOT, NULL, &state, &dd, &err));
+    if (state && dd) {
+        pe_root_t *r = state;
+        CHECK(al_reflect_validate(pe_types, E_ROOT, r, &why));
+        CHECK(al_domain_count(dd) == 3); /* root, slots, generations */
+        CHECK(r->q.payload.v1.slots != s.q.payload.v1.slots);
+        char *x = dump(pe_types, E_ROOT, &s), *y = dump(pe_types, E_ROOT, r);
+        CHECK(x && y && !strcmp(x, y));
+        CHECK(x && strstr(x, "\"q\":{\"Queue\":{\"len\":2,"));
+        free(x);
+        free(y);
+        CHECK(encode(pe_types, E_ROOT, r, &anchor, &second, &err));
+        CHECK(first.len == second.len && !memcmp(first.data, second.data, first.len));
+        al_domain_destroy(dd);
+    }
+
+    /* Inactive payload bytes are never written: unit variants with different
+     * garbage encode identically, and decode as zero. */
+    build_pe(d, &a, false, 0xA5);
+    build_pe(d, &b, false, 0x5A);
+    CHECK(encode(pe_types, E_ROOT, &a, &anchor, &first, &err));
+    CHECK(encode(pe_types, E_ROOT, &b, &anchor, &second, &err));
+    CHECK(first.len == PAYLOAD_OFF + PE_EMPTY_LEN + 4);
+    CHECK(first.len == second.len && !memcmp(first.data, second.data, first.len));
+    state = NULL;
+    dd = NULL;
+    CHECK(decode_mem(first.data, first.len, &anchor, pe_types, E_ROOT, NULL, &state, &dd, &err));
+    if (state && dd) {
+        const pe_root_t *r = state;
+        static const unsigned char zero[sizeof(al_arena_t)];
+        CHECK(r->q.tag == 0 && !memcmp(&r->q.payload, zero, sizeof(r->q.payload)));
+        CHECK(r->f.tag == 0 && r->f.payload.v1 == 0 && r->e.payload.v1 == 7);
+        CHECK(al_domain_count(dd) == 1);
+        char *x = dump(pe_types, E_ROOT, r);
+        CHECK(x && !strcmp(x, "{\"r\":{\"Ok\":-5},\"q\":\"Empty\",\"f\":\"Clear\",\"e\":{\"Err\":7}}"));
+        free(x);
+        al_domain_destroy(dd);
+    }
+
+    /* An invalid discriminant cannot be encoded. */
+    a.q.tag = 2;
+    CHECK(!encode(pe_types, E_ROOT, &a, &anchor, &first, &err) && !strcmp(err.code, "E_STATE_INVALID"));
+    CHECK(err.reason && !strcmp(err.reason, "invalid enum discriminant"));
+
+    /* Decoding rejects a discriminant >= count and an invalid active payload,
+     * also after an active arena was allocated (allocations 1 and 2). */
+    CHECK(encode(pe_types, E_ROOT, &s, &anchor, &first, &err));
+    static const struct { const char *label; size_t at; unsigned width; uint32_t value;
+                          uint32_t max_allocs; } cases[] = {
+        {"codec.reject/payload-enum-discriminant (r = count)", PE_R_TAG, 4, 2, 1},
+        {"codec.reject/payload-enum-discriminant (q = count)", PE_Q_TAG, 4, 2, 1},
+        {"codec.reject/payload-enum-discriminant (q = 0xffffffff)", PE_Q_TAG, 4, UINT32_MAX, 1},
+        {"codec.reject/payload-enum-active-payload (f.Set = 2)", PE_F_BOOL, 1, 2, 3},
+        {"codec.reject/payload-enum-discriminant (e = count, after the arena)", PE_E_TAG, 4, 2, 3},
+        {"codec.reject/payload-enum-unit-variant (q = Empty reads the arena header as f)", PE_Q_TAG, 4, 0, 1},
+    };
+    unsigned char *f = malloc(first.len);
+    CHECK(f != NULL);
+    for (size_t i = 0; f && i < sizeof(cases) / sizeof(cases[0]); i++) {
+        memcpy(f, first.data, first.len);
+        put_le(f + PAYLOAD_OFF + cases[i].at, cases[i].value, cases[i].width);
+        fix_crc(f, first.len);
+        EXPECT_REJECT(cases[i].label, pe_types, E_ROOT, f, first.len, &anchor,
+                      "E_CHECKPOINT_INVALID", cases[i].max_allocs);
+    }
+    free(f);
+    free(first.data);
+    free(second.data);
+    al_arena_destroy_in(d, &s.q.payload.v1);
+    CHECK(al_domain_count(d) == 0);
+    al_domain_destroy(d);
+}
+
 int main(void)
 {
     memset(hash1, '1', 64);
@@ -1193,6 +1349,7 @@ int main(void)
     test_mutations();
     test_codec_reject();
     test_allocate_gate();
+    test_payload_enum();
 #if defined(__LP64__) && defined(__x86_64__) && defined(__linux__) && defined(__gnu_linux__)
     CHECK(al_alstate_host_target() && !strcmp(al_alstate_host_target(), target));
 #else

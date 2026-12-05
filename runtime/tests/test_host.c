@@ -765,6 +765,7 @@ static void test_gates(void)
         {"cell_counter_clockcap", IR_CK2, IR_C1, NULL, "E_CAP_NOT_GRANTED"},
         {"cell_counter_v2", IR_C2, IR_C1, "\"snapshot\":\"none\"", "E_BAD_REQUEST"},
         {"cell_counter_invtrap", IR_C6, IR_C1, NULL, "E_INVARIANT_VIOLATION"},
+        {"cell_counter_badtype", IR_CT, IR_C1, NULL, "E_LOAD_FAILED"},
     };
     size_t entries = 1;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -781,6 +782,11 @@ static void test_gates(void)
         }
         if (strcmp(c->code, "E_STATE_HASH_MISMATCH") == 0)
             EXPECT(r, is_str(&r, "error.details.active_state_type_hash", HS_COUNTER));
+        if (strcmp(c->fixture, "cell_counter_badtype") == 0) {
+            EXPECT(r, is_str(&r, "error.message",
+                             "malformed descriptor: type 3: payload enum variant is not at the payload offset"));
+            EXPECT(r, num(&r, "error.details.type_index") == 3);
+        }
         drop(&r);
         char want[128];
         snprintf(want, sizeof(want), "patch:rejected:null:%s", c->code);
@@ -811,7 +817,7 @@ static void test_gates(void)
     EXPECT(r, is_str(&r, "result.caps.granted[0]", "clock") && is_str(&r, "result.ir_hash", IR_CK));
     drop(&r);
     r = call(h, "history", NULL);
-    EXPECT(r, is_str(&r, "result.entries[18].grant[0]", "clock") && num(&r, "result.entries[18].gen") == 2);
+    EXPECT(r, is_str(&r, "result.entries[19].grant[0]", "clock") && num(&r, "result.entries[19].gen") == 2);
     drop(&r);
     free(before);
     stop(&l);

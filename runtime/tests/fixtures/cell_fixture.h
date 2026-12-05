@@ -30,6 +30,7 @@
 #define IR_C8 H64("c8c8c8c8")   /* no base: built from scratch */
 #define IR_CA H64("cacacaca")   /* base C1: wrong ABI version */
 #define IR_CZ H64("c2c2c2ff")   /* base C1: wrong descriptor size */
+#define IR_CT H64("c9c9c9c9")   /* base C1: inconsistent payload-enum type entry */
 #define IR_CO H64("c0c0c0c0")   /* base C1: another cell */
 #define IR_CX H64("cdcdcd00")   /* base C1: unavailable import */
 #define IR_CK H64("cccccccc")   /* base C1: imports the clock */
@@ -138,6 +139,7 @@
 #ifndef COUNTER_DESTROY
 #define COUNTER_DESTROY 0 /* 1: logs "destroy" */
 #endif
+/* COUNTER_EXTRA_TYPE: an initializer for one more type table entry, T_EXTRA. */
 
 typedef struct al_t_CounterState {
     int64_t f_count;
@@ -155,7 +157,13 @@ _Static_assert(offsetof(al_t_CounterState, f_step_size) == 8, "IDL offsetof mism
 _Static_assert(offsetof(al_t_CounterState, f_last_dt) == 16, "IDL offsetof mismatch: CounterState.last_dt");
 _Static_assert(offsetof(al_t_CounterState, f_ticks) == 24, "IDL offsetof mismatch: CounterState.ticks");
 
-enum { T_I64, T_F64, T_STATE, T_COUNT };
+enum {
+    T_I64, T_F64, T_STATE,
+#ifdef COUNTER_EXTRA_TYPE
+    T_EXTRA,
+#endif
+    T_COUNT
+};
 static const al_field_desc_t counter_fields[] = {
     {"count", T_I64, offsetof(al_t_CounterState, f_count)},
     {"step_size", T_I64, offsetof(al_t_CounterState, f_step_size)},
@@ -170,6 +178,9 @@ static const al_type_desc_t counter_types[T_COUNT] = {
     [T_F64] = {AL_K_F64, 8, 8, 1, "f64", HASH_F64, 0, 0, 0, NULL, NULL},
     [T_STATE] = {AL_K_STRUCT, sizeof(al_t_CounterState), 8, 1, "CounterState", COUNTER_STATE_HASH,
                  0, 4 + COUNTER_WIDE, 0, counter_fields, NULL},
+#ifdef COUNTER_EXTRA_TYPE
+    [T_EXTRA] = COUNTER_EXTRA_TYPE,
+#endif
 };
 
 enum {

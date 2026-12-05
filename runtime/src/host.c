@@ -487,7 +487,16 @@ static bool abi_gate(const al_cell_descriptor_t *d, bool initial, al_host_error_
         return false;
     }
     const char *problem = descriptor_problem(d, initial);
-    if (problem) al_host_error_set(err, "E_LOAD_FAILED", "malformed descriptor: %s", problem);
+    if (problem) {
+        al_host_error_set(err, "E_LOAD_FAILED", "malformed descriptor: %s", problem);
+        return false;
+    }
+    uint32_t index;
+    problem = al_reflect_types_problem(d->types, d->type_count, &index);
+    if (problem) {
+        al_host_error_set(err, "E_LOAD_FAILED", "malformed descriptor: type %u: %s", index, problem);
+        al_host_error_u64(err, "type_index", index);
+    }
     return problem == NULL;
 }
 

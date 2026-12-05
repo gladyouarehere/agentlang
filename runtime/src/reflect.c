@@ -3,6 +3,20 @@
 
 #include <string.h>
 
+static uint32_t load_tag(const unsigned char *p)
+{
+    uint32_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+/* Payload type of the active variant of a payload enum (DESIGN.md §10.6.2):
+ * UINT32_MAX for a unit variant. The caller has checked the tag. */
+static uint32_t active_payload(const al_type_desc_t *t, const unsigned char *p)
+{
+    return t->fields[load_tag(p)].type;
+}
+
 static bool write_handle(al_json_t *j, al_handle_t h)
 {
     return al_json_object_begin(j) && al_json_key(j, "index") && al_json_u64(j, h.index) &&
@@ -42,8 +56,10 @@ static bool write_value(writer *w, uint32_t type, const unsigned char *p, size_t
     size_t skip = 0, take = 0;
     if (t->kind == AL_K_ARRAY) window(w, t->count, &skip, &take);
     if (t->kind == AL_K_ARENA) window(w, ((const al_arena_t *)p)->len, &skip, &take);
+    if (t->kind == AL_K_PAYLOAD_ENUM && load_tag(p) >= t->count) return false;
     if (!depth && (t->kind == AL_K_STRUCT || t->kind == AL_K_ARRAY || t->kind == AL_K_ARENA ||
-                   (t->kind == AL_K_OPTION && *p == 1))) {
+                   (t->kind == AL_K_OPTION && *p == 1) ||
+                   (t->kind == AL_K_PAYLOAD_ENUM && active_payload(t, p) != UINT32_MAX))) {
         w->page->truncated = true;
         return al_json_null(j);
     }
@@ -71,6 +87,12 @@ static bool write_value(writer *w, uint32_t type, const unsigned char *p, size_t
         al_handle_t h;
         memcpy(&h, p, sizeof(h));
         return write_handle(j, h);
+    }
+    case AL_K_PAYLOAD_ENUM: {
+        const al_field_desc_t *f = &t->fields[load_tag(p)];
+        if (f->type == UINT32_MAX) return al_json_string(j, f->name);
+        return al_json_object_begin(j) && al_json_key(j, f->name) &&
+               write_value(w, f->type, p + t->payload_offset, depth - 1) && al_json_object_end(j);
     }
     case AL_K_OPTION:
         if (*p == 0) return al_json_null(j);
@@ -169,6 +191,20 @@ bool al_reflect_resolve(const al_type_desc_t *types, uint32_t type_count, uint32
             }
             p += t->fields[i].offset;
             type = t->fields[i].type;
+        } else if (t->kind == AL_K_PAYLOAD_ENUM) {
+            /* Only the active variant's payload exists (DESIGN.md §10.6.2). */
+            uint32_t tag = load_tag(p), i = 0;
+            if (tag >= t->count) return path_error(e, "invalid enum discriminant");
+            while (i < t->count && !(strlen(t->fields[i].name) == n &&
+                   !memcmp(t->fields[i].name, name, n))) ++i;
+            if (i == t->count) {
+                e->fields = t->fields; e->field_count = t->count;
+                return path_error(e, "unknown variant");
+            }
+            if (i != tag || t->fields[i].type == UINT32_MAX)
+                return path_error(e, "inactive variant");
+            p += t->payload_offset;
+            type = t->fields[i].type;
         } else if (t->kind == AL_K_HANDLE) {
             if (n == 3 && !memcmp(name, "gen", 3)) p += offsetof(al_handle_t, gen);
             else if (!(n == 5 && !memcmp(name, "index", 5)))
@@ -210,28 +246,47 @@ bool al_reflect_resolve(const al_type_desc_t *types, uint32_t type_count, uint32
     return true;
 }
 
-bool al_reflect_walk_arenas(const al_type_desc_t *types, uint32_t type, const void *ptr,
-                            al_arena_visitor visit, void *user)
+/* A refusing visitor stops the walk. An invalid payload-enum tag only skips that
+ * value and sets *bad, so that the remaining arenas are still visited: reclaim
+ * must keep every buffer the state still references, clone reports failure. */
+static bool walk(const al_type_desc_t *types, uint32_t type, const unsigned char *p,
+                 al_arena_visitor visit, void *user, bool *bad)
 {
     const al_type_desc_t *t = &types[type];
-    const unsigned char *p = ptr;
     if (t->is_copy) return true;
     switch (t->kind) {
-    case AL_K_ARENA: return visit(ptr, t->elem, user);
+    case AL_K_ARENA: return visit((const al_arena_t *)p, t->elem, user);
     case AL_K_ARRAY:
         for (uint32_t i = 0; i < t->count; i++) {
-            if (!al_reflect_walk_arenas(types, t->elem, p + (size_t)i * types[t->elem].size,
-                                        visit, user)) return false;
+            if (!walk(types, t->elem, p + (size_t)i * types[t->elem].size, visit, user, bad))
+                return false;
         }
         break;
     case AL_K_STRUCT:
         for (uint32_t i = 0; i < t->count; i++) {
             const al_field_desc_t *f = &t->fields[i];
-            if (!al_reflect_walk_arenas(types, f->type, p + f->offset, visit, user)) return false;
+            if (!walk(types, f->type, p + f->offset, visit, user, bad)) return false;
         }
         break;
+    case AL_K_PAYLOAD_ENUM: {
+        if (load_tag(p) >= t->count) {
+            *bad = true;
+            break;
+        }
+        uint32_t payload = active_payload(t, p);
+        if (payload != UINT32_MAX && !walk(types, payload, p + t->payload_offset, visit, user, bad))
+            return false;
+        break;
+    }
     }
     return true;
+}
+
+bool al_reflect_walk_arenas(const al_type_desc_t *types, uint32_t type, const void *ptr,
+                            al_arena_visitor visit, void *user)
+{
+    bool bad = false;
+    return walk(types, type, ptr, visit, user, &bad) && !bad;
 }
 
 typedef struct {
@@ -268,6 +323,11 @@ static const char *invalid(const al_type_desc_t *types, uint32_t type, const uns
         uint32_t v;
         memcpy(&v, p, sizeof(v));
         return v >= t->count ? "invalid enum discriminant" : NULL;
+    }
+    case AL_K_PAYLOAD_ENUM: {
+        if (load_tag(p) >= t->count) return "invalid enum discriminant";
+        uint32_t payload = active_payload(t, p);
+        return payload == UINT32_MAX ? NULL : invalid(types, payload, p + t->payload_offset);
     }
     case AL_K_STRUCT:
         for (uint32_t i = 0; i < t->count; i++) {
@@ -325,4 +385,51 @@ bool al_reflect_validate(const al_type_desc_t *types, uint32_t type, const void 
 {
     *reason = invalid(types, type, ptr);
     return *reason == NULL;
+}
+
+static bool pow2(uint32_t v) { return v && !(v & (v - 1)); }
+
+static const char *payload_enum_problem(const al_type_desc_t *types, uint32_t type_count,
+                                        const al_type_desc_t *t)
+{
+    if (!t->count || !t->variants || !t->fields) return "payload enum has no variant table";
+    if (!pow2(t->align) || t->align < 4 || t->align > 64 || t->size % t->align)
+        return "payload enum has an invalid alignment";
+    if (t->payload_offset < 4 || t->payload_offset > t->size)
+        return "payload enum has an invalid payload offset";
+    bool payloads = false, all_copy = true;
+    for (uint32_t i = 0; i < t->count; i++) {
+        const al_field_desc_t *f = &t->fields[i];
+        if (!f->name || !t->variants[i] || strcmp(f->name, t->variants[i]))
+            return "payload enum variant names disagree";
+        if (f->type == UINT32_MAX) continue;
+        if (f->type >= type_count) return "payload enum variant has an unknown payload type";
+        const al_type_desc_t *pt = &types[f->type];
+        if (f->offset != t->payload_offset) return "payload enum variant is not at the payload offset";
+        if (pt->size > t->size - t->payload_offset || (pt->align && t->payload_offset % pt->align))
+            return "payload enum variant payload does not fit";
+        payloads = true;
+        all_copy = all_copy && pt->is_copy;
+    }
+    if (!payloads) return "payload enum has no payload variant";
+    if (t->is_copy && !all_copy) return "payload enum is marked Copy with an Owned payload";
+    return NULL;
+}
+
+const char *al_reflect_types_problem(const al_type_desc_t *types, uint32_t type_count,
+                                     uint32_t *index_out)
+{
+    *index_out = 0;
+    if (type_count && !types) return "missing type table";
+    for (uint32_t i = 0; i < type_count; i++) {
+        const al_type_desc_t *t = &types[i];
+        const char *why = NULL;
+        if (t->kind < AL_K_BOOL || t->kind > AL_K_PAYLOAD_ENUM) why = "unknown type kind";
+        else if (t->kind == AL_K_PAYLOAD_ENUM) why = payload_enum_problem(types, type_count, t);
+        if (why) {
+            *index_out = i;
+            return why;
+        }
+    }
+    return NULL;
 }

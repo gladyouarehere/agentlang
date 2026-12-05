@@ -68,12 +68,20 @@ static bool unit_gates(const al_unit_descriptor_t *d, const al_cell_descriptor_t
         al_host_error_set(err, "E_LOAD_FAILED", "the unit does not implement %s", exec ? "exec" : "eval");
         return false;
     }
+    uint32_t index;
+    const char *problem = al_reflect_types_problem(d->types, d->type_count, &index);
+    if (problem) {
+        al_host_error_set(err, "E_LOAD_FAILED", "malformed unit descriptor: type %u: %s", index, problem);
+        al_host_error_u64(err, "type_index", index);
+        return false;
+    }
     if (d->result_type == UINT32_MAX) {
         if (exec) return true;
     } else if (d->types && d->result_type < d->type_count) {
         const al_type_desc_t *t = &d->types[d->result_type];
         if (t->is_copy && t->size && t->align && t->align <= 64 && !(t->align & (t->align - 1)) &&
-            t->kind >= AL_K_BOOL && t->kind < AL_K_ARENA && t->name && t->type_hash)
+            ((t->kind >= AL_K_BOOL && t->kind < AL_K_ARENA) || t->kind == AL_K_PAYLOAD_ENUM) &&
+            t->name && t->type_hash)
             return true;
     }
     al_host_error_set(err, "E_LOAD_FAILED", "the unit has no valid Copy result layout");

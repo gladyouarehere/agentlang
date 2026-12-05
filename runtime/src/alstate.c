@@ -220,6 +220,13 @@ static bool value_size(const al_type_desc_t *types, uint32_t type, const unsigne
     case AL_K_OPTION:
         if (!add_size(total, 1)) return false;
         return p[0] == 0 || value_size(types, t->elem, p + t->payload_offset, total);
+    case AL_K_PAYLOAD_ENUM: {
+        /* Discriminant, then the active payload only (DESIGN.md §10.6.2). */
+        uint32_t tag = load_u32(p);
+        if (tag >= t->count || !add_size(total, 4)) return false;
+        uint32_t payload = t->fields[tag].type;
+        return payload == UINT32_MAX || value_size(types, payload, p + t->payload_offset, total);
+    }
     case AL_K_STRUCT:
         for (uint32_t i = 0; i < t->count; i++) {
             if (!value_size(types, t->fields[i].type, p + t->fields[i].offset, total))
@@ -325,6 +332,14 @@ static void enc_value(encoder *e, const al_type_desc_t *types, uint32_t type,
         enc_le(e, p[0], 1);
         if (p[0]) enc_value(e, types, t->elem, p + t->payload_offset);
         break;
+    case AL_K_PAYLOAD_ENUM: {
+        uint32_t tag = load_u32(p);
+        enc_le(e, tag, 4);
+        /* Validated before encoding; a tag changed since then is caught by the size check. */
+        uint32_t payload = tag < t->count ? t->fields[tag].type : UINT32_MAX;
+        if (payload != UINT32_MAX) enc_value(e, types, payload, p + t->payload_offset);
+        break;
+    }
     case AL_K_STRUCT:
         for (uint32_t i = 0; i < t->count; i++)
             enc_value(e, types, t->fields[i].type, p + t->fields[i].offset);
@@ -560,6 +575,15 @@ static bool dec_value(decoder *d, uint32_t type, unsigned char *p)
             return false;
         memcpy(p, &h, sizeof(h));
         return true;
+    }
+    case AL_K_PAYLOAD_ENUM: {
+        /* Inactive payload bytes stay as the zeroed candidate domain left them. */
+        uint32_t v;
+        if (!dec_u32(d, &v, "truncated enum")) return false;
+        if (v >= t->count) return dec_invalid(d, "invalid enum discriminant");
+        memcpy(p, &v, sizeof(v));
+        uint32_t payload = t->fields[v].type;
+        return payload == UINT32_MAX || dec_value(d, payload, p + t->payload_offset);
     }
     case AL_K_OPTION:
         if (!dec_get(d, b, 1, "truncated option tag")) return false;

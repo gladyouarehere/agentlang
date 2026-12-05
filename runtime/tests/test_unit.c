@@ -299,6 +299,25 @@ static void typed_eval(test_host_t *t, int64_t amount)
     unchanged(t, before);
 }
 
+/* A Copy payload-enum result (DESIGN.md §10.6.2, §8.7), and a unit whose type
+ * table has an inconsistent payload-enum entry, refused before it runs. */
+static void payload_eval(test_host_t *t, int64_t amount)
+{
+    state_copy_t before = save(t);
+    reply_t r = unit(t, "eval", "unit_eval_payload", UNIT_IR2, "");
+    EXPECT(&r, flag(&r, "ok") && !flag(&r, "result.truncated"));
+    EXPECT(&r, text_is(&r, "result.type", "ParseResult") && text_is(&r, "result.type_hash", H64("bd000030")));
+    EXPECT(&r, sint(&r, "result.value.Ok") == amount && !at(&r, "result.value.Err"));
+    drop(&r);
+    r = unit(t, "eval", "unit_eval_badtype", UNIT_IR2, "");
+    error_is(&r, "E_LOAD_FAILED");
+    EXPECT(&r, text_is(&r, "error.message",
+                       "malformed unit descriptor: type 2: payload enum variant has an unknown payload type"));
+    EXPECT(&r, unum(&r, "error.details.type_index") == 2);
+    drop(&r);
+    unchanged(t, before);
+}
+
 static uint64_t now_ns(void)
 {
     struct timespec ts;
@@ -360,6 +379,7 @@ static void gates(test_host_t *t)
         {"unit_eval", "unit_exec", UNIT_IR2, "", "E_LOAD_FAILED"}, /* wrong kind */
         {"unit_cell", NULL, UNIT_IR2, "", "E_LOAD_FAILED"}, /* no unit symbol */
         {"unit_missing", NULL, UNIT_IR2, "", "E_LOAD_FAILED"},
+        {"unit_eval_badtype", NULL, UNIT_IR2, "", "E_LOAD_FAILED"}, /* inconsistent type table */
         {"unit_repair", NULL, UNIT_IR2, ",\"deadline_ms\":4294967296", "E_BAD_REQUEST"},
     };
     static const char *const methods[] = {"exec", "eval"};
@@ -389,6 +409,7 @@ static void test_units(void)
 
     /* Each unit uses a different import table from the ordinary step/invariant code. */
     typed_eval(&t, 4);
+    payload_eval(&t, 4);
     step(&t, 5);
     fault(&t, true, "E_EXEC_TRAP", "TRAP_ASSERT", false);
     step(&t, 6);

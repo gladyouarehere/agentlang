@@ -42,4 +42,10 @@ bool al_reflect_clone(const al_type_desc_t *types, uint32_t type, const void *sr
 bool al_reflect_validate(const al_type_desc_t *types, uint32_t type, const void *ptr,
                          const char **reason);
 
+/* Load-time structural check of a descriptor's type table (DESIGN.md §10.6.2):
+ * every kind is known and every payload-enum entry is consistent. Returns NULL,
+ * or the problem with the offending type index in *index_out. */
+const char *al_reflect_types_problem(const al_type_desc_t *types, uint32_t type_count,
+                                     uint32_t *index_out);
+
 #endif

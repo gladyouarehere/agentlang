@@ -523,10 +523,236 @@ static void clone_domain_release(const state *s, const al_domain_t *source_domai
     validate_state((state *)s, true);
 }
 
+/* ---- Payload enums (DESIGN.md §10.6.2) ---------------------------------------- */
+
+/* enum ParseResult { Ok(i64), Err(usize) }, enum Jobs { Empty, Queue(Arena<u32>) },
+ * enum Flag { Clear, Set(bool) }, as generated C declares them. */
+typedef struct { uint32_t tag; union { int64_t v0; uint64_t v1; } payload; } parse_result;
+typedef struct { uint32_t tag; union { al_arena_t v1; } payload; } jobs;
+typedef struct { uint32_t tag; union { uint8_t v1; } payload; } flag;
+typedef struct { parse_result r; jobs q; flag f; } pe_root;
+_Static_assert(sizeof(parse_result) == 16 && offsetof(parse_result, payload) == 8, "ParseResult");
+_Static_assert(sizeof(jobs) == 48 && offsetof(jobs, payload) == 8, "Jobs");
+_Static_assert(sizeof(flag) == 8 && offsetof(flag, payload) == 4, "Flag");
+enum { PE_I64, PE_USIZE, PE_U32, PE_BOOL, PE_ARENA, PE_PARSE, PE_JOBS, PE_FLAG, PE_ROOT,
+       PE_JOBS2, PE_N };
+static const char *const parse_names[] = {"Ok", "Err"};
+static const char *const jobs_names[] = {"Empty", "Queue"};
+static const char *const flag_names[] = {"Clear", "Set"};
+static const al_field_desc_t parse_variants[] = {{"Ok", PE_I64, 8}, {"Err", PE_USIZE, 8}};
+static const al_field_desc_t jobs_variants[] = {{"Empty", UINT32_MAX, 8}, {"Queue", PE_ARENA, 8}};
+static const al_field_desc_t flag_variants[] = {{"Clear", UINT32_MAX, 4}, {"Set", PE_BOOL, 4}};
+static const al_field_desc_t pe_root_fields[] = {FIELD(pe_root, r, PE_PARSE), FIELD(pe_root, q, PE_JOBS),
+                                                 FIELD(pe_root, f, PE_FLAG)};
+static const al_type_desc_t pe_types[PE_N] = {
+    [PE_I64] = {.kind=AL_K_I64, .size=8, .align=8, .is_copy=1},
+    [PE_USIZE] = {.kind=AL_K_USIZE, .size=8, .align=8, .is_copy=1},
+    [PE_U32] = {.kind=AL_K_U32, .size=4, .align=4, .is_copy=1},
+    [PE_BOOL] = {.kind=AL_K_BOOL, .size=1, .align=1, .is_copy=1},
+    [PE_ARENA] = {.kind=AL_K_ARENA, .size=sizeof(al_arena_t), .align=8, .elem=PE_U32},
+    [PE_PARSE] = {.kind=AL_K_PAYLOAD_ENUM, .size=16, .align=8, .is_copy=1, .count=2,
+                  .payload_offset=8, .fields=parse_variants, .variants=parse_names},
+    [PE_JOBS] = {.kind=AL_K_PAYLOAD_ENUM, .size=48, .align=8, .count=2,
+                 .payload_offset=8, .fields=jobs_variants, .variants=jobs_names},
+    [PE_FLAG] = {.kind=AL_K_PAYLOAD_ENUM, .size=8, .align=4, .is_copy=1, .count=2,
+                 .payload_offset=4, .fields=flag_variants, .variants=flag_names},
+    [PE_ROOT] = {.kind=AL_K_STRUCT, .size=sizeof(pe_root), .align=8, .count=3, .fields=pe_root_fields},
+    [PE_JOBS2] = {.kind=AL_K_ARRAY, .size=sizeof(jobs[2]), .align=8, .elem=PE_JOBS, .count=2},
+};
+
+static const char *pe_reason(const void *value, uint32_t type)
+{
+    const char *why = NULL;
+    (void)al_reflect_validate(pe_types, type, value, &why);
+    return why;
+}
+
+static al_path_error_t pe_lookup(const pe_root *s, const char *path, uint32_t wanted, const void *addr)
+{
+    uint32_t type;
+    const void *p;
+    al_path_error_t e;
+    assert(al_reflect_resolve(pe_types, PE_N, PE_ROOT, s, path, &type, &p, &e) == (addr != NULL));
+    if (addr) assert(p == addr && type == wanted);
+    else assert(e.reason && e.segment && !strcmp(e.code, "E_PATH_INVALID"));
+    return e;
+}
+
+/* Fills the root with garbage, then Ok(-5), Queue([10, freed, 30]), Set(true). */
+static void pe_build(al_domain_t *d, pe_root *s)
+{
+    memset(s, 0xA5, sizeof(*s));
+    s->r.tag = 0;
+    s->r.payload.v0 = -5;
+    s->q.tag = 1;
+    al_arena_t *a = &s->q.payload.v1;
+    al_arena_init_in(a, 4, 4);
+    al_handle_t h[3];
+    for (uint32_t i = 0; i < 3; i++) {
+        uint32_t v = 10 * (i + 1);
+        assert(al_arena_alloc_in(d, a, &v, sizeof(v), &h[i]));
+    }
+    assert(al_arena_free_in(a, h[1]));
+    s->f.tag = 1;
+    s->f.payload.v1 = 1;
+}
+
+static void payload_enums(void)
+{
+    al_domain_t *d = al_domain_create(0);
+    assert(d);
+    pe_root s;
+    pe_build(d, &s);
+    const char *full = "{\"r\":{\"Ok\":-5},\"q\":{\"Queue\":{\"len\":2,\"slots\":3,\"items\":["
+                       "{\"handle\":{\"index\":0,\"gen\":1},\"value\":10},"
+                       "{\"handle\":{\"index\":2,\"gen\":1},\"value\":30}]}},\"f\":{\"Set\":true}}";
+    al_reflect_page_t page = dump(pe_types, PE_ROOT, &s, NULL, full);
+    assert(!page.truncated);
+    dump(pe_types, PE_PARSE, &(parse_result){1, {.v1 = 7}}, NULL, "{\"Err\":7}");
+
+    /* Depth: a payload variant is cut like Some; a unit variant is a leaf. */
+    al_reflect_options_t opt = AL_REFLECT_DEFAULTS;
+    opt.depth = 1;
+    page = dump(pe_types, PE_ROOT, &s, &opt, "{\"r\":null,\"q\":null,\"f\":null}");
+    assert(page.truncated);
+    opt.depth = 0;
+    page = dump(pe_types, PE_PARSE, &s.r, &opt, "null");
+    assert(page.truncated);
+    flag clear;
+    memset(&clear, 0xA5, sizeof(clear));
+    clear.tag = 0;
+    page = dump(pe_types, PE_FLAG, &clear, &opt, "\"Clear\"");
+    assert(!page.truncated);
+    opt.depth = 2;
+    page = dump(pe_types, PE_ROOT, &s, &opt, "{\"r\":{\"Ok\":-5},\"q\":{\"Queue\":null},\"f\":{\"Set\":true}}");
+    assert(page.truncated);
+
+    /* Paths descend only into the active payload. */
+    pe_lookup(&s, "r.Ok", PE_I64, &s.r.payload.v0);
+    pe_lookup(&s, "q.Queue", PE_ARENA, &s.q.payload.v1);
+    pe_lookup(&s, "q.Queue[2]", PE_U32, al_arena_slot(&s.q.payload.v1, 2));
+    pe_lookup(&s, "f.Set", PE_BOOL, &s.f.payload.v1);
+    al_path_error_t e = pe_lookup(&s, "r.Err", 0, NULL);
+    assert(!strcmp(e.reason, "inactive variant") && e.segment_len == 3 && !strncmp(e.segment, "Err", 3));
+    assert(!strcmp(pe_lookup(&s, "q.Empty", 0, NULL).reason, "inactive variant"));
+    e = pe_lookup(&s, "r.Maybe", 0, NULL);
+    assert(!strcmp(e.reason, "unknown variant") && e.fields == parse_variants && e.field_count == 2);
+    assert(!strcmp(pe_lookup(&s, "r.Ok.x", 0, NULL).reason, "value has no fields"));
+    assert(!strcmp(pe_lookup(&s, "r[0]", 0, NULL).reason, "value is not indexable"));
+    pe_lookup(&s, "r", PE_PARSE, &s.r);
+
+    /* Validation reads the tag and the active payload only. */
+    assert(!pe_reason(&s, PE_ROOT));
+    s.f.payload.v1 = 2;
+    assert(!strcmp(pe_reason(&s, PE_ROOT), "invalid bool"));
+    s.f.tag = 0; /* the same byte is now an inactive payload */
+    assert(!pe_reason(&s, PE_ROOT));
+    s.f.tag = 2;
+    assert(!strcmp(pe_reason(&s, PE_ROOT), "invalid enum discriminant"));
+    s.f.tag = 1;
+    s.f.payload.v1 = 1;
+    s.r.tag = UINT32_MAX;
+    assert(!strcmp(pe_reason(&s, PE_ROOT), "invalid enum discriminant"));
+    al_json_t j = {0};
+    assert(!al_reflect_write(pe_types, PE_ROOT, &s, NULL, &j, &page));
+    al_json_destroy(&j);
+    opt.depth = 0;
+    assert(!al_reflect_write(pe_types, PE_PARSE, &s.r, &opt, &j, &page));
+    al_json_destroy(&j);
+    uint32_t type;
+    const void *p;
+    assert(!al_reflect_resolve(pe_types, PE_N, PE_ROOT, &s, "r.Ok", &type, &p, &e));
+    assert(!strcmp(e.reason, "invalid enum discriminant"));
+    s.r.tag = 0;
+    s.q.payload.v1.len = 7;
+    assert(!strcmp(pe_reason(&s, PE_ROOT), "invalid counts"));
+    s.q.payload.v1.len = 2;
+
+    /* walk_arenas visits the active arena only. */
+    visit_log log = {.n = 0};
+    assert(al_reflect_walk_arenas(pe_types, PE_ROOT, &s, record_arena, &log));
+    assert(log.n == 1 && log.seen[0] == &s.q.payload.v1 && log.elems[0] == PE_U32);
+    jobs two[2];
+    memset(two, 0x5A, sizeof(two)); /* garbage arena bits in the inactive payload */
+    two[0].tag = 0;
+    two[1] = s.q;
+    log = (visit_log){.n = 0};
+    assert(al_reflect_walk_arenas(pe_types, PE_JOBS2, two, record_arena, &log));
+    assert(log.n == 1 && log.seen[0] == &two[1].payload.v1);
+    /* An invalid tag fails the walk but still visits the remaining arenas. */
+    two[0].tag = 2;
+    log = (visit_log){.n = 0};
+    assert(!al_reflect_walk_arenas(pe_types, PE_JOBS2, two, record_arena, &log));
+    assert(log.n == 1 && log.seen[0] == &two[1].payload.v1);
+
+    /* Clone deep-copies an owned payload and copies a Copy payload. */
+    al_domain_t *d2 = al_domain_create(0);
+    assert(d2);
+    pe_root copy;
+    assert(al_reflect_clone(pe_types, PE_ROOT, &s, &copy, d2));
+    assert(al_domain_count(d2) == 2);
+    const al_arena_t *src = &s.q.payload.v1, *dst = &copy.q.payload.v1;
+    assert(dst->slots != src->slots && dst->gens != src->gens);
+    assert(!pe_reason(&copy, PE_ROOT) && copy.r.payload.v0 == -5 && copy.f.payload.v1 == 1);
+    dump(pe_types, PE_ROOT, &copy, NULL, full);
+    *(uint32_t *)al_arena_slot(&copy.q.payload.v1, 0) = 99;
+    assert(*(const uint32_t *)al_arena_slot(src, 0) == 10);
+    /* A unit variant clones without touching its garbage payload bytes. */
+    jobs empty, empty_copy;
+    memcpy(&empty, &two[0], sizeof(empty));
+    empty.tag = 0;
+    assert(al_reflect_clone(pe_types, PE_JOBS, &empty, &empty_copy, d2));
+    assert(al_domain_count(d2) == 2 && empty_copy.tag == 0);
+    dump(pe_types, PE_JOBS, &empty_copy, NULL, "\"Empty\"");
+    empty.tag = 9;
+    assert(!al_reflect_clone(pe_types, PE_JOBS, &empty, &empty_copy, d2));
+    al_domain_destroy(d2);
+
+    /* Load-time type-table checks. */
+    uint32_t index = 99;
+    assert(!al_reflect_types_problem(pe_types, PE_N, &index) && index == 0);
+    assert(!al_reflect_types_problem(NULL, 0, &index));
+    assert(!strcmp(al_reflect_types_problem(NULL, 1, &index), "missing type table"));
+    al_type_desc_t bad[PE_N];
+    al_field_desc_t vf[2];
+#define BAD_TYPES(edit, reason, at) do { \
+        memcpy(bad, pe_types, sizeof(bad)); \
+        memcpy(vf, jobs_variants, sizeof(vf)); \
+        bad[PE_JOBS].fields = vf; \
+        edit; \
+        const char *why = al_reflect_types_problem(bad, PE_N, &index); \
+        assert(why && !strcmp(why, reason) && index == (at)); \
+    } while (0)
+    BAD_TYPES(bad[PE_U32].kind = 0, "unknown type kind", PE_U32);
+    BAD_TYPES(bad[PE_U32].kind = AL_K_PAYLOAD_ENUM + 1, "unknown type kind", PE_U32);
+    BAD_TYPES(vf[1].type = PE_N, "payload enum variant has an unknown payload type", PE_JOBS);
+    BAD_TYPES(bad[PE_JOBS].count = 0, "payload enum has no variant table", PE_JOBS);
+    BAD_TYPES(bad[PE_JOBS].variants = NULL, "payload enum has no variant table", PE_JOBS);
+    BAD_TYPES(bad[PE_JOBS].fields = NULL, "payload enum has no variant table", PE_JOBS);
+    BAD_TYPES(vf[1].type = UINT32_MAX, "payload enum has no payload variant", PE_JOBS);
+    BAD_TYPES(vf[1].offset = 16, "payload enum variant is not at the payload offset", PE_JOBS);
+    BAD_TYPES(vf[0].name = "Idle", "payload enum variant names disagree", PE_JOBS);
+    BAD_TYPES(bad[PE_JOBS].payload_offset = 0; vf[1].offset = 0,
+              "payload enum has an invalid payload offset", PE_JOBS);
+    BAD_TYPES(bad[PE_JOBS].payload_offset = 4; vf[1].offset = 4,
+              "payload enum variant payload does not fit", PE_JOBS);
+    BAD_TYPES(bad[PE_JOBS].size = 40, "payload enum variant payload does not fit", PE_JOBS);
+    BAD_TYPES(bad[PE_JOBS].align = 2, "payload enum has an invalid alignment", PE_JOBS);
+    BAD_TYPES(bad[PE_JOBS].align = 12, "payload enum has an invalid alignment", PE_JOBS);
+    BAD_TYPES(bad[PE_JOBS].is_copy = 1, "payload enum is marked Copy with an Owned payload", PE_JOBS);
+    BAD_TYPES(vf[1].type = PE_JOBS, "payload enum variant payload does not fit", PE_JOBS);
+#undef BAD_TYPES
+
+    al_arena_destroy_in(d, &s.q.payload.v1);
+    assert(al_domain_count(d) == 0);
+    al_domain_destroy(d);
+}
+
 int main(void)
 {
     nested_options();
     primitives();
+    payload_enums();
     state s = {0}, copy;
     al_domain_t *d = al_domain_create(0), *d2 = al_domain_create(0);
     assert(d && d2);
