@@ -74,7 +74,7 @@ pub(crate) fn respell(spelling: &str, mut name: impl FnMut(&str, Option<&str>) -
             let start = i;
             loop {
                 while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') { i += 1; }
-                // A module-qualified type name `module::Name` is one name (DESIGN.md §10.6.4).
+                // A module-qualified type name `module::Name` is one name (DESIGN.md §10.6.6).
                 if spelling[i..].starts_with("::") && bytes.get(i + 2).is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_') {
                     i += 2;
                 } else {

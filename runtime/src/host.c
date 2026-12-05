@@ -535,14 +535,14 @@ static bool granted(const char *const *grants, uint32_t n, const char *cap)
 
 /* Gate 2 (imports and capabilities) against a (provisional) grant set. */
 static bool resolve_into(const al_cell_descriptor_t *d, al_fnptr_t *slots, const char *const *grants,
-                         uint32_t n, al_host_error_t *err)
+                         uint32_t n, bool allow_run_once, al_host_error_t *err)
 {
     al_platform_error_t pe = {0};
-    if (!al_platform_resolve(d->imports, d->import_count, grants, n, slots, &pe)) {
+    if (!al_platform_resolve(d->imports, d->import_count, grants, n, allow_run_once, slots, &pe)) {
         al_host_error_set(err, pe.code, "import %s: %s", pe.name,
                           strcmp(pe.code, "E_CAP_NOT_GRANTED") == 0
                               ? "its capability is not granted"
-                              : "not provided by the platform with this signature and capability");
+                              : "not provided for this execution mode, signature and capability");
         al_host_error_str(err, "import", pe.name);
         al_host_error_str(err, "sig", pe.actual_sig);
         if (strcmp(pe.code, "E_CAP_NOT_GRANTED") == 0) {
@@ -566,7 +566,7 @@ static bool resolve_into(const al_cell_descriptor_t *d, al_fnptr_t *slots, const
 
 static bool resolve_imports(code_t *c, char *const *grants, uint32_t n, al_host_error_t *err)
 {
-    return resolve_into(c->d, c->imports, (const char *const *)grants, n, err);
+    return resolve_into(c->d, c->imports, (const char *const *)grants, n, false, err);
 }
 
 /* ==== Grants ================================================================ */
@@ -1391,7 +1391,7 @@ bool al_host_cell_gates(al_host_t *host, const al_host_image_t *image, const al_
     return abi_gate(d, false, err) &&
            lineage_check(host, d, lineage->ir_hash, lineage->base_ir_hash, lineage->base_ir_hash,
                          lineage->state_type_hash, err) &&
-           resolve_into(d, slots, lineage->grants, lineage->grant_count, err);
+           resolve_into(d, slots, lineage->grants, lineage->grant_count, false, err);
 }
 
 bool al_host_migrate(al_host_t *host, const al_cell_descriptor_t *desc, const al_fnptr_t *imports,
@@ -2590,6 +2590,16 @@ static void host_free(al_host_t *host)
     free(host);
 }
 
+/* The exit status of a run-once program (DESIGN.md §10.6.5): its u8 state, which the main block
+ * set to 0 or to the code of exit(code). A program built before A66 has a bool placeholder
+ * state (false) and exits 0. */
+static int run_once_status(const code_t *code, const void *state)
+{
+    const al_cell_descriptor_t *d = code->d;
+    if (!state || d->state_type >= d->type_count || d->types[d->state_type].kind != AL_K_U8) return 0;
+    return *(const uint8_t *)state;
+}
+
 static bool create_steps(al_host_t *h, const al_host_config_t *cfg, al_host_error_t *err)
 {
     if (!private_dir_ok(cfg->gen_dir)) {
@@ -2639,14 +2649,17 @@ static bool create_steps(al_host_t *h, const al_host_config_t *cfg, al_host_erro
             uint64_t first = cfg->store.first_gen(cfg->store.user, h);
             if (first > h->next_gen) h->next_gen = first;
         }
-        ok = resolve_imports(code, h->grants, h->grant_count, err) && start_fresh(h, code, err);
+        /* Synchronous streams must not hold up a live update point or a configured deadline. */
+        bool blocking_io = !d->step && !cfg->step_deadline_ms;
+        ok = resolve_into(d, code->imports, (const char *const *)h->grants, h->grant_count, blocking_io, err) &&
+             start_fresh(h, code, err);
     }
     if (!ok) {
         code_unref(h, code);
         return false;
     }
     h->status = cfg->start_paused ? AL_HOST_PAUSED : AL_HOST_RUNNING;
-    if (!code->d->step) request_exit(h, 0); /* run once: shut down in order without a tick */
+    if (!code->d->step) request_exit(h, run_once_status(code, h->live.state)); /* run once: no tick */
     return true;
 }
 

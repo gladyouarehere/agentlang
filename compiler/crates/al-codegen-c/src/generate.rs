@@ -127,11 +127,7 @@ pub(crate) fn generate_unit(ir: &ProgramIr, opts: &GenOptions, patch: Option<&Pa
         let name = qname(&sig.name);
         callees.insert(name.clone(), callee(&name, sig, import));
     }
-    if let Some(&slot) = import_slot.get(al_ir::STDOUT_IMPORT) {
-        // `println(s)` is a call of the platform import `al_stdout_line(in str)` (DESIGN.md §10.6.1).
-        callees.insert(al_ir::PRINTLN.into(), Callee { c_name: names::fn_name(al_ir::STDOUT_IMPORT),
-            params: vec![(al_syntax::Mode::In, "str".into())], ret: None, import: Some(slot) });
-    }
+    crate::unit::builtin_callees(&mut callees, |name| import_slot.get(name).copied());
 
     let mut prog = Program { ct: &ct, source: &source, slots, expr_types: &canon.expression_types, callees,
         sites: Vec::new(), error: None };
@@ -162,10 +158,10 @@ pub(crate) fn generate_unit(ir: &ProgramIr, opts: &GenOptions, patch: Option<&Pa
     if let Some((item, block)) = main {
         let entry = prog.site(al_ir::RUN_ONCE_CELL, &item.span, "main block".into());
         let c_name = "al_main_block";
-        let header = format!("static void {c_name}(al_ctx_t *ctx)");
+        let header = format!("static uint8_t {c_name}(al_ctx_t *ctx)");
         writeln!(prototypes, "{header};").unwrap();
         let drops = canon.drops.get(al_ir::MAIN_BLOCK).unwrap_or(&empty);
-        let body = FnLower::new(&mut prog, al_ir::RUN_ONCE_CELL, drops).function(&[], None, block, entry);
+        let body = FnLower::new(&mut prog, al_ir::RUN_ONCE_CELL, drops).main_block(block, entry);
         writeln!(bodies, "/* main block */\n{header}\n{{\n{body}}}\n").unwrap();
         checked.push(c_name.to_string());
         main_hook = Some((c_name, entry));
@@ -179,8 +175,8 @@ pub(crate) fn generate_unit(ir: &ProgramIr, opts: &GenOptions, patch: Option<&Pa
         entry_sites.get(&name).map(|s| (names::fn_name(&name), *s))
     };
     let step_hook = if let Some((main_fn, site)) = main_hook {
-        // Run once: init runs the main block and stores the placeholder state; there is no step.
-        writeln!(hooks, "static void al_g_init(al_ctx_t *ctx, void *state_out)\n{{\n{}    {main_fn}(ctx);\n    *({state_c} *)state_out = false;\n}}\n",
+        // Run once: init runs the main block and stores its exit status as the state; there is no step.
+        writeln!(hooks, "static void al_g_init(al_ctx_t *ctx, void *state_out)\n{{\n{}    *({state_c} *)state_out = {main_fn}(ctx);\n}}\n",
             entry_check(site)).unwrap();
         checked.push("al_g_init".to_string());
         "NULL"

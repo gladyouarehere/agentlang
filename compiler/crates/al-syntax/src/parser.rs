@@ -205,7 +205,7 @@ impl<'s> Parser<'s> {
         self.unexpected(&["string literal"])
     }
 
-    /// A declaration or type name: `name` or the module-qualified `module::name` (§10.6.4).
+    /// A declaration or type name: `name` or the module-qualified `module::name` (§10.6.6).
     fn decl_name(&mut self) -> Parsed<String> {
         let name = self.ident()?;
         if !matches!((self.peek(), self.nth(1)), (K::ColonColon, K::Ident(_))) { return Ok(name); }
@@ -242,12 +242,12 @@ impl<'s> Parser<'s> {
             || self.public_start() || self.import_start()
     }
 
-    /// The contextual `pub` before a struct, enum or function declaration (§10.6.4).
+    /// The contextual `pub` before a struct, enum or function declaration (§10.6.6).
     fn public_start(&self) -> bool {
         self.word("pub") && matches!(self.nth(1), K::Struct | K::Enum | K::Fn)
     }
 
-    /// The contextual `import name;` declaration of a project member (§10.6.4).
+    /// The contextual `import name;` declaration of a project member (§10.6.6).
     fn import_start(&self) -> bool {
         self.word("import") && matches!((self.nth(1), self.nth(2)), (K::Ident(_), K::Semicolon))
     }
@@ -875,7 +875,7 @@ impl Parser<'_> {
         match self.peek() {
             K::Ident(_) => {
                 let mut name = self.ident()?;
-                // `module::Enum::Variant` (§10.6.4): the type is qualified when a third segment follows.
+                // `module::Enum::Variant` (§10.6.6): the type is qualified when a third segment follows.
                 if matches!((self.peek(), self.nth(1), self.nth(2)), (K::ColonColon, K::Ident(_), K::ColonColon | K::Hash(_))) {
                     self.bump();
                     name = format!("{name}::{}", self.ident()?);
@@ -1117,7 +1117,7 @@ impl Parser<'_> {
         let mut name = self.ident()?;
         if matches!((self.peek(), self.nth(1)), (K::ColonColon, K::Ident(_))) {
             if matches!(self.nth(2), K::ColonColon | K::Hash(_)) {
-                // `module::Enum::Variant`: a variant of a module-qualified enum (§10.6.4).
+                // `module::Enum::Variant`: a variant of a module-qualified enum (§10.6.6).
                 self.bump();
                 name = format!("{name}::{}", self.ident()?);
             } else {

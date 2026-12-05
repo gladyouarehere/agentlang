@@ -117,7 +117,7 @@ pub enum ItemKind {
     Extern(Extern),
     /// Top-level statements: the main block of a run-once program (DESIGN.md §10.6.1).
     Main(Block),
-    /// `import name;` in a project member: brings library `name` into scope (DESIGN.md §10.6.4).
+    /// `import name;` in a project member: brings library `name` into scope (DESIGN.md §10.6.6).
     /// Composition removes it; it never reaches a checked program.
     Import(String),
 }
@@ -127,7 +127,7 @@ fn is_false(value: &bool) -> bool { !*value }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StructDecl {
-    /// `pub` (DESIGN.md §10.6.4): visible outside its module. Absent from `ir/v1` when false.
+    /// `pub` (DESIGN.md §10.6.6): visible outside its module. Absent from `ir/v1` when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub public: bool,
     pub name: String,

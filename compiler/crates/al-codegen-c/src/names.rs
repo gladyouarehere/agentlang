@@ -7,7 +7,7 @@
 //! | Kind | Spelling |
 //! |---|---|
 //! | struct / enum type | `al_t_<Name>` |
-//! | struct / enum type `m::Name` of a module (§10.6.4) | `al_tm_<len(m)>_<m>_<Name>` |
+//! | struct / enum type `m::Name` of a module (§10.6.6) | `al_tm_<len(m)>_<m>_<Name>` |
 //! | free function | `al_fn_<name>` |
 //! | free function `m::f` of a module | `al_fm_<len(m)>_<m>_<f>` |
 //! | cell function `c.f` | `al_ce_<len(c)>_<c>_<f>` |

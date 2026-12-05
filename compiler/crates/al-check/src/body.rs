@@ -24,6 +24,7 @@ pub(crate) const BUILTINS: &[&str] = &[
     "arena_new", "arena_alloc", "arena_free", "arena_contains", "arena_get", "arena_len", "is_some", "is_none",
     "unwrap", "unwrap_or", "wrapping_add", "wrapping_sub", "wrapping_mul", "swap", "println",
     "bytes_new", "bytes_push", "bytes_len", "bytes_get", "bytes_set", "bytes_clear",
+    "arg_count", "arg", "exit",
 ];
 
 fn builtin_modes(name: &str) -> &'static [Mode] {
@@ -33,7 +34,8 @@ fn builtin_modes(name: &str) -> &'static [Mode] {
         "arena_alloc" | "arena_free" => &[InOut, Value],
         "arena_contains" | "arena_get" => &[In, Value],
         "arena_len" | "bytes_len" => &[In],
-        "bytes_new" => &[],
+        "bytes_new" | "arg_count" => &[],
+        "arg" | "exit" => &[Value],
         "bytes_push" => &[InOut, Value],
         "bytes_get" => &[In, Value],
         "bytes_set" => &[InOut, Value, Value],
@@ -134,6 +136,8 @@ pub(crate) struct Body<'a> {
     in_str: bool,
     /// Checking a standalone unit: types written in it were not validated by `al_ir::lower`.
     pub unit: bool,
+    /// Checking the main block, the only body that may call `exit` (§10.6.5).
+    pub main: bool,
     names: BTreeSet<String>,
 }
 
@@ -150,7 +154,7 @@ impl<'a> Body<'a> {
         Body { model, old, types, slot_of, slots, conversion: None, diags: Vec::new(), drops: DropPlan::default(), warnings,
             bindings: Vec::new(), scopes: Vec::new(), loops: Vec::new(), life: Vec::new(), reachable: true,
             ret: Ty::Void, frame: Vec::new(), inouts: Vec::new(), moves: Vec::new(), reported: HashSet::new(),
-            hoist: None, conditional: 0, loop_poison: Vec::new(), in_str: false, names: BTreeSet::new(), unit: false }
+            hoist: None, conditional: 0, loop_poison: Vec::new(), in_str: false, names: BTreeSet::new(), unit: false, main: false }
     }
 
     pub(crate) fn finish(self) -> (Vec<Diagnostic>, DropPlan) { (self.diags, self.drops) }
@@ -513,7 +517,11 @@ impl<'a> Body<'a> {
                 self.jump(s, from);
             }
             StmtKind::Assert(e) => self.with_hoist(Some(s), |b| b.condition(e)),
-            StmtKind::Call(e) => { self.with_hoist(Some(s), |b| b.expr(e, None, OPERAND)); }
+            StmtKind::Call(e) => {
+                self.with_hoist(Some(s), |b| b.expr(e, None, OPERAND));
+                // `exit(code);` ends the main block like `return;` (§10.6.5).
+                if self.main && matches!(&e.kind, ExprKind::Call(q, _) if al_ir::is_exit(q)) { self.jump(s, 0); }
+            }
         }
     }
 
@@ -1699,6 +1707,16 @@ impl<'a> Body<'a> {
                 _ => need(self, 0, "an arena"),
             },
             "bytes_new" => self.inferred(Ty::Bytes, &e.span),
+            "arg_count" => Ty::USIZE,
+            "arg" => self.inferred(Ty::Bytes, &e.span),
+            "exit" => {
+                if !self.main {
+                    self.report("E_EXIT_OUTSIDE_MAIN", &head(&e.span, name.len()),
+                        "exit can only end the main block; return a status to the main block instead",
+                        json!({"function": name}));
+                }
+                Ty::Void
+            }
             "bytes_push" | "bytes_len" | "bytes_get" | "bytes_set" | "bytes_clear" => match &tys[0] {
                 Ty::Bytes => match name {
                     "bytes_len" => Ty::USIZE,
@@ -1729,6 +1747,8 @@ fn builtin_expected(name: &str, i: usize, tys: &[Ty], expected: Option<&Ty>) -> 
         ("bytes_push", 1) | ("bytes_set", 2) => Some(Ty::Prim(Primitive::U8)),
         ("bytes_get" | "bytes_set", 1) => Some(Ty::USIZE),
         ("println", 0) => Some(Ty::Str),
+        ("arg", 0) => Some(Ty::USIZE),
+        ("exit", 0) => Some(Ty::Prim(Primitive::U8)),
         (n, _) if n.starts_with("wrapping_") => Some(tys[1 - i].clone()).filter(|t| !t.is_error()).or_else(|| expected.cloned()),
         _ => None,
     }

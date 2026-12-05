@@ -1,4 +1,4 @@
-//! Module visibility of a composed or single-file program (DESIGN.md §10.6.4).
+//! Module visibility of a composed or single-file program (DESIGN.md §10.6.6).
 //!
 //! A declaration named `m::x` belongs to module `m`; every other declaration belongs to the root.
 //! An item may refer to a declaration of another module only when that declaration is `pub`, and

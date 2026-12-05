@@ -12,14 +12,17 @@ use crate::{Platform, error};
 
 type Effects<'a> = BTreeMap<(&'a str, Option<&'a str>), &'a [String]>;
 
-/// The capability of the `println` built-in (DESIGN.md §10.6.1).
-static STDOUT_CAPS: std::sync::LazyLock<[String; 1]> = std::sync::LazyLock::new(|| [al_ir::STDOUT_CAP.to_string()]);
+/// The capability of each effectful built-in (DESIGN.md §§10.6.1, 10.6.5), in `EFFECT_BUILTINS` order.
+static BUILTIN_CAPS: std::sync::LazyLock<Vec<[String; 1]>> =
+    std::sync::LazyLock::new(|| al_ir::EFFECT_BUILTINS.iter().map(|b| [b.cap.to_string()]).collect());
 
 /// The functions and imports whose calls are effects: those that declare a non-empty `caps`,
-/// and the `println` built-in.
+/// and the effectful built-ins.
 fn effect_table(items: &[Item]) -> Effects<'_> {
     let mut effects = Effects::new();
-    effects.insert((al_ir::PRINTLN, None), &STDOUT_CAPS[..]);
+    for (builtin, caps) in al_ir::EFFECT_BUILTINS.iter().zip(BUILTIN_CAPS.iter()) {
+        effects.insert((builtin.name, None), &caps[..]);
+    }
     for item in items {
         let signature = match &item.kind {
             ItemKind::Function(function) => &function.signature,

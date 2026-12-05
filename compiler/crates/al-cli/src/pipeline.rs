@@ -85,7 +85,7 @@ fn parse_input(ctx: &mut Ctx, path: &str, mut inputs: Option<&mut Vec<(PathBuf, 
     let units = crate::project_input::read_project_recorded(path, |label, metadata| {
         if let Some(inputs) = inputs.as_deref_mut() { inputs.push((PathBuf::from(label), metadata)); }
     })?;
-    // The program and every library it imports compose into one program (DESIGN.md §10.6.4).
+    // The program and every library it imports compose into one program (DESIGN.md §10.6.6).
     let result = al_syntax::parse_modules(&units, 0);
     if !ctx.json {
         ctx.sources.extend(units.into_iter().flat_map(|unit| unit.members).map(|(label, bytes)| {

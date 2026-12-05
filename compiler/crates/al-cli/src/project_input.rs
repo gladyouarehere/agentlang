@@ -18,7 +18,7 @@ use serde_json::{json, value::RawValue};
 use crate::output::{EXIT_USAGE, Failure};
 
 const FORMAT: &str = "agentlang.project/v1";
-/// A project that may name itself as a library and list the libraries it imports (DESIGN.md §10.6.4).
+/// A project that may name itself as a library and list the libraries it imports (DESIGN.md §10.6.6).
 const FORMAT_V2: &str = "agentlang.project/v2";
 const MAX_MANIFEST_BYTES: usize = 65_536;
 const MAX_SOURCES: usize = 256;

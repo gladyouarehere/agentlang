@@ -1,5 +1,5 @@
 //! expect: ok
-// Canonical form of composed libraries (DESIGN.md §10.6.4): qualified declarations, contextual
+// Canonical form of composed libraries (DESIGN.md §10.6.6): qualified declarations, contextual
 // `pub`, qualified types, literals, variants, patterns and calls, and a contextual `import`.
 import text;
 

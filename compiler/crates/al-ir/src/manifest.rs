@@ -422,9 +422,11 @@ pub(crate) fn manifest(
             ItemKind::Cell { .. } | ItemKind::Main(_) | ItemKind::Import(_) => {}
         }
     }
-    if crate::uses_println(&ir.ast) && !imports.iter().any(|i| i.name == crate::STDOUT_IMPORT) {
-        imports.push(ManifestImport { name: crate::STDOUT_IMPORT.into(), sig: crate::STDOUT_IMPORT_SIG.into(),
-            cap: Some(crate::STDOUT_CAP.into()) });
+    // Effectful built-ins lower to platform imports (DESIGN.md §§10.6.1, 10.6.5).
+    for import in crate::builtin_imports(&ir.ast) {
+        if !imports.iter().any(|i| i.name == import.name) {
+            imports.push(ManifestImport { name: import.name.into(), sig: import.sig.into(), cap: Some(import.cap.into()) });
+        }
     }
     imports.sort_unstable_by(|a, b| a.name.cmp(&b.name));
 

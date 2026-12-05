@@ -56,7 +56,7 @@ fn signature_hash(s: &Signature, types: &TypeTable) -> Option<String> {
 }
 
 pub fn lower(mut ast: Program) -> (ProgramIr, Vec<Diagnostic>) {
-    // `m::f(e)` is a call when the program declares function `m::f` (DESIGN.md §10.6.4).
+    // `m::f(e)` is a call when the program declares function `m::f` (DESIGN.md §10.6.6).
     al_syntax::resolve_module_calls(&mut ast);
     let mut diagnostics = Vec::new();
     let types = layout::layouts(&ast, &mut diagnostics);

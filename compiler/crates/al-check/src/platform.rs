@@ -44,6 +44,8 @@ struct CatalogImport {
     ret: String,
     #[serde(rename = "doc")]
     _doc: String,
+    #[serde(default)]
+    run_once: bool,
 }
 
 #[derive(Deserialize)]
@@ -60,6 +62,7 @@ struct Import {
     cap: Option<String>,
     params: Vec<(Mode, TypeKind)>,
     ret: Option<TypeKind>,
+    run_once: bool,
 }
 
 impl Platform {
@@ -107,7 +110,7 @@ impl Platform {
         self.caps.contains(name)
     }
 
-    pub(crate) fn check_extern(&self, ext: &Extern, name_span: &Span, out: &mut Vec<Diagnostic>) {
+    pub(crate) fn check_extern(&self, ext: &Extern, name_span: &Span, run_once: bool, out: &mut Vec<Diagnostic>) {
         let name = &ext.signature.name.name;
         let Some(expected) = self.imports.get(name) else {
             let mut row = vec![0; name.len() + 1];
@@ -120,6 +123,10 @@ impl Platform {
         };
         let found = signature(&ext.signature);
         if ext.abi == CALLING_CONVENTION && found == expected.sig {
+            if expected.run_once && !run_once {
+                out.push(error("E_EXTERN_RUN_ONCE", name_span, format!("import {name} is only available to run-once programs"),
+                    json!({"name": name})));
+            }
             return;
         }
         let caps = ext.signature.caps.as_deref().unwrap_or_default();
@@ -145,7 +152,7 @@ impl Platform {
 
 impl CatalogImport {
     fn validate(self, caps: &BTreeSet<String>) -> Result<(String, Import), String> {
-        let Self { name, sig, cap, params, ret, .. } = self;
+        let Self { name, sig, cap, params, ret, run_once, .. } = self;
         if !identifier(&name) {
             return Err(format!("invalid import name {name:?}"));
         }
@@ -160,10 +167,12 @@ impl CatalogImport {
         let mut canonical = Signature { name: QName { name, member: None }, params: Vec::with_capacity(params.len()),
             caps: cap.as_ref().map(|cap| vec![cap.clone()]), ret: None };
         for p in &params {
-            let invalid = || format!("invalid parameter of import {}: {} {} (expected a by-value scalar or in str)",
+            let invalid = || format!("invalid parameter of import {}: {} {} (expected a by-value scalar, in str, in Bytes or inout Bytes)",
                 canonical.name.name, p.mode, p.ty);
             let (mode, kind) = match (p.mode.as_str(), p.ty.as_str()) {
                 ("in", "str") => (Mode::In, TypeKind::Str),
+                ("in", "Bytes") => (Mode::In, TypeKind::Bytes),
+                ("inout", "Bytes") => (Mode::InOut, TypeKind::Bytes),
                 ("value", scalar) => (Mode::Value, primitive(scalar).ok_or_else(invalid)?),
                 _ => return Err(invalid()),
             };
@@ -176,7 +185,7 @@ impl CatalogImport {
         if sig != expected {
             return Err(format!("invalid signature of import {}: expected {expected:?}, found {sig:?}", canonical.name.name));
         }
-        Ok((canonical.name.name, Import { sig, cap,
+        Ok((canonical.name.name, Import { sig, cap, run_once,
             params: canonical.params.into_iter().map(|p| (p.mode, p.ty.kind)).collect(),
             ret: canonical.ret.map(|ret| ret.kind),
         }))

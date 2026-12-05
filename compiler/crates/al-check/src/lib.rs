@@ -63,9 +63,10 @@ pub fn check_capabilities(ir: &ProgramIr, platform: &Platform) -> Vec<Diagnostic
         return vec![error("E_FILE_KIND", &ir.ast.span, "Expected a complete program, not a patch", serde_json::json!({"expected":"program"}))];
     };
     let mut diagnostics = Vec::new();
+    let run_once = al_ir::is_run_once(&ir.ast);
     for item in items {
         if let ItemKind::Extern(ext) = &item.kind {
-            platform.check_extern(ext, item.diagnostic_span(), &mut diagnostics);
+            platform.check_extern(ext, item.diagnostic_span(), run_once, &mut diagnostics);
         }
     }
     caps::check(items, platform, &mut diagnostics);
@@ -305,6 +306,7 @@ fn elaborate(ir: &mut ProgramIr, warnings: bool) -> Vec<Diagnostic> {
                 // The main block is the body of a parameterless void function (DESIGN.md §10.6.1).
                 let name = al_ir::MAIN_BLOCK;
                 let mut b = Body::new(&model, None, types, &slot_of, expression_types, warnings);
+                b.main = true;
                 let size = b.function(&[], &[], Ty::Void, block);
                 let (diagnostics, plan) = b.finish();
                 out.extend(diagnostics);
@@ -388,6 +390,7 @@ macro_rules! codes {
 codes![
     (E_CELL_COUNT, "Wrong cell count", "A complete program declares exactly one cell, or none when it has top-level statements (a main block).", "fn answer() -> i64 { return 42; }", "Declare one cell and its required hooks, or write the program as top-level statements without a cell."),
     (E_MAIN_SPLIT, "Split main block", "Top-level statements form one contiguous main block; a declaration or project member boundary cannot separate them.", "println(\"a\");\nfn f() -> void {}\nprintln(\"b\");", "Move the declaration before or after all top-level statements."),
+    (E_EXIT_OUTSIDE_MAIN, "exit outside the main block", "exit(code) ends a run-once program with an exit status; only the main block can call it, so a function, hook, invariant, migration or unit cannot end the process.", "fn fail() -> void { exit(1); }", "Return a status from the function and call exit in the main block."),
     (E_PRIVATE_ITEM, "Item not visible here", "A declaration of a module is visible outside that module only when it is pub, a public declaration exposes only public types of its module, and root declarations are never visible inside a module.", "fn text::helper() -> u64 { return 1; }\nprintln(u64_to_str(text::helper()));", "Declare the item pub in its library, or call a public function of the module instead."),
     (E_HOOK_SIG, "Invalid lifecycle hook contract", "The cell needs one root state and matching init and step functions; destroy is optional.", "fn c.step(in s: State, dt: f64) -> void {}", "Use the expected hook signature for the cell's state."),
     (E_MISSING_RETURN, "Missing return path", "A non-void function must return on every path; a loop may execute zero times.", "fn f(b: bool) -> i64 { if b { return 1; } }", "Return a value on the path that falls through."),
@@ -395,6 +398,7 @@ codes![
     (E_EXTERN_UNKNOWN, "Unknown import", "The platform does not export this name.", "extern \"C\" fn now() -> u64;", "Use an import from the selected platform manifest."),
     (E_EXTERN_SIG_MISMATCH, "Import signature mismatch", "Calling convention, parameter modes, types and return type must match the platform.", "extern \"C\" fn al_log_i64(x: u64) caps [log] -> void;", "Use the expected platform signature."),
     (E_EXTERN_CAP_MISMATCH, "Import capability mismatch", "An extern cannot change the effects of its provider.", "extern \"C\" fn al_clock_now_ns() -> u64;", "Declare exactly the capability listed by the platform."),
+    (E_EXTERN_RUN_ONCE, "Import requires a run-once program", "Synchronous standard-stream imports are unavailable inside a live cell.", "extern \"C\" fn al_stdin_read(inout b: Bytes, start: usize, count: usize) caps [stdin] -> i64;", "Use the import from a program with top-level statements."),
     (E_CAP_UNKNOWN, "Unknown capability", "This capability is not in the selected platform manifest.", "cell c { caps: [clok]; }", "Use a capability provided by the platform."),
     (E_CAP_MISSING, "Missing caller capability", "Every effect of a called function must be declared by its caller.", "fn now() -> u64 { return al_clock_now_ns(); }", "Declare the required capability on the caller or remove the effect."),
     (E_CELL_CAP_EXCEEDED, "Cell capability ceiling exceeded", "A hook or entry cannot declare a capability outside the cell's requested set.", "cell c { caps: []; } fn c.init() caps [clock] -> S { ... }", "Remove the effect or explicitly request it for the cell."),

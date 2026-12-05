@@ -1,4 +1,4 @@
-//! Composition of named libraries into one program (DESIGN.md §10.6.4).
+//! Composition of named libraries into one program (DESIGN.md §10.6.6).
 
 use al_syntax::{Diagnostic, FileKind, ItemKind, Program, ProjectUnit, fmt_program, parse_modules, parse_program,
     resolve_module_calls};

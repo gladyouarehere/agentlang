@@ -1,5 +1,5 @@
 //! expect: ok
-// A single-file program in the canonical form of a composed library (DESIGN.md §10.6.4): the
+// A single-file program in the canonical form of a composed library (DESIGN.md §10.6.6): the
 // root uses public module declarations; the module uses its own private helper.
 
 pub struct text::Tally {

@@ -1,0 +1,31 @@
+---
+id: tk-4aec06
+type: bug
+status: open
+priority: high
+title: bench_host.c does not build after the al_platform_resolve signature change (tk-5a6d09)
+created_at: 2026-12-05T21:31:37Z
+updated_at: 2026-12-05T21:31:37Z
+created_by: claude
+model: claude-opus-5-5
+tags: linux-1.0-followup, bench, build
+depends_on:
+---
+
+Since 458324b (tk-5a6d09, binary standard streams) `al_platform_resolve` in runtime/include/agentlang_platform.h takes a 5th parameter `bool allow_run_once` (7 arguments). bench/harness/bench_host.c:406 still calls it with 6 arguments, so `make bench BENCH_ARGS=--quick` (part of `make test`) fails: 'too few arguments to function al_platform_resolve; expected 7, have 6' under -Werror.
+
+Reproduce on origin/main: make bench BENCH_ARGS=--quick
+
+Fix: pass the allow_run_once flag that matches the host's own use (false for a steady-state benchmark cell unless a benchmark runs a run-once program), keeping the benchmark's import resolution identical to the host's.
+
+## Owned Files
+bench/harness/bench_host.c
+
+## Acceptance
+make bench BENCH_ARGS=--quick builds and runs; make test passes its bench step.
+
+## Verification
+make bench BENCH_ARGS=--quick
+
+## Log
+- 2026-12-05T21:31:37Z [claude] created

@@ -91,7 +91,7 @@ lines=$(wc -l <"$E2E_TMP/json.out")
 env=$(cat "$E2E_TMP/json.out")
 json_eval "$env" 'v["ok"] is True and v["command"] == "run" and v["diagnostics"] == []'
 json_eval "$env" 'v["result"]["run_once"] is True and v["result"]["exit_status"] == 0 and v["result"]["detached"] is False'
-json_eval "$env" 'v["result"]["cell_name"] == "main" and v["result"]["state_type"] == "bool"'
+json_eval "$env" 'v["result"]["cell_name"] == "main" and v["result"]["state_type"] == "u8"'
 pid=$(json_field "$env" result.pid)
 ! kill -0 "$pid" 2>/dev/null || e2e_fail "host $pid still running after the envelope"
 exact "$E2E_TMP/json.err" 'Hello, world!\n'
@@ -109,7 +109,7 @@ json_eval "$(cat "$E2E_TMP/ir.json")" '[i["kind"] for i in v["tree"]["kind"]["pr
 al build "$fresh/hello.al" -o "$E2E_TMP/hello.albundle"
 assert_exit 0
 manifest=$(cat "$E2E_TMP/hello.albundle/manifest.json")
-json_eval "$manifest" 'v["caps"] == ["stdout"] and v["cell_name"] == "main" and v["state_type"] == "bool"'
+json_eval "$manifest" 'v["caps"] == ["stdout"] and v["cell_name"] == "main" and v["state_type"] == "u8"'
 json_eval "$manifest" 'v["imports"] == [{"name": "al_stdout_line", "sig": "fn al_stdout_line(in str) caps [stdout] -> void", "cap": "stdout"}]'
 grep -q '\.step = NULL' "$E2E_TMP/hello.albundle/generated.c" || e2e_fail "generated code has a step hook"
 # The built bundle runs once as well.

@@ -1,4 +1,4 @@
-//! Named libraries and module-qualified names (DESIGN.md §10.6.4).
+//! Named libraries and module-qualified names (DESIGN.md §10.6.6).
 //!
 //! A library is a project with a name. Composition copies each imported library into the program
 //! as one module: its declarations are renamed `name::item`, its own references to them are
@@ -179,7 +179,7 @@ struct Parsed {
 }
 
 /// Parse and compose the root project `root` of `units` with every library it imports, directly
-/// or transitively (DESIGN.md §10.6.4).
+/// or transitively (DESIGN.md §10.6.6).
 ///
 /// Modules come first, each once, in depth-first post-order of the import declarations in member
 /// order; the root's own declarations follow. An erroneous graph yields diagnostics but no tree.

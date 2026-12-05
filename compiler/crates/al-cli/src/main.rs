@@ -46,6 +46,7 @@ fn main() -> ExitCode {
     let option_end = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
     let json_flag = argv[..option_end].iter().any(|a| a == "--json");
     let mut ctx = Ctx::new(json_flag, None);
+    ctx.operands = argv.get(option_end + 1..).unwrap_or_default().to_vec();
     let mut command_name = String::new();
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
         let global = args::global(argv, option_end)?;

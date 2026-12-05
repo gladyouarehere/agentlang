@@ -67,5 +67,5 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     });
     apply::report(&mut result, &derivation);
     result["text"] = derivation.verified.source.into();
-    Ok(Success { result, human: None, verbatim: false, kept: Vec::new() })
+    Ok(Success { result, human: None, verbatim: false, kept: Vec::new(), exit: crate::output::EXIT_OK })
 }

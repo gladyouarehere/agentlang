@@ -1,5 +1,5 @@
 #!/bin/sh
-# Named libraries across local projects (DESIGN.md §10.6, §10.6.4): a command-line program built
+# Named libraries across local projects (DESIGN.md §10.6, §10.6.6): a command-line program built
 # from two library projects that both declare a private `helper`, as does the program itself.
 # Run from the repository root:
 #

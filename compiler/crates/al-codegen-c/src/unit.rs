@@ -35,6 +35,28 @@ pub struct UnitReport {
     pub symbols: SymbolReport,
 }
 
+/// Registers the callees of the effectful built-ins whose platform imports have a slot: the
+/// built-in names that are plain import calls (`println`, `arg_count`) and the imports that
+/// `arg` calls directly. A user `extern` of the same import keeps its own entry.
+pub(crate) fn builtin_callees(callees: &mut BTreeMap<String, crate::lower::Callee>, slot: impl Fn(&str) -> Option<usize>) {
+    let value = |t: &str| (Mode::Value, t.to_string());
+    let imports: [(&str, &str, Vec<(Mode, String)>, Option<&str>); 4] = [
+        (al_ir::PRINTLN, al_ir::STDOUT_IMPORT, vec![(Mode::In, "str".into())], None),
+        (al_ir::ARG_COUNT, al_ir::ARG_COUNT_IMPORT, vec![], Some("usize")),
+        (al_ir::ARG_LEN_IMPORT, al_ir::ARG_LEN_IMPORT, vec![value("usize")], Some("usize")),
+        (al_ir::ARG_BYTE_IMPORT, al_ir::ARG_BYTE_IMPORT, vec![value("usize"), value("usize")], Some("u8")),
+    ];
+    for (key, import, params, ret) in imports {
+        let Some(slot) = slot(import) else { continue };
+        let callee = crate::lower::Callee { c_name: names::fn_name(import), params, ret: ret.map(String::from), import: Some(slot) };
+        if key == al_ir::ARG_COUNT {
+            // `arg` also counts the arguments through the import itself.
+            callees.entry(import.to_string()).or_insert_with(|| callee.clone());
+        }
+        callees.entry(key.to_string()).or_insert(callee);
+    }
+}
+
 /// Lower a unit with exactly the user functions and imports reachable from its body. The
 /// live definitions use canonical source spans, while wrapper sites refer to the submission.
 pub fn generate_unit(live: &ProgramIr, unit: &CheckedUnit, platform: &Platform) -> Result<GeneratedUnit, CodegenError> {
@@ -87,19 +109,16 @@ pub fn generate_unit(live: &ProgramIr, unit: &CheckedUnit, platform: &Platform) 
     for (name, (f, _)) in functions.iter().filter(|(name, _)| reachable.contains(*name)) {
         callees.insert(name.clone(), callee(name, &f.signature, None));
     }
-    if reachable.contains(al_ir::PRINTLN) {
-        // `println` lowers to the platform import `al_stdout_line` (DESIGN.md §10.6.1).
-        let slot = match imports.iter().position(|i| i.name == al_ir::STDOUT_IMPORT) {
-            Some(slot) => slot,
-            None => {
-                imports.push(ManifestImport { name: al_ir::STDOUT_IMPORT.into(), sig: al_ir::STDOUT_IMPORT_SIG.into(),
-                    cap: Some(al_ir::STDOUT_CAP.into()) });
-                imports.len() - 1
+    // Effectful built-ins lower to platform imports (DESIGN.md §§10.6.1, 10.6.5).
+    for builtin in al_ir::EFFECT_BUILTINS.iter().filter(|b| reachable.contains(b.name)) {
+        for import in builtin.imports {
+            if !imports.iter().any(|i| i.name == import.name) {
+                imports.push(ManifestImport { name: import.name.into(), sig: import.sig.into(), cap: Some(import.cap.into()) });
             }
-        };
-        callees.insert(al_ir::PRINTLN.into(), crate::lower::Callee { c_name: names::fn_name(al_ir::STDOUT_IMPORT),
-            params: vec![(al_syntax::Mode::In, "str".into())], ret: None, import: Some(slot) });
+        }
     }
+    let import_slots: BTreeMap<String, usize> = imports.iter().enumerate().map(|(i, m)| (m.name.clone(), i)).collect();
+    builtin_callees(&mut callees, |name| import_slots.get(name).copied());
 
     let ct = CTypes::with_extra(&canon.types, unit.new_types());
     let mut prog = Program { ct: &ct, source: &live_source, slots: expression_slots(items),

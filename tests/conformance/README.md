@@ -31,7 +31,7 @@ These cases are inputs and expected observations derived from [DESIGN.md](../../
 | Match, arms and patterns | `match_enum`, `match_option`, `payload_enum`, `payload_enum_migrate` | Enum, old-variant, option payload, variant payload (`P::Ok(n)`, `P::Ok(_)`, `Old#h::Ok(n)`), consuming `match move` and wildcard patterns |
 | Binary precedence, comparison, shifts, prefix, postfix | `precedence_logical`, `precedence_bitwise_comparison`, `precedence_arithmetic`, `comparison_operators`, `postfix_on_expressions` | Parser AST/formatter tests distinguish grouping (acceptance alone cannot); chained comparisons rejected |
 | Primary, calls, argument markers, literals, struct body, casts and built-ins | `call_forms`, `array_values`, `struct_values`, `enum_values`, `payload_enum`, `conversions_options`, `strings`, `integer_suffixes`, `float_literals` | Values, suffix and radix survive; separators and redundant parentheses do not |
-| Libraries and modules (§10.6.4, A65): qualified declarations, contextual `pub` and `import` | `module_names` | `text::Kind::Word(n)` is a variant of a qualified enum; `pub` and `import` stay ordinary identifiers elsewhere |
+| Libraries and modules (§10.6.6, A67): qualified declarations, contextual `pub` and `import` | `module_names` | `text::Kind::Word(n)` is a variant of a qualified enum; `pub` and `import` stay ordinary identifiers elsewhere |
 | Trivia, Unicode spans, depth | `comment_attachment`, `patch_comments`, `nesting_depth_boundary`; `syntax/fail/nesting_depth.al` | Preserve comments through round-trip; reject first excessive nesting at original scalar column |
 
 ## Accepted neighbors and runtime observations (§§4.7–5.5)
@@ -43,7 +43,8 @@ These cases are inputs and expected observations derived from [DESIGN.md](../../
 | Aliasing across projections | `check/pass/{borrow-disjoint-nested-fields,shared-array-borrows-may-overlap,borrow-elements-of-disjoint-arena-fields,alias-different-fields-below-array-indices,alias-different-fields-below-arena-handles}` | Prefix or two potentially overlapping exclusive array/arena projections → `E_ALIAS_CONFLICT` |
 | Nested call vs pending borrow; move in either argument order | `check/pass/nested-*-let-rewrite`, `completed-scalar-read-before-move`, `move-disjoint-from-pending-borrow` | `check/fail/alias-nested-*`, `alias-pending-*`: mutation via helper, index, allocation/free or overlapping move is rejected |
 | Payload enums (§10.6.3) | `check/pass/payload-enum-parse-result` | `check/fail/{payload-enum-missing-variant,payload-on-unit-variant,payload-variant-missing-payload,payload-pattern-without-binder,unit-pattern-with-binder,payload-wrong-type,owned-payload-bound-from-place,owned-payload-without-move,use-after-consuming-match,payload-enum-equality,payload-enum-cast,payload-enum-contains-itself}` |
-| Module visibility (§10.6.4) | `check/pass/module-visibility` | `check/fail/{module-private-function,module-uses-root,module-exposes-private-type,pub-root-declaration,import-in-single-file,module-name-is-root-name}`; `patch/module_private_after_patch` |
+| Program arguments and exit status (§10.6.5) | `check/pass/main-block-args-and-exit` | `check/fail/{exit-outside-main,exit-in-cell-hook,arg-needs-args-cap,arg-index-not-usize,exit-status-out-of-range,args-reserved-names}`; run-time behavior (whitespace, empty and non-UTF-8 arguments, statuses, `arg` past the last argument) is `tests/e2e/linux-language/args.sh` |
+| Module visibility (§10.6.6) | `check/pass/module-visibility` | `check/fail/{module-private-function,module-uses-root,module-exposes-private-type,pub-root-declaration,import-in-single-file,module-name-is-root-name}`; `patch/module_private_after_patch` |
 | Capabilities, imports, returns and scopes | `check/pass/{logging-capability-chain,pure-extern-in-invariant,return-from-all-enum-arms,match-scopes-reuse-binding}` | Missing capability, impure invariant, missing arm and shadowed name are independent failures |
 | Checked vs modular integer behavior | `run/{checked_boundary_arithmetic,overflow_*,shift_*,divide_*,remainder_*,wrapping_arithmetic,truncate_low_bits}` | Width-specific endpoints either yield the annotated value or park at the named operation |
 | Casts and floating point | `run/{cast_*,float_special_values,float_no_contraction}` | Both sides of numeric boundaries, rounded conversion, nonfinite values as JSON strings |
@@ -51,7 +52,7 @@ These cases are inputs and expected observations derived from [DESIGN.md](../../
 | Range, match and handles iteration | `run/{for_range_boundaries,for_range_strip_chunks,enum_option_match,payload_enum_match,payload_enum_state,handles_mutation_during_iteration,handles_skips_freed_slot,handles_strip_chunks}` | Empty/single/reversed ranges, chunk boundaries of strip-mined loops (§7.4), matched arm and bound payload, consuming match that destroys an unbound owned payload, payload enums in state as one-member JSON objects (§8.7), and mutation of visited/future slots |
 | Arena and owned values | `run/{arena_get_copies_value,stale_handle_after_free,stale_handle_after_reuse,owned_swap_fields,owned_scope_exit}` | Handle reads are copies; stale generations trap. Host domain accounting, not an `.al` value, proves reclamation |
 | Byte buffers (§10.6.2, A62) | `run/{bytes_growth_and_zero,bytes_owned_values}` | `run/bytes_index_out_of_bounds` parks at `TRAP_INDEX_OOB` (length, not capacity, bounds an index); `check/fail/bytes-{arena-element,option-payload,copied-from-field,use-after-move,push-value-range,index-not-usize,wrong-container}` |
-| Safepoints and faults | `run/{recursion_stack_overflow,deadline_loop_continue,deadline_counted_loop,deadline_constant_nested_loops,deadline_branching_recursion,assert_parks_without_rollback}` | Stack/deadline guards park the cell; this is not a hardware fault or a steady-state rollback |
+| Safepoints and faults | `run/{recursion_stack_overflow,deadline_loop_continue,deadline_counted_loop,deadline_constant_nested_loops,deadline_branching_recursion,assert_parks_without_rollback,domain_error_parks_before_commit}` | Stack/deadline guards park the cell; this is not a hardware fault or a steady-state rollback. A step that computes before it records parks with earlier results kept and the failing job still pending (§10.6 interactive recovery) |
 | C lowering and platform ABI | `run/{c_warning_bait,c_name_collisions,c_long_identifiers,c_large_embedded_source,pure_platform_imports,nominal_dt}` | Strict C build and state checks exercise C warnings, names, source >64 KiB, imports and nominal time |
 
 ### Patch and migration transitions (§§4.3, 4.9, 5.6, 7.3)
@@ -59,7 +60,7 @@ These cases are inputs and expected observations derived from [DESIGN.md](../../
 | Behavior | Cases under `patch/` | Observable distinction |
 |---|---|---|
 | Code-only vs structural migration vs same-hash repair | `code_only`, `added_field`, `renamed_field`, `same_hash_root_repair`, `same_hash_arena_repair` | Unchanged layout does not skip an explicit repair, including one nested in an arena |
-| Library edit as a qualified replacement (§10.6.4) | `module_function_replaced`, `module_private_after_patch` | A patch replaces `fn text::helper` like any function; the merged program is checked for visibility |
+| Library edit as a qualified replacement (§10.6.6) | `module_function_replaced`, `module_private_after_patch` | A patch replaces `fn text::helper` like any function; the merged program is checked for visibility |
 | Derived and user enum/array/option conversions | `enum_added_variant`, `enum_removed_variant`, `enum_gains_payload_variant`, `payload_enum_added_variant`, `payload_enum_owned_added_variant`, `payload_enum_payload_gains_field` | Variant name, not old numeric position, determines the new value; the active payload is converted by the derived or user conversion of its type |
 | Unmappable payload variants | `payload_enum_removed_variant`, `payload_enum_unit_gains_payload`, `migrate_binds_owned_payload` | A removed variant or a unit variant gaining a payload is underivable and listed in `details.variants`; a migrate body cannot bind an owned payload of the read-only `old` |
 | Byte buffer copy, rebuild and failed copy | `bytes_added_field`, `bytes_rebuilt_by_migration`, `bytes_migration_trap` | `..old` copies the buffer (one type hash for every `Bytes`); a user migration reads `in old.data`; a trap after growth leaves the old buffer byte-identical |
@@ -89,7 +90,7 @@ Each row names a representative oracle or the first external test that can obser
 | `E_BUNDLE_MISMATCH` | **External:** `runtime/tests/test_host.c` (`tk-9d3982`). requested and loaded IR hashes differ → gate refusal |
 | `E_CALL_ARG` | [REPL argument E2E](../e2e/repl/arguments.sh): argument JSON does not match entry type → refuse call |
 | `E_CALL_ARG_UNSUPPORTED` | [REPL argument E2E](../e2e/repl/arguments.sh): unsupported entry argument type → refuse call |
-| `E_CAP_MISSING` | [`check/fail/call-needs-capability.al`](check/fail/call-needs-capability.al), [`check/fail/caller-needs-transitive-capability.al`](check/fail/caller-needs-transitive-capability.al) |
+| `E_CAP_MISSING` | [`check/fail/call-needs-capability.al`](check/fail/call-needs-capability.al), [`check/fail/caller-needs-transitive-capability.al`](check/fail/caller-needs-transitive-capability.al), [`check/fail/arg-needs-args-cap.al`](check/fail/arg-needs-args-cap.al) (the `arg` built-in has capability `args`, §10.6.5) |
 | `E_CAP_NOT_GRANTED` | **External:** `runtime/tests/test_host.c` (`tk-9d3982`). ungranted import in a native fixture → gate refusal |
 | `E_CAP_UNKNOWN` | [`check/fail/unknown-capability.al`](check/fail/unknown-capability.al) |
 | `E_CAST_INVALID` | [`check/fail/cast-enum-to-wrong-integer.al`](check/fail/cast-enum-to-wrong-integer.al), [`check/fail/cast-int-to-bool.al`](check/fail/cast-int-to-bool.al), [`check/fail/payload-enum-cast.al`](check/fail/payload-enum-cast.al) |
@@ -103,7 +104,9 @@ Each row names a representative oracle or the first external test that can obser
 | `E_DUPLICATE_FIELD` | [`check/fail/duplicate-declared-field.al`](check/fail/duplicate-declared-field.al), [`check/fail/duplicate-literal-field.al`](check/fail/duplicate-literal-field.al) |
 | `E_EMPTY_STRUCT` | [`check/fail/empty-struct.al`](check/fail/empty-struct.al) |
 | `E_EVAL_RESULT_NOT_COPY` | **External:** `al-check/tests/unit_checks.rs` (`tk-3398c4`). eval returns a live arena → reject owned result |
+| `E_EXIT_OUTSIDE_MAIN` | [`check/fail/exit-outside-main.al`](check/fail/exit-outside-main.al), [`check/fail/exit-in-cell-hook.al`](check/fail/exit-in-cell-hook.al) (span is the callee name, §10.6.5) |
 | `E_EXTERN_CAP_MISMATCH` | [`check/fail/extern-wrong-capability.al`](check/fail/extern-wrong-capability.al) |
+| `E_EXTERN_RUN_ONCE` | [`check/fail/streams-live-import.al`](check/fail/streams-live-import.al); [`check/pass/streams-filter.al`](check/pass/streams-filter.al) checks the run-once form |
 | `E_EXTERN_SIG_MISMATCH` | [`check/fail/extern-wrong-signature.al`](check/fail/extern-wrong-signature.al), [`check/fail/extern-non-c-abi.al`](check/fail/extern-non-c-abi.al) |
 | `E_EXTERN_UNKNOWN` | [`check/fail/unknown-extern.al`](check/fail/unknown-extern.al) |
 | `E_FILE_KIND` | [`syntax/fail/patch_then_program.al`](syntax/fail/patch_then_program.al), [`syntax/fail/program_then_patch.al`](syntax/fail/program_then_patch.al) |
@@ -124,7 +127,7 @@ Each row names a representative oracle or the first external test that can obser
 | `E_LEX_INVALID_UTF8` | [`invalid_source_utf8_reports_original_location`](../../compiler/crates/al-syntax/src/lexer.rs) passes raw bytes to the lexer; `.al` fixtures are UTF-8 |
 | `E_LEX_UNEXPECTED_CHAR` | [`syntax/fail/non_ascii_identifier.al`](syntax/fail/non_ascii_identifier.al), [`syntax/fail/unexpected_character.al`](syntax/fail/unexpected_character.al) |
 | `E_LEX_UNTERMINATED_STRING` | [`syntax/fail/unterminated_string.al`](syntax/fail/unterminated_string.al) |
-| `E_LITERAL_RANGE` | [`check/fail/float-literal-range.al`](check/fail/float-literal-range.al), [`check/fail/inferred-literal-range.al`](check/fail/inferred-literal-range.al), [`check/fail/array-length-literal-range.al`](check/fail/array-length-literal-range.al), [`check/fail/repeat-count-literal-range.al`](check/fail/repeat-count-literal-range.al) |
+| `E_LITERAL_RANGE` | [`check/fail/float-literal-range.al`](check/fail/float-literal-range.al), [`check/fail/inferred-literal-range.al`](check/fail/inferred-literal-range.al), [`check/fail/array-length-literal-range.al`](check/fail/array-length-literal-range.al), [`check/fail/repeat-count-literal-range.al`](check/fail/repeat-count-literal-range.al), [`check/fail/exit-status-out-of-range.al`](check/fail/exit-status-out-of-range.al) (an exit status is a `u8`) |
 | `E_LOAD_FAILED` | **External:** `runtime/tests/test_host.c` (`tk-9d3982`). cannot load the private native image → gate refusal |
 | `E_MATCH_DUPLICATE_ARM` | [`check/fail/match-repeats-some.al`](check/fail/match-repeats-some.al), [`check/fail/match-repeats-variant.al`](check/fail/match-repeats-variant.al) |
 | `E_MATCH_NOT_EXHAUSTIVE` | [`check/fail/match-missing-none.al`](check/fail/match-missing-none.al), [`check/fail/match-missing-variant.al`](check/fail/match-missing-variant.al), [`check/fail/payload-enum-missing-variant.al`](check/fail/payload-enum-missing-variant.al) |
@@ -165,14 +168,14 @@ Each row names a representative oracle or the first external test that can obser
 | `E_PATCH_STALE_BASE` | [`patch/stale_base/expect.json`](patch/stale_base/expect.json) |
 | `E_PROBATION_TIMEOUT` | [`patch/probation_timeout/expect.json`](patch/probation_timeout/expect.json) |
 | `E_PROBATION_TRAP` | [`patch/fresh_arena_stale_handle/expect.json`](patch/fresh_arena_stale_handle/expect.json), [`patch/probation_log_survives/expect.json`](patch/probation_log_survives/expect.json) |
-| `E_RESERVED_NAME` | [`check/fail/reserved-builtin-name.al`](check/fail/reserved-builtin-name.al), [`check/fail/reserved-handles-name.al`](check/fail/reserved-handles-name.al) |
+| `E_RESERVED_NAME` | [`check/fail/reserved-builtin-name.al`](check/fail/reserved-builtin-name.al), [`check/fail/reserved-handles-name.al`](check/fail/reserved-handles-name.al), [`check/fail/args-reserved-names.al`](check/fail/args-reserved-names.al) |
 | `E_SHADOW` | [`check/fail/local-shadowed-by-loop-variable.al`](check/fail/local-shadowed-by-loop-variable.al), [`check/fail/parameter-shadowed-by-local.al`](check/fail/parameter-shadowed-by-local.al) |
 | `E_STATE_HASH_MISMATCH` | **External:** `runtime/tests/test_host.c` (`tk-9d3982`). same-schema repair with mismatched descriptor source hash → refuse before migration |
 | `E_STORE_WRITE` | **External:** `runtime/tests/test_store.c` (`tk-9abf8f`). failure before journal append → veto and retain previous state; see §7.8 for uncertain and post-commit failures |
 | `E_STR_NOT_STORABLE` | [`check/fail/nested-stored-string.al`](check/fail/nested-stored-string.al), [`check/fail/stored-string.al`](check/fail/stored-string.al) |
 | `E_TARGET_UNSUPPORTED` | **External:** al-ir layout / codegen profile (`tk-032412`, `tk-b077e4`). non-LP64 or unknown target profile → refuse build |
 | `E_TYPE_ANNOTATION_NEEDED` | [`check/fail/arena-new-needs-type.al`](check/fail/arena-new-needs-type.al), [`check/fail/none-needs-type.al`](check/fail/none-needs-type.al) |
-| `E_TYPE_MISMATCH` | [`check/fail/arena-handle-element-mismatch.al`](check/fail/arena-handle-element-mismatch.al), [`check/fail/array-equality.al`](check/fail/array-equality.al), [`check/fail/move-of-copy-place.al`](check/fail/move-of-copy-place.al) |
+| `E_TYPE_MISMATCH` | [`check/fail/arena-handle-element-mismatch.al`](check/fail/arena-handle-element-mismatch.al), [`check/fail/array-equality.al`](check/fail/array-equality.al), [`check/fail/move-of-copy-place.al`](check/fail/move-of-copy-place.al), [`check/fail/arg-index-not-usize.al`](check/fail/arg-index-not-usize.al) |
 | `E_UNIT_STALE_BASE` | **External:** `runtime/tests/test_unit.c` (`tk-3398c4`). unit compiled for a previous generation → refused, no mutation |
 | `E_UNKNOWN_FIELD` | [`check/fail/unknown-literal-field.al`](check/fail/unknown-literal-field.al), [`check/fail/unknown-projected-field.al`](check/fail/unknown-projected-field.al) |
 | `E_UNKNOWN_NAME` | [`check/fail/unknown-function.al`](check/fail/unknown-function.al), [`check/fail/unknown-local.al`](check/fail/unknown-local.al), [`check/fail/println-misspelled.al`](check/fail/println-misspelled.al) (span is the callee name; no follow-on diagnostic for its arguments) |
@@ -184,7 +187,7 @@ Each row names a representative oracle or the first external test that can obser
 | `TRAP_ASSERT` | [`run/argument_first_trap.al`](run/argument_first_trap.al), [`run/assert_parks_without_rollback.al`](run/assert_parks_without_rollback.al) |
 | `TRAP_CAST_RANGE` | [`run/cast_bad_enum_discriminant.al`](run/cast_bad_enum_discriminant.al), [`run/cast_float_above_i64.al`](run/cast_float_above_i64.al) |
 | `TRAP_DEADLINE` | [`run/deadline_branching_recursion.al`](run/deadline_branching_recursion.al), [`run/deadline_loop_continue.al`](run/deadline_loop_continue.al) |
-| `TRAP_DIV_ZERO` | [`run/divide_by_zero.al`](run/divide_by_zero.al), [`run/remainder_by_zero.al`](run/remainder_by_zero.al) |
+| `TRAP_DIV_ZERO` | [`run/divide_by_zero.al`](run/divide_by_zero.al), [`run/remainder_by_zero.al`](run/remainder_by_zero.al), [`run/domain_error_parks_before_commit.al`](run/domain_error_parks_before_commit.al) (in a helper called by `step`) |
 | `TRAP_INDEX_OOB` | [`run/array_index_out_of_bounds.al`](run/array_index_out_of_bounds.al) |
 | `TRAP_INTERRUPT` | **External:** `runtime/tests/test_guard.c` (`tk-5deedf`). interrupt a running invocation at a safepoint; next invocation remains healthy |
 | `TRAP_INT_OVERFLOW` | [`run/divide_min_by_minus_one.al`](run/divide_min_by_minus_one.al), [`run/overflow_i16_sub.al`](run/overflow_i16_sub.al) |

@@ -85,16 +85,24 @@ pub struct Success {
     /// Top-level fields of `result` whose JSON is the host's bytes, written unchanged in place
     /// of the parsed value: a typed value keeps its struct fields in declaration order (§8.7).
     pub kept: Vec<(String, Box<RawValue>)>,
+    /// The process exit status: `EXIT_OK`, or the status a run-once program chose (§10.6.5).
+    pub exit: u8,
 }
 
 impl Success {
     pub fn with_human(result: Value, human: impl Into<String>) -> Self {
-        Success { result, human: Some(human.into()), verbatim: false, kept: Vec::new() }
+        Success { result, human: Some(human.into()), verbatim: false, kept: Vec::new(), exit: EXIT_OK }
     }
 
     /// Text mode prints exactly `bytes`, so redirecting stdout reproduces the artifact.
     pub fn verbatim(result: Value, bytes: impl Into<String>) -> Self {
-        Success { result, human: Some(bytes.into()), verbatim: true, kept: Vec::new() }
+        Success { result, human: Some(bytes.into()), verbatim: true, kept: Vec::new(), exit: EXIT_OK }
+    }
+
+    /// Exits with `status` although the command succeeded: the program's own exit status.
+    pub fn with_exit(mut self, status: u8) -> Self {
+        self.exit = status;
+        self
     }
 
     /// Writes the result field `key` as `raw` (the same value, as the host encoded it).
@@ -185,11 +193,13 @@ pub struct Ctx {
     pub diagnostics: Vec<Diagnostic>,
     /// Source text per diagnostic file label, for rendering source lines.
     pub sources: HashMap<String, String>,
+    /// The command-line arguments after the first `--`, exactly as given (not necessarily UTF-8).
+    pub operands: Vec<std::ffi::OsString>,
 }
 
 impl Ctx {
     pub fn new(json: bool, socket_dir: Option<PathBuf>) -> Self {
-        Ctx { json, socket_dir, diagnostics: Vec::new(), sources: HashMap::new() }
+        Ctx { json, socket_dir, diagnostics: Vec::new(), sources: HashMap::new(), operands: Vec::new() }
     }
 
     pub fn add_source(&mut self, label: &str, text: &str) {
@@ -272,7 +282,7 @@ pub fn emit(ctx: &Ctx, command: &str, outcome: &Outcome) -> u8 {
         let _ = writeln!(io::stderr().lock(), "error[E_IO]: cannot write stdout: {e}");
         return EXIT_TARGET;
     }
-    match outcome { Ok(_) => EXIT_OK, Err(f) => f.exit }
+    match outcome { Ok(s) => s.exit, Err(f) => f.exit }
 }
 
 /// `severity[CODE]: message`, the location, the source line with a caret underline, and fixes.

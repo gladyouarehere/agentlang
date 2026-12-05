@@ -313,6 +313,20 @@ AL_PRIVATE_INLINE size_t al_bytes_len(const al_bytes_t *b) { return b->len; }
 /* Clearing keeps the capacity. */
 AL_PRIVATE_INLINE void al_bytes_clear(al_bytes_t *b) { b->len = 0u; }
 
+/* arg(i) (DESIGN.md §10.6.5): a new buffer with the bytes of program argument i. count, len and
+ * byte are the program's al_arg_count, al_arg_len and al_arg_byte imports. An index at or past
+ * the argument count traps; a failed growth traps with TRAP_OOM like bytes_push. */
+AL_PRIVATE_INLINE void al_arg_get(al_ctx_t *ctx, al_fnptr_t count, al_fnptr_t len, al_fnptr_t byte, size_t i,
+                                  al_bytes_t *dst, uint32_t site)
+{
+    if (AL_PRIVATE_UNLIKELY(i >= ((size_t (*)(al_ctx_t *))count)(ctx)))
+        al_trap(ctx, AL_TRAP_INDEX_OOB, site);
+    const size_t n = ((size_t (*)(al_ctx_t *, size_t))len)(ctx, i);
+    *dst = (al_bytes_t){0};
+    for (size_t j = 0; j < n; ++j)
+        al_bytes_push(ctx, dst, ((uint8_t (*)(al_ctx_t *, size_t, size_t))byte)(ctx, i, j), site);
+}
+
 
 /* Integer arithmetic. Define AL_FORCE_PORTABLE_OVERFLOW to test the fallback. */
 #if !defined(AL_FORCE_PORTABLE_OVERFLOW)
