@@ -822,6 +822,7 @@ impl<'a> Body<'a> {
                     }
                 }
             }
+            ExprKind::ContextRepeat(item) => self.context_repeat(e, item, expected),
             ExprKind::Cast { truncate, ty, value } => {
                 let target = self.written(ty);
                 let found = self.value(value, None, OPERAND);
@@ -868,6 +869,39 @@ impl<'a> Body<'a> {
         self.set(e, &ty);
         if !ctx.in_place && needs_temp(e) { self.temp(&ty); }
         ty
+    }
+
+    /// `[e; _]` (§10.3): only a concrete expected `[T; N]` supplies the count. `e` is checked
+    /// against `T` and its `Copy` value repeated exactly as by `[e; N]`.
+    fn context_repeat(&mut self, e: &Expr, item: &'a Expr, expected: Option<&Ty>) -> Ty {
+        const ELEMENT: Ctx = Ctx { in_place: false, consume: false };
+        let (elem, count) = match expected {
+            Some(Ty::Array(elem, n)) => ((**elem).clone(), *n),
+            Some(t) => {
+                // Still check the element, so its own diagnostics and uses are reported.
+                self.value(item, None, ELEMENT);
+                if !t.is_error() {
+                    self.report("E_TYPE_MISMATCH", &e.span, format!("Expected {}, found an array", t.spelling()),
+                        json!({"expected": t.spelling(), "found": "[_; _]"}));
+                }
+                return Ty::Error;
+            }
+            None => {
+                self.value(item, None, ELEMENT);
+                self.report("E_TYPE_ANNOTATION_NEEDED", &e.span,
+                    "The array type of [e; _] is not known here; only a concrete expected [T; N] supplies the count",
+                    json!({"expression": "[_; _]"}));
+                return Ty::Error;
+            }
+        };
+        let ty = self.value(item, Some(&elem), ELEMENT);
+        if !self.check(item, &ty, &elem) || ty.is_error() { return Ty::Error; }
+        if !self.is_copy(&ty) {
+            self.report("E_NOT_COPY", &item.span, format!("The element of a repeat array must be Copy, found {}", ty.spelling()),
+                json!({"type": ty.spelling()}));
+            return Ty::Error;
+        }
+        self.inferred(Ty::Array(Box::new(ty), count), &e.span)
     }
 
     fn integer(&mut self, e: &Expr, lit: &IntegerLiteral, expected: Option<&Ty>, negated: bool) -> Ty {

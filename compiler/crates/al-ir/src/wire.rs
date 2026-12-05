@@ -142,12 +142,23 @@ fn walk_node(
     Ok(())
 }
 
-fn validate_types(ast: &Program, types: &[Option<String>]) -> Result<(), String> {
-    let mut types = types.iter();
+fn validate_types(ast: &Program, slots: &[Option<String>]) -> Result<(), String> {
+    let mut types = slots.iter();
+    let mut index = 0;
     let mut error = None;
     expressions(ast, |expr| {
         let ty = types.next().and_then(Option::as_deref).unwrap_or_default();
+        index += 1;
         if error.is_some() {
+            return;
+        }
+        if let ExprKind::ContextRepeat(_) = expr.kind {
+            // Preorder: the one child is the next slot. The parent records the resolved
+            // concrete array of that element; the extent is never `_` (§10.3).
+            let child = slots.get(index).and_then(Option::as_deref).unwrap_or_default();
+            if !context_array(ty, child) {
+                error = Some(format!("invalid contextual repeat type {ty:?} for element {child:?}"));
+            }
             return;
         }
         use ExprKind::{Array, Bool, Call, Cast, None as NoneExpr, Repeat, Some as SomeExpr, String, Struct, Variant};
@@ -176,6 +187,15 @@ fn validate_types(ast: &Program, types: &[Option<String>]) -> Result<(), String>
     } else {
         Ok(())
     }
+}
+
+/// `ty` is `[child; N]` with a canonical positive decimal extent.
+fn context_array(ty: &str, child: &str) -> bool {
+    let Some((elem, count)) = ty.strip_prefix('[').and_then(|t| t.strip_suffix(']')).and_then(|t| t.rsplit_once("; ")) else {
+        return false;
+    };
+    !child.is_empty() && !matches!(child, "void" | "str") && elem == child
+        && !count.starts_with('0') && count.parse::<u64>().is_ok_and(|n| n > 0)
 }
 
 fn object(value: Option<&mut Value>) -> Result<&mut Map<String, Value>, String> {

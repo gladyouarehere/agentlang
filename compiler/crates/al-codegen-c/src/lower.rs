@@ -833,7 +833,7 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 let index = layout.variants.iter().position(|x| x == v).unwrap_or(0);
                 names::int_const("u32", index as i128).unwrap()
             }
-            ExprKind::Struct { .. } | ExprKind::Array(_) | ExprKind::Repeat(..) | ExprKind::Some(_) | ExprKind::None => {
+            ExprKind::Struct { .. } | ExprKind::Array(_) | ExprKind::Repeat(..) | ExprKind::ContextRepeat(_) | ExprKind::Some(_) | ExprKind::None => {
                 let t = self.decl_temp(&ty);
                 self.build(e, &t);
                 t
@@ -916,7 +916,8 @@ impl<'p, 'a> FnLower<'p, 'a> {
             ExprKind::Array(items) => {
                 for (i, item) in items.iter().enumerate() { self.build(item, &format!("{dest}.e[{i}]")); }
             }
-            ExprKind::Repeat(item, _) => {
+            // The count of `[e; _]` is the extent of its checked concrete array type.
+            ExprKind::Repeat(item, _) | ExprKind::ContextRepeat(item) => {
                 let v = self.value(item, false);
                 let count = self.ct().layout(&ty).count.unwrap_or(0);
                 self.line(&format!("for (size_t i = 0; i < {count}u; i = al_wrapping_add_usize(i, 1u)) {dest}.e[i] = {v};"));

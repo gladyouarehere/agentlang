@@ -97,7 +97,7 @@ fn expr<'a>(e: &'a al_syntax::Expr, f: Visit<'a, '_>) {
         E::Struct { fields, .. } => for (_, v) in fields { expr(v, f); },
         E::Array(items) => for v in items { expr(v, f); },
         E::Cast { ty, value, .. } => { f(Type(ty)); expr(value, f); }
-        E::Repeat(v, _) | E::Some(v) | E::Migrate(v) | E::Field(v, _) | E::Move(v) | E::Unary(_, v) => expr(v, f),
+        E::Repeat(v, _) | E::ContextRepeat(v) | E::Some(v) | E::Migrate(v) | E::Field(v, _) | E::Move(v) | E::Unary(_, v) => expr(v, f),
         E::Binary(_, l, r) | E::Index(l, r) => { expr(l, f); expr(r, f); }
         E::Variant(t, _) => f(Old(t, e.part(0).unwrap_or(&e.span))),
         E::Integer(_) | E::Float(_) | E::String(_) | E::Bool(_) | E::Name(_) | E::None => {}

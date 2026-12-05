@@ -377,6 +377,8 @@ pub enum ExprKind {
     Struct { name: String, fields: Vec<(String, Expr)>, rest: Option<String> },
     Array(Vec<Expr>),
     Repeat(Box<Expr>, IntegerLiteral),
+    /// `[e; _]`: the count is the extent of the concrete array type expected here (§10.3).
+    ContextRepeat(Box<Expr>),
     Cast { truncate: bool, ty: Box<Type>, value: Box<Expr> },
     Some(Box<Expr>),
     None,
