@@ -12,7 +12,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-544f6c](.tickets/tk-544f6c.md) | open | high | task | Play and change a game while it runs |  |
 | [tk-dd9165](.tickets/tk-dd9165.md) | open | high | task | Change a running HTTP service under traffic |  |
 | [tk-01c8e4](.tickets/tk-01c8e4.md) | open | medium | task | Remove a measured bottleneck from a 1.0 workload |  |
-| [tk-037869](.tickets/tk-037869.md) | open | medium | task | Recover interactively from a domain error |  |
 | [tk-0da902](.tickets/tk-0da902.md) | open | medium | task | Wait for Linux I/O between cell invocations |  |
 | [tk-11ee88](.tickets/tk-11ee88.md) | open | medium | task | Measure the speed of real Linux applications |  |
 | [tk-2221a1](.tickets/tk-2221a1.md) | open | medium | task | Parse and serve a bounded HTTP request in agentlang |  |
@@ -245,6 +244,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-942b99](.tickets/tk-942b99.md) | done | medium | bug | Report missing source during live managed review as store corruption |  |
 | [tk-459421](.tickets/tk-459421.md) | done | medium | bug | Reject an empty prepare migration path before opening inputs |  |
 | [tk-dced2b](.tickets/tk-dced2b.md) | done | medium | task | Prove a checkpointed live edit survives an orderly guest shutdown and cold boot |  |
+| [tk-037869](.tickets/tk-037869.md) | done | medium | task | Recover interactively from a domain error |  |
 | [tk-29800d](.tickets/tk-29800d.md) | cancelled | medium | task | Implement symbolic list and tree processing |  |
 | [tk-46b6af](.tickets/tk-46b6af.md) | done | medium | task | Locate and correct a source error from the terminal |  |
 | [tk-89bcd8](.tickets/tk-89bcd8.md) | cancelled | medium | task | Close the Common Lisp application capability matrix |  |
