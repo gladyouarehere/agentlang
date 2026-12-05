@@ -13,9 +13,9 @@ The integrated audit ran 55 CLI, wire, ledger, service and recovery tests, 23 st
 
 ### Two-UID rerun of the audit fixes
 
-The rerun ran on integrated `ba89c8331832e69af13f4110c31dccc7a418f60b` (`origin/main`) in a clean linked worktree; `git status --porcelain` was empty before and after both gates. The operator session was unprivileged (UID 1000, `NoNewPrivs: 0`, no root, no `sudo`). The agent was mapped through the setcap `newuidmap`/`newgidmap` helpers from the operator's first subordinate range (`100000:65536`), exactly as the launcher requires. The automation shell's children carry `NoNewPrivs: 1`, so the gates ran from the operator's user systemd manager; no launcher check, sandbox or principal identity was relaxed.
+The rerun ran on integrated `0756d09c9d2453959c8c355bdd75651aec99e611`, a merge of the audited `ba89c8331832e69af13f4110c31dccc7a418f60b` with the independent cold-restart oracle `1b1f4f13bcdcacbe418ec513c76b04b2b80e5110` (which adds only `tests/reboot/`), in a clean linked worktree; `git status --porcelain` was empty before and after both gates. The operator session was unprivileged (UID 1000, `NoNewPrivs: 0`, no root, no `sudo`). The agent was mapped through the setcap `newuidmap`/`newgidmap` helpers from the operator's first subordinate range (`100000:65536`), exactly as the launcher requires. The automation shell's children carry `NoNewPrivs: 1`, so the gates ran from the operator's user systemd manager; no launcher check, sandbox or principal identity was relaxed.
 
-| Gate on `ba89c83` | Observed result |
+| Gate on `0756d9c` | Observed result |
 |---|---|
 | `make test-managed` (production host) | `ok: true`, **302 checks passed**, 0 failed, 0 skipped; scenarios `boundary`, `limits`, `recovery`, `projects`, `array_extents`, `prepared`. The 42 `prepared` checks include `workspace changed after verification: submitted params still match the reviewed patch` and `a repeated submit block keeps the original nonce and receipt`. |
 | `AGENTLANG_HOST=runtime/build/asan/agentlang-host make test-managed` | `ok: true`, **302 checks passed**, 0 failed, 0 skipped, same six scenarios and 42 `prepared` checks; no sanitizer marker in any daemon log. |
@@ -24,16 +24,16 @@ The rerun ran on integrated `ba89c8331832e69af13f4110c31dccc7a418f60b` (`origin/
 
 The gate compares values but does not print them. A separate evidence run at the same SHA used a detached throwaway worktree with `print` lines added to `prepared.py` and nothing else; it passed 302/302 and streamed the values below. It is evidence for the values, not a gate result.
 
-| Observed on `ba89c83` | Value |
+| Observed on `0756d9c` | Value |
 |---|---|
 | Operator and agent UIDs | `[1000, 100000]`, both asserted distinct and unprivileged |
-| Selected host at the `prepared` run | `agentlang-host` pid 2743667, `/tmp/al-managed.*/operator/bin/agentlang-host`, SHA-256 `ecbf384d…` |
-| Workspace drift after verify | submitted source equal to the saved verify source (`sha256 a9daac20…`), base commit 2 at `6cfe4fec…`, nonce `f26f93046963f7042e84701d25b799b8` |
+| Selected host at the `prepared` run | `agentlang-host` pid 2756133, `/tmp/al-managed.*/operator/bin/agentlang-host`, SHA-256 `ecbf384d…` |
+| Workspace drift after verify | submitted source equal to the saved verify source (`sha256 a9daac20…`), base commit 2 at `6cfe4fec…`, nonce `20475ec15a67fe9d74bb03ff4036cb85` |
 | Repeated submit block | same nonce, same receipt, head/grants/state/journals unchanged, exactly one commit row |
-| FIFO receipt | committed, commit 4, generation 2, proposal `2111409e…`; journal seq 4, parent 2, `ir_hash c3f58771…`, no grant |
+| FIFO receipt | committed, commit 4, generation 2, proposal `124295d6…`; journal seq 4, parent 2, `ir_hash c3f58771…`, no grant |
 | Old params at the same hash | base commit 2 refused at head commit 6, both at `ir_hash 6cfe4fec…` |
-| Approved capability receipt | committed, commit 8, generation 4, proposal `ce501747…`, facts `(8, 7acb6fb5…, [log], 8fe98006…)` |
-| Lost reply recovered after `SIGKILL` | committed, commit 10, generation 5, proposal `f4f6d7e9…`, nonce `cc8f86936b5435231ada04d759383776`; exactly one journal row seq 10, parent 8, `ir_hash 6913eda6…`, grants `[log]` |
+| Approved capability receipt | committed, commit 8, generation 4, proposal `8af797f3…`, facts `(8, 7acb6fb5…, [log], 8fe98006…)` |
+| Lost reply recovered after `SIGKILL` | committed, commit 10, generation 5, proposal `0c8eea41…`, nonce `30526751ee899a236d7c069732d4592d`; exactly one journal row seq 10, parent 8, `ir_hash 6913eda6…`, grants `[log]` |
 | Durable reopen | commit 10 at `6913eda6…`, grants `[log]`, state `items [0, 0, 33, 404]`, head 2, len 2, rejected 0 |
 
 This is a rerun of the audit fixes, not a new v0.5.0 qualification; the v0.5.0 record below remains historical.
