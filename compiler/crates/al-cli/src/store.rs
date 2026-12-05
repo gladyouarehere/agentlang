@@ -78,9 +78,9 @@ pub fn options(args: &Args) -> Result<Option<StoreOpts>, Failure> {
 }
 
 /// Whether the positional of `run --store` names a stored cell rather than a file: it does not
-/// exist and does not end in `.al`, `.so` or `.albundle`.
+/// exist and is not an explicitly named source, binary or bundle.
 pub fn is_cell_name_target(target: &str) -> bool {
-    !Path::new(target).exists() && ![".al", ".so", ".albundle"].iter().any(|ext| target.ends_with(ext))
+    !crate::pipeline::is_project(target) && !Path::new(target).exists() && ![".al", ".so", ".albundle"].iter().any(|ext| target.ends_with(ext))
 }
 
 /// The store directory of `run <cell-name> --store [DIR]`: it must hold a journal. Whether that

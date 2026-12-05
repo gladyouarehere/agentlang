@@ -1,4 +1,4 @@
-//! `agentlang check <file.al>`: parse, lower and verify; report every diagnostic.
+//! `agentlang check`: parse, lower and verify; report every diagnostic.
 
 use al_syntax::FileKind;
 use al_syntax::diag::Severity;
@@ -12,14 +12,13 @@ use crate::pipeline;
 pub const COMMAND: Command = Command {
     name: "check",
     summary: "full static verification of a program (a patch file is parsed; verify it against a process with `verify`)",
-    spec: Spec { usage: "agentlang check <file.al>", valued: &[], flags: &[], positional: (1, 1) },
+    spec: Spec { usage: "agentlang check <file.al | project.alproj>", valued: &[], flags: &[], positional: (1, 1) },
     run,
 };
 
 fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     let path = &args.pos[0];
-    let src = pipeline::read_source(ctx, path)?;
-    let ast = pipeline::parse(ctx, &src)?;
+    let ast = pipeline::parse_file(ctx, path)?;
     let warnings = |ctx: &Ctx| ctx.diagnostics.iter().filter(|d| d.severity == Severity::Warning).count();
     if let FileKind::Patch(p) = &ast.kind {
         let result = json!({"file": path, "kind": "patch", "cell_name": p.kind.name, "base": p.kind.base,

@@ -30,7 +30,9 @@ pub fn check_structure(ir: &ProgramIr) -> Vec<Diagnostic> {
             }
         }
         (_, second) => {
-            let (span, count) = second.map_or_else(|| (items.first().map_or(&ir.ast.span, |i| &i.span), 0),
+            // A composed program carries the last member's EOF as its precise diagnostic anchor.
+            let root = &ir.ast.span;
+            let (span, count) = second.map_or_else(|| (items.first().filter(|_| root.start != root.end).map_or(root, |i| &i.span), 0),
                 |(item, _, _)| (&item.span, 2 + cells.count()));
             out.push(error("E_CELL_COUNT", span, format!("Expected one cell, found {count}"), json!({"expected":1,"found":count})));
         }

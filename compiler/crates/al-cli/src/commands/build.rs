@@ -1,4 +1,4 @@
-//! `agentlang build <file.al> [-o out.albundle]`: verify and build a cell bundle.
+//! `agentlang build`: verify and build a cell bundle.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,7 @@ use crate::pipeline;
 pub const COMMAND: Command = Command {
     name: "build",
     summary: "compile a cell bundle",
-    spec: Spec { usage: "agentlang build <file.al> [-o out.albundle]", valued: &["-o", "--out"], flags: &[], positional: (1, 1) },
+    spec: Spec { usage: "agentlang build <file.al | project.alproj> [-o out.albundle]", valued: &["-o", "--out"], flags: &[], positional: (1, 1) },
     run,
 };
 

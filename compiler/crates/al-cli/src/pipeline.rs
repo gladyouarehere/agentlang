@@ -1,6 +1,7 @@
 //! The compiler pipeline shared by the offline commands and by `run`, `verify` and `patch`:
 //! read, parse, lower, verify, finalize and build.
 
+use std::collections::HashMap;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use al_check::{Options, PatchOutcome, Platform, verify_patch};
 use al_codegen_c::{BuildOptions, BundleReport, CodegenError, PatchBuild, build_bundle, build_patch_bundle};
 use al_ir::{FinalIr, ProgramIr};
-use al_syntax::{FileKind, Patch, Program};
+use al_syntax::{Diagnostic, FileKind, Patch, Program, diag::Severity};
 use serde_json::{Value, json};
 
 use crate::output::{Ctx, EXIT_DIAGNOSTICS, EXIT_TARGET, Failure};
@@ -40,12 +41,34 @@ pub fn parse(ctx: &mut Ctx, src: &Source) -> Result<Program, Failure> {
 }
 
 pub fn parse_bytes(ctx: &mut Ctx, bytes: &[u8], label: &str) -> Result<Program, Failure> {
-    let (ast, diagnostics) = al_syntax::parse_program(bytes, label);
+    parsed(ctx, al_syntax::parse_program(bytes, label))
+}
+
+fn parsed(ctx: &mut Ctx, (ast, diagnostics): (Option<Program>, Vec<Diagnostic>)) -> Result<Program, Failure> {
     let errors = ctx.extend(diagnostics);
     match ast {
         Some(ast) if !errors => Ok(ast),
         _ => Err(Failure::diagnostics(&ctx.diagnostics)),
     }
+}
+
+pub fn is_project(path: &str) -> bool { path.trim_end_matches('/').ends_with(".alproj") }
+
+/// A project always contains program declarations. A single file may also be a standalone patch.
+pub fn parse_file(ctx: &mut Ctx, path: &str) -> Result<Program, Failure> {
+    if !is_project(path) {
+        let src = read_source(ctx, path)?;
+        return parse(ctx, &src);
+    }
+    let members = crate::project_input::read_project(path)?;
+    let result = al_syntax::parse_project(members.iter().map(|(label, bytes)| (label, bytes)));
+    if !ctx.json {
+        ctx.sources.extend(members.into_iter().map(|(label, bytes)| {
+            let text = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+            (label, text)
+        }));
+    }
+    parsed(ctx, result)
 }
 
 fn file_kind_error(ctx: &mut Ctx, ast: &Program, expected: &str) -> Failure {
@@ -61,17 +84,26 @@ fn file_kind_error(ctx: &mut Ctx, ast: &Program, expected: &str) -> Failure {
 /// Lowers and verifies a complete program. On success the IR is elaborated (ready to build).
 pub fn check(ctx: &mut Ctx, ast: Program) -> Result<ProgramIr, Failure> {
     if !matches!(ast.kind, FileKind::Program(_)) { return Err(file_kind_error(ctx, &ast, "program")); }
-    let (mut ir, diagnostics) = al_ir::lower(ast);
-    if ctx.extend(diagnostics) { return Err(Failure::diagnostics(&ctx.diagnostics)); }
-    let diagnostics = al_check::check_program(&mut ir, Platform::base(), &Options::default());
+    let (mut ir, mut diagnostics) = al_ir::lower(ast);
+    if !diagnostics.iter().any(|d| d.severity == Severity::Error) {
+        diagnostics.extend(al_check::check_program(&mut ir, Platform::base(), &Options::default()));
+    }
+    // Both passes sort by byte offset. Offsets restart at zero in each project member.
+    if let Some((first, rest)) = diagnostics.split_first()
+        && rest.iter().any(|d| d.span.file != first.span.file)
+        && let FileKind::Program(items) = &ir.ast.kind
+    {
+        let order: HashMap<_, _> = items.chunk_by(|a, b| a.span.file == b.span.file).enumerate()
+            .map(|(i, group)| (group[0].span.file.as_str(), i)).collect();
+        diagnostics.sort_by_key(|d| (order.get(d.span.file.as_str()).copied().unwrap_or(usize::MAX), d.span.start));
+    }
     if ctx.extend(diagnostics) { return Err(Failure::diagnostics(&ctx.diagnostics)); }
     Ok(ir)
 }
 
-/// Reads, parses and verifies a program file.
+/// Reads and verifies one complete program, either a single file or an explicit project.
 pub fn check_file(ctx: &mut Ctx, path: &str) -> Result<ProgramIr, Failure> {
-    let src = read_source(ctx, path)?;
-    let ast = parse(ctx, &src)?;
+    let ast = parse_file(ctx, path)?;
     check(ctx, ast)
 }
 

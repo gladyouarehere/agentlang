@@ -17,7 +17,7 @@ pub const COMMAND: Command = Command {
     name: "apply",
     summary: "derive and verify a patch from an edited full source",
     spec: Spec {
-        usage: "agentlang apply <target> <program.al> (--base HASH | --assume-current) [--migrate FILE] [--dry-run] [--emit-patch FILE] [--probation-ticks N] [--deadline-ms N] [--snapshot full|none] [--grant caps] [--note TEXT]",
+        usage: "agentlang apply <target> <program.al | project.alproj> (--base HASH | --assume-current) [--migrate FILE] [--dry-run] [--emit-patch FILE] [--probation-ticks N] [--deadline-ms N] [--snapshot full|none] [--grant caps] [--note TEXT]",
         valued: &["--base", "--migrate", "--emit-patch", "--probation-ticks", "--deadline-ms", "--snapshot", "--grant", "--note"],
         flags: &["--assume-current", "--dry-run"], positional: (2, 2),
     },

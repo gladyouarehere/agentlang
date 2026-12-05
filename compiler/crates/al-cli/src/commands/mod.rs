@@ -21,6 +21,7 @@ mod interrupt;
 mod ir;
 mod list;
 mod managed;
+mod pack;
 mod patch;
 mod pause;
 mod resume;
@@ -44,6 +45,7 @@ pub struct Command {
 pub const COMMANDS: &[&Command] = &[
     &check::COMMAND,
     &fmt::COMMAND,
+    &pack::COMMAND,
     &ir::COMMAND,
     &build::COMMAND,
     &explain::COMMAND,

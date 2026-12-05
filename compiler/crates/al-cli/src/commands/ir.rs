@@ -1,4 +1,4 @@
-//! `agentlang ir <file.al> [--pseudocode]`: the canonical IR with all hashes.
+//! `agentlang ir`: the canonical IR with all hashes.
 
 use serde_json::{Value, json};
 
@@ -10,7 +10,7 @@ use crate::pipeline;
 pub const COMMAND: Command = Command {
     name: "ir",
     summary: "canonical IR and hashes",
-    spec: Spec { usage: "agentlang ir <file.al> [--pseudocode]", valued: &[], flags: &["--pseudocode"], positional: (1, 1) },
+    spec: Spec { usage: "agentlang ir <file.al | project.alproj> [--pseudocode]", valued: &[], flags: &["--pseudocode"], positional: (1, 1) },
     run,
 };
 

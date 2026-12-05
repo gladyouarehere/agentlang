@@ -1,4 +1,4 @@
-//! `agentlang run <file.al | bundle | cell.so | cell-name> [--detach] [--store [DIR]] [host flags…]`.
+//! `agentlang run`: build a source program or start a bundle, binary or stored cell.
 
 use std::path::{Path, PathBuf};
 
@@ -22,7 +22,7 @@ pub const COMMAND: Command = Command {
     name: "run",
     summary: "build if needed and start agentlang-host (foreground, or --detach)",
     spec: Spec {
-        usage: "agentlang run <file.al | bundle | cell.so | cell-name> [--detach] [--paused] [--tick-ms N] [--dt nominal|measured] \
+        usage: "agentlang run <file.al | project.alproj | bundle | cell.so | cell-name> [--detach] [--paused] [--tick-ms N] [--dt nominal|measured] \
 [--max-ticks N] [--socket-dir DIR] [--grant a,b] [--step-deadline-ms N] [--on-fault park|exit|restore] \
 [--check-invariants never|tick|N] [--snapshots N] [--mem-limit BYTES] [--request-timeout-ms N] \
 [--store [DIR] | --store=DIR] [--restore] [--checkpoint-every N]  (a cell-name needs --store: it runs the stored head)",
@@ -36,7 +36,7 @@ pub const COMMAND: Command = Command {
 /// The cell binary to start, the bundle facts, and the scratch directory that holds a fresh build.
 fn input(ctx: &mut Ctx, path: &str) -> Result<(PathBuf, Value, Option<Scratch>), Failure> {
     let p = Path::new(path);
-    if p.is_dir() {
+    if !pipeline::is_project(path) && p.is_dir() {
         let manifest_path = p.join("manifest.json");
         let bytes = std::fs::read(&manifest_path).map_err(|e| Failure::io(&manifest_path, "read the bundle manifest", &e))?;
         let manifest: Value = serde_json::from_slice(&bytes)

@@ -74,7 +74,7 @@ impl Spec {
         let mut it = argv.iter().peekable();
         let mut only_positional = false;
         // An optional-valued option that took a separate argument as its value.
-        let mut took: Option<(String, String)> = None;
+        let mut took = None;
         while let Some(a) = it.next() {
             if a == "--" && !only_positional { only_positional = true; continue; }
             // A REPL expression or JSON number may start with a minus.
@@ -94,7 +94,7 @@ impl Spec {
                     Some(v) if v.is_empty() => return Err(Failure::usage(format!("{name}= needs a value; write {name} alone for the default"), self.usage)),
                     Some(v) => Some(v),
                     None => match it.next_if(|next| crate::store::optional_value_candidate(next)) {
-                        Some(next) => { took = Some((name.clone(), next.clone())); Some(next.clone()) }
+                        Some(next) => { took = Some(out.ordered.len()); Some(next.clone()) }
                         None => None,
                     },
                 };
@@ -115,10 +115,17 @@ impl Spec {
         }
         let (min, max) = self.positional;
         if out.pos.len() < min {
-            if let Some((name, value)) = &took {
-                return Err(Failure::usage(crate::store::took_positional_message(name, value), self.usage));
+            let Some(i) = took else { return Err(Failure::usage("missing argument", self.usage)); };
+            let value = out.ordered[i].1.take().expect("separate option value");
+            let name = &out.ordered[i].0;
+            if name != "--store" || !crate::pipeline::is_project(&value) {
+                return Err(Failure::usage(crate::store::took_positional_message(name, &value), self.usage));
             }
-            return Err(Failure::usage("missing argument", self.usage));
+            // `run --store missing.alproj` still names a program. Keep any later --store override.
+            if !out.ordered[i + 1..].iter().any(|(key, _)| key == name) {
+                out.opts.insert(name.clone(), String::new());
+            }
+            out.pos.push(value);
         }
         if out.pos.len() > max {
             return Err(Failure::usage(format!("unexpected argument {}", out.pos[max]), self.usage));
