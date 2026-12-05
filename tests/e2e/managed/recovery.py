@@ -182,16 +182,55 @@ def checkpoint_lag(g):
     checkpoint = g.operator_call("checkpoint")["result"]
     mark = state(g)["count"]
     wait_for(g, "live count after checkpoint", lambda: state(g)["count"] >= mark + 3 * size)
-    g.demo.stop_daemon(signal.SIGKILL)
+    crash_tree(g)
     start(g)
     ready(g)
     restored = inspect(g)
+    later = [{k: r.get(k) for k in ("seq", "type", "reason", "tick")} for r in rows(paths(g)[1])
+             if r["type"] == "checkpoint" and r.get("tick", 0) > checkpoint["tick"]]
     g.check("checkpoint restores its tick, not later live ticks",
-            restored["restored_tick"] == checkpoint["tick"] > commit_tick and restored["skipped_exec"] == [])
+            restored["restored_tick"] == checkpoint["tick"] > commit_tick and restored["skipped_exec"] == []
+            and later == [],
+            restored_tick=restored["restored_tick"], checkpoint_tick=checkpoint["tick"], commit_tick=commit_tick,
+            skipped_exec=restored["skipped_exec"], later_checkpoints=later)
     unchanged(g, "checkpoint restore preserved stable state and head", base, size)
     g.check("checkpoint restore preserved receipt",
             g.agent("proposal", {"proposal_id": receipt["proposal_id"]})["result"] == receipt)
     follow_up(g, "checkpoint lag")
+
+
+def stopped(pid):
+    try:
+        tasks = list(Path(f"/proc/{pid}/task").iterdir())
+        # The state field follows the parenthesized comm, which may itself contain ") ".
+        return bool(tasks) and all((t / "stat").read_text().rpartition(") ")[2].startswith("T") for t in tasks)
+    except FileNotFoundError:
+        return False
+
+
+def crash_tree(g):
+    """SIGKILL the daemon and its native writer together, as a power loss or the OOM killer would.
+
+    Killing only the daemon races: the host may see EOF on its control stream before its
+    PDEATHSIG arrives, and a supervisor disconnect is a clean shutdown that writes the §7.8
+    final checkpoint at the live tick. A group-stopped host cannot act on that EOF.
+    """
+    pid = native_child(g)
+    g.check("crash targets a running native writer", pid is not None)
+    fd = os.pidfd_open(pid)
+    try:
+        # Recheck parent after obtaining the pidfd; a recycled PID cannot be signalled.
+        g.check("freeze targets this gate's own native child",
+                native_child(g) == pid and g.demo.daemon["proc"].poll() is None)
+        signal.pidfd_send_signal(fd, signal.SIGSTOP)
+        try:
+            wait_for(g, "native writer stopped", lambda: stopped(pid))
+        except BaseException:
+            signal.pidfd_send_signal(fd, signal.SIGCONT)  # leave the gate's teardown a live host
+            raise
+        g.demo.stop_daemon(signal.SIGKILL)  # PDEATHSIG kills the stopped host; this waits for it
+    finally:
+        os.close(fd)
 
 
 def native_child(g):

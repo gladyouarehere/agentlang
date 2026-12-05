@@ -45,9 +45,9 @@ class Client:
     def __getattr__(self, name):
         return getattr(self.demo, name)
 
-    def check(self, name, condition):
+    def check(self, name, condition, **observed):
         if not condition:
-            raise DemoError(name)
+            raise DemoError(f'{name}: {json.dumps(observed, sort_keys=True)}' if observed else name)
         print('CHECK ' + name, flush=True)
 
     def process(self, role, argv):
