@@ -10,7 +10,7 @@ One capability-free cell, `work_queue`, keeps a bounded FIFO of job ids. Its sou
 
 The program has one namespace, without imports. Moving complete declarations between members does not change the program as long as their order and comments stay the same.
 
-The same queue with its capacity stated only once is in [`with-extents/`](#one-capacity-literal-with-extents). It needs the planned v0.4 language forms `.len` and `[e; _]` (DESIGN.md §10.3), which this checkout's compiler accepts.
+The same queue with its capacity stated only once is in [`with-extents/`](#one-capacity-literal-with-extents). It uses the v0.4 fixed-array forms `.len` and `[e; _]` (DESIGN.md §10.3).
 
 ## Behavior
 
@@ -146,26 +146,23 @@ Derive and verify the patch. Compare the saved hash and copy the commit as an ex
 
 ```sh
 agentlang --json diff "$work/base.al" "$AGENT_PROJECT/queue.alproj" > "$work/derived.json"
-python3 - "$work/reply.json" "$work/derived.json" > "$work/patch.json" <<'PY'
+python3 - "$work/reply.json" "$work/derived.json" > "$work/verify.json" <<'PY'
 import json, sys
 with open(sys.argv[1]) as f: base = json.load(f)["result"]
 with open(sys.argv[2]) as f: edit = json.load(f)["result"]
 if edit["base_ir_hash"] != base["ir_hash"]:
     sys.exit("diff does not match the saved live base")
-json.dump(dict(base_commit=base["commit_id"], base_ir_hash=base["ir_hash"], source=edit["text"]), sys.stdout)
+json.dump(dict(base_commit=base["commit_id"], base_ir_hash=base["ir_hash"], source=edit["text"]),
+          sys.stdout, ensure_ascii=False, separators=(",", ":"))
 PY
-agentlang --json managed --fd "$AGENT_FD" verify < "$work/patch.json" > "$work/verified.json"
+agentlang --json managed --fd "$AGENT_FD" verify < "$work/verify.json" > "$work/verified.json"
 jq -e --slurpfile d "$work/derived.json" '.ok and .result.ir_hash == $d[0].result.ir_hash' "$work/verified.json"
 jq '.result.added_caps' "$work/verified.json"
 ```
 
-`verify` reports the capability delta without building or installing anything. The edited project's declared capabilities only set the ceiling for offline `diff`; they do not grant them. To submit, add a fresh nonce and retain the exact request until its receipt is terminal:
+`verify` reports the capability delta without building or installing anything. The edited project's declared capabilities only set the ceiling for offline `diff`; they do not grant them. Run the `prepared-submit` block [below](#prepared-handoff-agentlang-prepare) on the saved `verify.json`; it also works for this manual procedure. Then inspect the queue:
 
 ```sh
-python3 -c 'import json, secrets, sys; p = json.load(sys.stdin); p["nonce"] = secrets.token_hex(16); json.dump(p, sys.stdout)' \
-  < "$work/patch.json" > "$work/submit.json"
-agentlang --json managed --fd "$AGENT_FD" submit < "$work/submit.json" > "$work/receipt.json"
-jq '.result' "$work/receipt.json"
 printf '%s\n' '{}' | agentlang --json managed --fd "$AGENT_FD" state | jq '.result.value'
 ```
 
@@ -209,35 +206,42 @@ cat "$work/verified.json"
 
 `verify.json` is `{"base_commit":…,"base_ir_hash":…,"source":…}`. `base_commit` is copied from the reply as an exact 64-bit integer. `source` is the canonical ordinary patch, not your edited program. It contains no path. `verified.json` reports the candidate `ir_hash` and `added_caps`. Verification changes nothing on the service.
 
-**Submit.** Choose a fresh nonce once and keep `submit.json` until the receipt is terminal:
+**Submit what you verified.** Add only a nonce to the saved `verify.json`; do not run `prepare` on the working files again. They may have changed, and two different repairs may even have the same candidate hash. Create `submit.json` once and keep it until the receipt is terminal. If the file exists, look up its receipt instead of replacing its nonce:
 
 <!-- guide: prepared-submit -->
 ```sh
-nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-agentlang prepare "$work/reply.json" "$work/pristine/queue.alproj" "$AGENT_PROJECT/queue.alproj" \
-    --nonce "$nonce" > "$work/submit.json"
+python3 - "$work/verify.json" "$work/submit.json" <<'PY'
+import json, secrets, sys
+with open(sys.argv[1], encoding="utf-8") as f: params = json.load(f)
+params["nonce"] = secrets.token_hex(16)
+with open(sys.argv[2], "x", encoding="utf-8") as f:
+    json.dump(params, f, ensure_ascii=False, separators=(",", ":"))
+PY
 agentlang --json managed --fd "$AGENT_FD" submit < "$work/submit.json" > "$work/receipt.json"
 cat "$work/receipt.json"
 ```
 
 Place an added declaration, such as an `extern`, where the merge puts it: at the end of the last member. Otherwise the committed program orders its declarations differently from your project, and your next `prepare` from that project stops with a stale base. `agentlang --json diff "$work/pristine/queue.alproj" "$AGENT_PROJECT/queue.alproj"` shows this as `result.reordered`. `prepare` prints only the params.
 
-Without added capabilities the receipt is `committed` with the new `commit_id` and `generation`. With added capabilities it is `pending`. Nothing is installed until the operator [reviews and approves that exact `proposal_id`](../managed-counter/README.md#operator-runbook). Poll with `proposal` or resend the same file, as below. Start the next edit with a new `prepared-save`. When everything is settled, remove the directory with `chmod -R u+w "$work" && rm -rf "$work"`.
+Without added capabilities the receipt is `committed` with the new `commit_id` and `generation`. With added capabilities it is `pending`. Nothing is installed until the operator [reviews and approves that exact `proposal_id`](../managed-counter/README.md#operator-runbook). Start the next edit with a new `prepared-save` **before** editing. When everything is settled, remove the directory with `chmod -R u+w "$work" && rm -rf "$work"`.
 
-**Lost reply (exit 3, or no reply at all).** Do not prepare again with a new nonce. That would be a second, independent proposal. Resend the **retained** file once you have a working stream. It has the same proposal ID. You get the recorded receipt, or the service dispatches the proposal for the first time. It never commits twice:
+**Lost reply (exit 3, or no reply at all).** An uncertain reply is not a refusal. On a working stream to the **same store**, query first. Set `proposal_id` to `error.details.proposal_id` (or the ID on a known receipt). If no ID was delivered, the [proposal identity](../managed-counter/README.md#an-uncertain-result-exit-3) can also be computed from the retained params and cell name. This lookup cannot install anything:
 
 <!-- guide: prepared-reconcile -->
 ```sh
-agentlang --json managed --fd "$AGENT_FD" submit < "$work/submit.json" > "$work/receipt.json"
-cat "$work/receipt.json"
+printf '{"proposal_id":"%s"}\n' "$proposal_id" | \
+    agentlang --json managed --fd "$AGENT_FD" proposal > "$work/status.json"
+cat "$work/status.json"
 ```
 
-`prepare` is deterministic. With the same three inputs and the same nonce it reproduces `submit.json` byte for byte. It never creates a nonce of its own.
+A known terminal receipt is the answer; poll a pending or dispatching one. If the service reports `unknown_proposal` and you **still intend to install it**, resend the retained `submit.json` unchanged. The service may then dispatch it for the first time. Do not retry with a new nonce. `prepare --nonce HEX` remains available to create submit params directly when no separate verification was reviewed.
 
-**Stale base.** There are two cases, and neither one sends or changes anything:
+**Stale base.** Local refusal sends nothing; a live refusal was sent but did not install the proposed edit:
 
-- **`prepare` exits 1 with `E_PATCH_STALE_BASE`.** The unedited copy's canonical IR hash (`details.actual`) is not the saved live hash (`details.expected`). Someone else's change is live. `prepare` stops before it reads your edit. Bring your unedited project up to the saved `source` text, reapply your edit and run `prepared-save` and `prepared-verify` again. Do not edit the reply, the hash or the commit.
-- **`verify` or `submit` exits 4 with `E_PATCH_STALE_BASE`.** The live head moved after you saved the reply. This also happens when the live program returned to the same hash, because the commit differs. The old `verify.json` and `submit.json` cannot be renewed. Run `prepared-save` again and prepare again from the new reply.
+- **`prepare` exits 1 with `E_PATCH_STALE_BASE`.** The unedited copy's canonical IR hash (`details.actual`) is not the saved live hash (`details.expected`). `prepare` stops before reading the edit.
+- **`verify` or `submit` exits 4 with `E_PATCH_STALE_BASE`.** The live head moved. Returning to the same program hash does not restore the old commit.
+
+In either case, preserve your intended changes separately. Reconcile the **unedited** project with current live source, run `prepared-save` on that clean base, **then** reapply the changes and run `prepared-verify`. If the head moves again, repeat from a fresh base. Never renew old params by editing their hash or commit.
 
 `prepare` succeeding locally does not mean the base is current. Only the service decides that. The managed gate runs these blocks exactly as written, as the real agent UID: [`tests/e2e/managed/prepared.py`](../../tests/e2e/managed/prepared.py).
 

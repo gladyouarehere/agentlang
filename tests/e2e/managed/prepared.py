@@ -3,8 +3,8 @@
 The operator bootstraps the frozen v0.3 work queue. The agent keeps its project in a workspace
 only it can read and runs the published runbook blocks of `examples/work-queue/README.md`
 (`prepared-*`) verbatim, as its own UID, with only `agentlang` from its kit on `PATH`. Each block
-saves one managed `source` reply and freezes the unedited project, or turns an edit into the
-exact `verify` or `submit` params with offline `agentlang prepare` and sends that file unchanged.
+saves one managed `source` reply and pristine project, prepares and verifies the edit, adds a
+nonce to those exact params for submission, or looks up its receipt without dispatching.
 
 Checks: the prepared objects against their expected keys, the saved pair and the ordinary
 offline `diff`; the live program hash, the actual FIFO state and the independently read journal
@@ -127,7 +127,7 @@ def run(g):
             raise RuntimeError(f'{label}: expected exit {rc}, got {proc.returncode}: {out[-1500:]} {err[-1500:]}')
         return out
 
-    def guide(name, work=None, rc=0):
+    def guide(name, work=None, rc=0, **env):
         """Runs one published runbook block verbatim as the agent.
 
         A reader runs the blocks in one shell; later blocks inherit `set -eu`, `umask 077` and
@@ -135,7 +135,9 @@ def run(g):
         """
         script = (block(name) + 'printf "%s" "$work"\n' if name == 'prepared-save'
                   else 'set -eu\numask 077\n' + block(name))
-        return delegated(script, 'runbook block ' + name, None if work is None else {'work': work}, rc)
+        if work is not None:
+            env['work'] = work
+        return delegated(script, 'runbook block ' + name, env, rc)
 
     def read(path):
         return agent.sh('cat "$1"', path)
@@ -223,12 +225,14 @@ def run(g):
           rc_a == rc_b == rc_j == 0 and text_a == text_b == read(w1 + '/verify.json')
           and envelope['ok'] is True and envelope['command'] == 'prepare' and envelope['result'] == params)
 
+    agent.edit(WS + '/cell.al', STEP_FIFO, STEP_POP)  # A later edit is not the verified patch.
     guide('prepared-submit', w1)
+    agent.edit(WS + '/cell.al', STEP_POP, STEP_FIFO)
     submit = load(w1 + '/submit.json')
     receipt = load(w1 + '/receipt.json')['result']
     after = g.facts()
     ref = proposal_id(submit)
-    check('submit params: the verify params plus one 32-hex nonce',
+    check('workspace changed after verification: submitted params still match the reviewed patch',
           set(submit) == SUBMIT_KEYS and {k: submit[k] for k in VERIFY_KEYS} == params
           and re.fullmatch('[0-9a-f]{32}', submit['nonce']) is not None)
     found = commit_row(ref)
@@ -238,6 +242,10 @@ def run(g):
           and len(found) == 1 and found[0]['seq'] == after[0] and found[0]['gen'] == receipt['generation']
           and found[0]['parent'] == r1['commit_id'] and found[0]['ir_hash'] == ordinary['ir_hash']
           and after == (receipt['commit_id'], ordinary['ir_hash'], [], head[3]))
+    guide('prepared-submit', w1, rc=1)
+    check('a repeated submit block keeps the original nonce and receipt',
+          load(w1 + '/submit.json') == submit and load(w1 + '/receipt.json')['result'] == receipt
+          and g.facts() == after and len(commit_row(ref)) == 1)
     live = g.agent('source')['result']
     rc, packed, _ = agent.run([agent.env['AL'], 'pack', WS + '/queue.alproj'])
     check('live program hash and source are the edited project',
@@ -318,9 +326,10 @@ def run(g):
           and (review['base_commit'], review['base_ir_hash']) == (r3['commit_id'], r3['ir_hash'])
           and review['added_caps'] == ['log'] and review['decision'] == 'pending' and g.facts() == base[0]
           and state() == base[1])
-    guide('prepared-reconcile', w3)
-    check('resending the retained params while pending returns the same receipt',
-          load(w3 + '/receipt.json')['result'] == pending and g.facts() == base[0])
+    guide('prepared-reconcile', w3, proposal_id=ref['proposal_id'])
+    check('pending receipt lookup and an identical resubmission both keep the original proposal',
+          load(w3 + '/status.json')['result'] == pending and g.agent('submit', asked)['result'] == pending
+          and g.facts() == base[0])
     other = {'proposal_id': proposal_id(dict(asked, nonce=secrets.token_hex(16)))}
     check('approval of a different proposal ID is refused and installs nothing',
           g.operator_call('approve', other, rc=4)['error']['details']['reason'] == 'unknown_proposal'
@@ -367,8 +376,8 @@ def run(g):
         if time.monotonic() >= deadline:
             check('recovered service is ready (timed out)', False)
         time.sleep(0.02)
-    guide('prepared-reconcile', w4)
-    settled = load(w4 + '/receipt.json')['result']
+    guide('prepared-reconcile', w4, proposal_id=ref['proposal_id'])
+    settled = load(w4 + '/status.json')['result']
     found = commit_row(ref['proposal_id'])
     rc, again, _ = offline_prepare(w4, w4 + '/pristine/queue.alproj', WS + '/queue.alproj', '--nonce', nonce)
     check('the same inputs and nonce reproduce the retained submit params byte for byte',
@@ -383,9 +392,8 @@ def run(g):
           and found[0]['ir_hash'] == dequeue['ir_hash'])
     popped = wait_state('dequeue step is live', lambda v: v['len'] == 2)
     check('actual FIFO state: 22 dequeued, 33 then 404 waiting', popped == POPPED and fifo(popped) == [33, 404])
-    guide('prepared-reconcile', w4)
     check('resending the retained params again commits nothing more',
-          load(w4 + '/receipt.json')['result'] == settled and len(commit_row(ref['proposal_id'])) == 1
+          g.agent('submit', lost)['result'] == settled and len(commit_row(ref['proposal_id'])) == 1
           and g.facts() == popped_facts)
 
     # --- durable reopen ---------------------------------------------------------------------------
