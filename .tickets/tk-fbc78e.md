@@ -1,11 +1,11 @@
 ---
 id: tk-fbc78e
 type: task
-status: open
+status: done
 priority: high
 title: Qualify v0.4.0 fixed-array extents on one integrated revision or record no-go
 created_at: 2026-12-05T03:50:53Z
-updated_at: 2026-12-05T03:50:53Z
+updated_at: 2026-12-05T05:04:18Z
 created_by: codex
 tags: v0.4, release
 depends_on: tk-9e0f82, tk-272fbd
@@ -25,3 +25,6 @@ Run both profiles of `make test-projects`, `make test-array-extents`, `make test
 
 ## Log
 - 2026-12-05T03:50:53Z [codex] created
+- 2026-12-05T04:50:12Z [claude] claimed (ttl=2h)
+- 2026-12-05T04:51:18Z [claude] heartbeat (ttl=3h)
+- 2026-12-05T05:04:18Z [claude] done: v0.4.0 qualified. Candidate 7617a71 (0.4.0 bump), record in 014b860 on main. All predecessor SHAs are ancestors. Normal + ASan/UBSan: test-array-extents 14/14 each, test-projects 9/9 each, test-managed 257/257 each (operator UID 1000, agent UID 100000, array_extents 43 checks). make test: 451 cargo, e2e 8/8. make asan e2e 8/8. check-compilers ok. foreign_uid ok on 4 builds. check_evidence 0 unresolved. Separate project_authoring bench recorded (load 4.5). ABI 1, wire 2.
