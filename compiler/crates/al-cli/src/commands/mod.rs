@@ -24,6 +24,7 @@ mod list;
 mod managed;
 mod pack;
 mod patch;
+mod prepare_base;
 mod pause;
 mod resume;
 mod rollback;

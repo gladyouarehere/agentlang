@@ -7,6 +7,7 @@
 //! for that local verification only; nothing here is a grant. No target, host, store, socket,
 //! C compiler or file write is involved.
 
+use al_ir::FinalIr;
 use al_syntax::{CellMemberKind, FileKind, ItemKind};
 use serde_json::{Value, json};
 
@@ -29,7 +30,11 @@ pub const COMMAND: Command = Command {
 /// decoding of its canonical `ir.json`, so `diff` and `apply` derive from identical input. It
 /// carries no granted capabilities.
 fn base(ctx: &mut Ctx, path: &str) -> Result<Live, Failure> {
-    let checked = pipeline::finalize(&pipeline::check_file(ctx, path)?)?;
+    checked_base(pipeline::finalize(&pipeline::check_file(ctx, path)?)?)
+}
+
+/// The base of [`base`] from a program that has already been checked and finalized once.
+pub(super) fn checked_base(checked: FinalIr) -> Result<Live, Failure> {
     let ir = al_ir::parse(&checked.ir_json)
         .map_err(|e| Failure::internal(format!("cannot decode the base program's ir.json: {e}")))?;
     Ok(Live { cell_name: checked.manifest.cell_name, ir, ir_hash: checked.ir_hash, granted: Vec::new(), generation: Value::Null })
