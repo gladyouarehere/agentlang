@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fmt::Write};
+use std::{collections::BTreeMap, fmt::Write, fs::{File, Metadata}, io::Read, path::PathBuf};
 
 use al_ir::{ProgramIr, TypeLayout};
 use al_syntax::{Diagnostic, FileKind, PatchDecl, PatchItem, PatchItemKind, Span, diag::Fix, parse_program};
@@ -6,8 +6,16 @@ use serde_json::{Value, json};
 
 use crate::output::{EXIT_DIAGNOSTICS, Failure};
 
-pub(super) fn load(path: &str, cell: &str, ir_hash: &str) -> Result<Vec<PatchItem>, Failure> {
-    let source = std::fs::read(path).map_err(|e| Failure::io(path, "read", &e))?;
+pub(super) fn load(path: &str, cell: &str, ir_hash: &str, inputs: Option<&mut Vec<(PathBuf, Metadata)>>)
+    -> Result<Vec<PatchItem>, Failure>
+{
+    let io = |e| Failure::io(path, "read", &e);
+    let mut file = File::open(path).map_err(io)?;
+    if let Some(inputs) = inputs {
+        inputs.push((path.into(), file.metadata().map_err(io)?));
+    }
+    let mut source = Vec::new();
+    file.read_to_end(&mut source).map_err(io)?;
     parse(&source, path, cell, ir_hash)
 }
 
@@ -27,7 +35,7 @@ fn parse(source: &[u8], path: &str, cell: &str, ir_hash: &str) -> Result<Vec<Pat
             .with_detail("expected", json!(cell)).with_detail("actual", json!(patch.kind.name)));
     }
     if !ir_hash.starts_with(&patch.kind.base) {
-        return Err(invalid("patch base does not match the live IR hash")
+        return Err(invalid("patch base does not match the base program's IR hash")
             .with_detail("expected", json!(ir_hash)).with_detail("actual", json!(patch.kind.base)));
     }
     if let Some(item) = patch.kind.items.iter().find(|item| !matches!(item.kind, PatchItemKind::Migrate { .. })) {
@@ -48,7 +56,7 @@ pub(super) fn add_fixes(diagnostics: &mut [Diagnostic], live: &ProgramIr, edited
         diagnostic.fixes.push(Fix {
             span: Span { file: "<migration.al>".into(), start: 0, end: 0, line: 1, col: 1, end_line: 1, end_col: 1 },
             replacement: format!("patch {} base #{} {{\n{blocks}}}\n", anchor.name, anchor.base),
-            description: "Complete this migration skeleton and pass it to apply --migrate".into(),
+            description: "Complete this migration skeleton and pass it with --migrate".into(),
         });
     }
 }
@@ -86,8 +94,7 @@ fn covered<'a>(mut pair: Pair<'a>, live: &'a ProgramIr, edited: &'a ProgramIr, p
         let (a, b) = (&live.types[pair.0], &edited.types[pair.1]);
         match (a.kind.as_str(), b.kind.as_str()) {
             ("array", "array") if a.count == b.count => {}
-            ("option", "option") | ("arena", "arena") => {}
-            ("handle", "handle") => return pairs.contains_key(&(a.elem.as_deref().unwrap(), b.elem.as_deref().unwrap())),
+            ("option", "option") | ("arena", "arena") | ("handle", "handle") => {}
             _ => return false,
         }
         pair = (a.elem.as_deref().unwrap(), b.elem.as_deref().unwrap());
@@ -152,7 +159,7 @@ mod tests {
     fn migration_file_only_accepts_live_migrate_blocks() {
         let accepts = |source: &str| parse(source.as_bytes(), "m.al", "c", "abcdef0123456789");
         let items = accepts("patch c base #abcdef01 { migrate S#01234567 -> S (old) {} }").unwrap();
-        assert_eq!(items[0].span.file, "m.al");
+        assert_eq!(items[0].span.file.as_ref(), "m.al");
         for rejected in ["struct S { x: i64 }", "patch other base #abcdef01 {}",
             "patch c base #12345678 {}", "patch c base #abcdef01 { remove invariants; }",
             "patch c base #invalid {}"]

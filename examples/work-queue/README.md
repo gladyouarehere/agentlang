@@ -25,28 +25,44 @@ In the state, `head` is the slot of the oldest job and `len` is the number of qu
 
 ## Run it now
 
-The v0.2.0 CLI does not read `.alproj` yet. The single-file equivalent [`tests/projects/work_queue/expected.al`](../../tests/projects/work_queue/expected.al) consists of the members in manifest order, canonically formatted. Run it from the repository root after `make build-compiler` (requires `jq`):
+From the repository root, run `make build-compiler` once (the walkthrough also needs `jq`). This uses the v0.3 `.alproj` directly, from a private copy you can edit.
 
 ```sh
 (
 set -eu
+umask 077
 al=./compiler/target/debug/agentlang
-tmp=$(mktemp -d)
-id=
-trap '[ -z "$id" ] || "$al" stop "$id" --json >/dev/null; rm -rf "$tmp"' EXIT
+export AGENTLANG_HOST="$PWD/runtime/build/agentlang-host"
+tmp=$(mktemp -d /tmp/al-work-queue.XXXXXX)
 export AGENTLANG_RUNTIME_DIR="$tmp/rt"
-mkdir -m 700 "$AGENTLANG_RUNTIME_DIR"
-id=$("$al" run tests/projects/work_queue/expected.al --paused --detach --json | jq -er .result.id)
+id=work_queue
+cleanup() {
+    if "$al" stop "$id" --json > "$tmp/stopped.json" &&
+        jq -e '.result.stopped == true' "$tmp/stopped.json" >/dev/null; then
+        rm -rf -- "$tmp"
+    else
+        printf 'Kept %s; remove it only once no cell is running there.\n' "$tmp" >&2
+        return 1
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+install -d -m 700 "$AGENTLANG_RUNTIME_DIR" "$tmp/project" "$tmp/project/queue"
+install -m 600 examples/work-queue/queue.alproj examples/work-queue/types.al examples/work-queue/cell.al "$tmp/project/"
+install -m 600 examples/work-queue/queue/operations.al "$tmp/project/queue/"
+project="$tmp/project/queue.alproj"
+"$al" run "$project" --paused --detach --json > "$tmp/started.json"
+id=$(jq -er '.result.id' "$tmp/started.json")
 
-"$al" call "$id" enqueue 101 --json | jq -c .result.value     # true
-"$al" call "$id" enqueue 202 --json | jq -c .result.value     # true
-"$al" call "$id" dequeue --json | jq -c .result.value         # {"some":101}
-"$al" state "$id" --json | jq -c .result.value
-# {"items":[0,202,0,0],"head":1,"len":1,"rejected":0}
+"$al" call "$id" enqueue 101 --json | jq -e '.result.value == true'
+"$al" call "$id" enqueue 202 --json | jq -e '.result.value == true'
+"$al" call "$id" dequeue --json | jq -e '.result.value == {"some":101}'
+"$al" state "$id" --json | jq -e '.result.value == {"items":[0,202,0,0],"head":1,"len":1,"rejected":0}'
+# Optional: insert the reference edit commands below here, before this subshell exits.
 )
 ```
 
-When project input is available (planned for v0.3, [DESIGN.md §10.1](../../DESIGN.md#101-v03-reproducible-multi-file-programs)), `agentlang pack examples/work-queue/queue.alproj` should print exactly `expected.al`. `check`, `ir`, `build` and `run` will then accept `queue.alproj` directly. `build` writes `queue.albundle` by default. Write it to a temporary directory with `-o`. Do not commit bundles or stores.
+`check`, `ir`, `build` and `run` accept `queue.alproj` directly. `pack` prints canonical `.al` without building it. `build` writes `queue.albundle` next to the manifest by default; use `-o` to build into a temporary directory instead. Do not commit generated bundles or live stores.
 
 ## The reference edit: positive job ids
 
@@ -64,13 +80,22 @@ The seed accepts any `i64`, including `0`, the value of a free slot. The referen
      if q.len == queue_capacity() {
 ```
 
-The edit only changes code: `QueueState` and its hash stay the same, so queued jobs remain in place. To observe it, queue jobs, apply the edit, then call the entries:
+The edit changes code, not the state layout. To try it on the still-running cell, insert these commands before the end of the subshell above. Make the edit shown in the diff when the editor opens.
 
-- **Before:** `enqueue -5` returns `true`.
-- **Apply:** `apply` reports `changed: ["queue_push"]`, `migrated: false`, a generation one higher and `ir_hash` `72676cbf…`. The jobs that were queued are still in `state`.
-- **After:** `enqueue 0` and `enqueue -1` return `false` and leave `rejected` and the queue unchanged. `enqueue 9` still returns `true`. `dequeue` returns the earlier jobs first, in their original order.
-
-With v0.2.0, make the same change in the single-file program from one `source --json` reply, then apply it with `agentlang apply <id> edited.al --base <ir_hash from that reply>`. The oracle below performs exactly these steps.
+```sh
+"$al" call "$id" enqueue -5 --json | jq -e '.result.value == true'
+"$al" source "$id" --json > "$tmp/base.json"
+base=$(jq -er '.result.ir_hash' "$tmp/base.json")
+"${EDITOR:-vi}" "$tmp/project/queue/operations.al"
+"$al" apply "$id" "$project" --base "$base" --json > "$tmp/applied.json"
+jq -e '.result | .changed == ["queue_push"] and .migrated == false and .new_gen == (.old_gen + 1)' "$tmp/applied.json"
+"$al" call "$id" enqueue 0 --json | jq -e '.ok and .result.value == false'
+"$al" call "$id" enqueue -1 --json | jq -e '.ok and .result.value == false'
+"$al" call "$id" enqueue 9 --json | jq -e '.result.value == true'
+"$al" call "$id" dequeue --json | jq -e '.result.value == {"some":202}'
+"$al" call "$id" dequeue --json | jq -e '.result.value == {"some":-5}'
+"$al" call "$id" dequeue --json | jq -e '.result.value == {"some":9}'
+```
 
 The capacity is part of the state layout. Changing it needs a patch with an explicit `migrate` block for `QueueState`.
 
@@ -78,35 +103,71 @@ The capacity is part of the state layout. Changing it needs a patch with an expl
 
 Under the managed service ([DESIGN.md §8.5.1](../../DESIGN.md#851-managed-single-cell-updates-v02-release-contract), [§10.1](../../DESIGN.md#101-v03-reproducible-multi-file-programs)), the operator and the agent work on separate copies of the project and never share a path. Only patch text crosses the agent's stream.
 
-**Operator.** Pack the project, then bootstrap the service from the ordinary canonical `.al`. The packed text is exactly `expected.al`. `agentlangd` reads neither the manifest nor the members.
+To run this flow with real operator and subordinate agent UIDs, use `make test-managed` from the repository root. See the [two-principal prerequisites](../managed-counter/README.md#prerequisites). The qualification launcher provisions both identities, a quota-bounded store, private paths and a connected Unix socket pair. The snippets below assume that isolation is already provisioned; do not run both roles as one user or give the agent access to the operator socket, store, or standalone runtime.
+
+**Operator.** Use a reviewed copy at `$OPERATOR_PROJECT`. `$OPERATOR_WORK` is a fresh operator-only `0700` directory, `$STORE` is an empty operator-only `0700` directory on the quota-bounded filesystem and `$RUN` is an operator-only `0700` runtime directory with a short path. `$FD` is the operator end of the inherited socket pair, not the agent's descriptor.
 
 ```sh
-agentlang pack queue.alproj > work_queue.al
-agentlangd --cell work_queue --store "$STORE" --runtime-dir "$RUN" --agent-fd "$FD" --initial work_queue.al
+set -eu
+umask 077
+agentlang pack "$OPERATOR_PROJECT/queue.alproj" > "$OPERATOR_WORK/work_queue.al"
+agentlangd --cell work_queue --store "$STORE" --runtime-dir "$RUN" --agent-fd "$FD" \
+    --initial "$OPERATOR_WORK/work_queue.al"
 ```
 
-**Agent.** Edit the members in a workspace that only the agent can read. Each change starts from **one** `source` reply. Its text is the `diff` base. Its `commit_id` and `ir_hash` are the base of the request. Do not pair an old edit with a newer `commit_id`. Even with the same `ir_hash`, a newer commit can hold different state.
+**Agent.** Use your own copy at `$AGENT_PROJECT`, in a `0700` workspace under your private home. `$AGENT_FD` is the inherited agent end of the connected socket pair. Save the base before editing:
 
 ```sh
-fd=$AGENT_FD
-echo '{}' | agentlang --json managed --fd "$fd" source > reply.json
-jq -j .result.text reply.json > base.al
-# ... edit ws/cell.al or ws/queue/operations.al ...
-agentlang --json diff base.al ws/queue.alproj > derived.json   # offline: no grant, receipt or install
-jq -n --slurpfile r reply.json --slurpfile d derived.json --arg nonce "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" \
-  '{base_commit: $r[0].result.commit_id, base_ir_hash: $r[0].result.ir_hash, source: $d[0].result.text, nonce: $nonce}' \
-  | agentlang --json managed --fd "$fd" submit
+set -eu
+umask 077
+work=$(mktemp -d "$HOME/al-work-queue.XXXXXX")
+printf '%s\n' '{}' | agentlang --json managed --fd "$AGENT_FD" source > "$work/reply.json"
+jq -ej '.result.text | strings' "$work/reply.json" > "$work/base.al"
 ```
 
-- Before `submit`, use `verify` with the same object without `nonce`. It checks the candidate and reports `added_caps` without building or installing anything.
-- Check that the `result.base_ir_hash` of `diff` equals the saved `ir_hash`. Capabilities declared in the edited project are only a ceiling for this local check: `diff` never grants them.
-- A patch without added capabilities commits directly. The receipt has `status: "committed"`, the new `commit_id` and `generation`.
+For a visible change, replace the empty `work_queue.step` in your copy of `cell.al` with:
+
+```text
+fn work_queue.step(inout s: QueueState, _dt: f64) -> void {
+    if s.len == 0usize {
+        let _queued: bool = queue_push(inout s, 101);
+    }
+}
+```
+
+Derive and verify the patch. The `jq` check stops before submission if `diff` did not use the saved hash:
+
+```sh
+agentlang --json diff "$work/base.al" "$AGENT_PROJECT/queue.alproj" > "$work/derived.json"
+jq -e --slurpfile saved "$work/reply.json" '
+  $saved[0].result as $base
+  | select(.ok and (.result.base_ir_hash == $base.ir_hash))
+  | {base_commit: $base.commit_id, base_ir_hash: $base.ir_hash, source: .result.text}
+' "$work/derived.json" > "$work/patch.json"
+agentlang --json managed --fd "$AGENT_FD" verify < "$work/patch.json" > "$work/verified.json"
+jq -e --slurpfile d "$work/derived.json" '.ok and .result.ir_hash == $d[0].result.ir_hash' "$work/verified.json"
+jq '.result.added_caps' "$work/verified.json"
+```
+
+`verify` reports the capability delta without building or installing anything. The edited project's declared capabilities only set the ceiling for offline `diff`; they do not grant them. To submit, add a fresh nonce and retain the exact request until its receipt is terminal:
+
+```sh
+nonce=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
+jq -e --arg nonce "$nonce" '. + {nonce: $nonce}' "$work/patch.json" > "$work/submit.json"
+agentlang --json managed --fd "$AGENT_FD" submit < "$work/submit.json" > "$work/receipt.json"
+jq '.result' "$work/receipt.json"
+printf '%s\n' '{}' | agentlang --json managed --fd "$AGENT_FD" state | jq '.result.value'
+```
+
+For this edit, `added_caps` is `[]`, the receipt is `committed`, and the empty queue now holds job `101`. For a pending capability request, hand the `proposal_id` to the operator. They can [review and decide that exact request](../managed-counter/README.md#operator-runbook). If submission exits 3, keep the request and [reconcile its receipt before retrying](../managed-counter/README.md#an-uncertain-result-exit-3). Remove only `"$work"` when the edit and receipt are settled.
+
+- A patch without added capabilities needs no operator approval. If it passes probation, its receipt has `status: "committed"`, the new `commit_id` and `generation`.
 - A patch that declares a new capability, such as `caps: [log]` with `extern "C" fn al_log_i64`, stays `pending`. Head, grants and state stay unchanged until the operator runs `review` and then `approve` with that exact `proposal_id`. `deny` makes it terminal with `E_CAP_NOT_GRANTED`. Another nonce produces another proposal, and approving the first one does not cover it.
 - A request whose pair is no longer the live head fails with `E_PATCH_STALE_BASE`. This includes a same-hash repair that committed in between. No receipt is recorded and nothing changes. Fetch one new `source` reply and derive again.
 - A manifest or a path in place of patch text is a compiler diagnostic (exit 1). The service never opens agent files.
 - The service has no `pack`, `diff` or `apply`, and no entry calls. The agent observes a change through `state`, for example by editing `step`.
 
-`make test-managed` runs exactly this flow with two real UIDs, see [`tests/e2e/managed/projects.py`](../../tests/e2e/managed/projects.py).
+The managed gate also checks a stale pair after an intervening same-hash commit, a denied capability and an exact approval, and reopening the durable store. See [`tests/e2e/managed/projects.py`](../../tests/e2e/managed/projects.py).
 
 ## Oracle
 
@@ -118,8 +179,15 @@ jq -n --slurpfile r reply.json --slurpfile d derived.json --arg nonce "$(od -An 
 - draining the queue back to empty;
 - the reference edit and a stale-base reapplication.
 
-It also pins the seed and edited IR hashes. It checks that `expected.al` matches the members when they are joined and formatted with the single-file formatter. It never uses a project-aware command:
+It pins the seed and edited IR hashes, and checks that the single-file formatter reproduces `expected.al` when given the joined members. The oracle never uses a project-aware command:
 
 ```sh
-make build-compiler && python3 -B tests/projects/work_queue/oracle.py
+make build-compiler && python3 -IB tests/projects/work_queue/oracle.py
+```
+
+To check compatibility with an already-built v0.2.0 CLI and host, run the oracle from the v0.3 checkout with both paths set:
+
+```sh
+AGENTLANG=/path/to/v0.2.0/agentlang AGENTLANG_HOST=/path/to/v0.2.0/agentlang-host \
+  python3 -IB tests/projects/work_queue/oracle.py
 ```

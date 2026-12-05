@@ -134,7 +134,7 @@ fn patch_corpus_verification() {
 
 fn apply_hash_fix(case: &Case, diagnostic: &Diagnostic, found: &str, expected: &str) -> String {
     let [fix] = diagnostic.fixes.as_slice() else { panic!("expected one hash fix: {diagnostic:?}") };
-    assert_eq!(fix.span.file, case.file);
+    assert_eq!(fix.span.file.as_ref(), case.file.as_str());
     assert_eq!(slice(&case.source, &fix.span), format!("#{found}"));
     assert_eq!(fix.replacement, format!("#{expected}"));
     let mut fixed = case.source.clone();
@@ -176,7 +176,7 @@ fn stale_base_hash_fix_requires_review_of_the_live_source() {
     let diagnostic = rejected(&outcome, "E_PATCH_STALE_BASE");
     assert_eq!(diagnostic.details, json!({"expected":current.ir_hash, "actual":case.live.base.ir_hash}));
     let [fix] = diagnostic.fixes.as_slice() else { panic!("{diagnostic:?}") };
-    assert_eq!(fix.span.file, case.file);
+    assert_eq!(fix.span.file.as_ref(), case.file.as_str());
     assert_eq!(slice(&case.source, &fix.span), format!("#{}", case.live.base.ir_hash));
     assert_eq!(fix.replacement, format!("#{}", current.ir_hash));
     assert!(fix.description.to_ascii_lowercase().contains("re-read"));
@@ -249,7 +249,7 @@ fn inherited_error_points_to_canonical_live_source_and_does_not_consume_base() {
     let outcome = case.verify();
     let diagnostic = rejected(&outcome, "E_UNKNOWN_FIELD");
     let base = &case.live.base;
-    assert_eq!(diagnostic.span.file, format!("<live:counter@{}>", &base.ir_hash[..8]));
+    assert_eq!(diagnostic.span.file.as_ref(), format!("<live:counter@{}>", &base.ir_hash[..8]).as_str());
     assert_eq!(diagnostic.details["inherited"], true);
     assert_eq!(diagnostic.details["field"], "count");
     assert_eq!(diagnostic.details["fields"], json!(["total"]));
@@ -288,7 +288,7 @@ fn patch_invariants_are_inherited_replaced_or_cleared() {
         let case = Case::load(name);
         let outcome = case.verify();
         let diagnostic = rejected(&outcome, "E_PATCH_INVARIANT_LIST");
-        assert_eq!(diagnostic.span.file, case.file);
+        assert_eq!(diagnostic.span.file.as_ref(), case.file.as_str());
     }
 }
 
@@ -335,7 +335,7 @@ fn migration_and_hook_diagnostics_include_the_failing_contract() {
     let outcome = case.verify();
     let diagnostic = rejected(&outcome, "E_UNKNOWN_FIELD");
     assert_eq!(diagnostic.details, json!({"type":"CounterState", "field":"total", "fields":["count"]}));
-    assert_eq!(diagnostic.span.file, case.file);
+    assert_eq!(diagnostic.span.file.as_ref(), case.file.as_str());
     assert_eq!(slice(&case.source, &diagnostic.span), "total");
     let case = Case::load("migrate_mutates_old");
     let outcome = case.verify();
@@ -391,7 +391,7 @@ fn new_state_rechecks_invariants_and_all_lifecycle_signatures() {
     assert_eq!(diagnostic.details["type"], "Tally");
     assert_eq!(diagnostic.details["field"], "count");
     assert_eq!(diagnostic.details["inherited"], true);
-    assert_eq!(diagnostic.span.file, format!("<live:counter@{}>", &case.live.base.ir_hash[..8]));
+    assert_eq!(diagnostic.span.file.as_ref(), format!("<live:counter@{}>", &case.live.base.ir_hash[..8]).as_str());
     assert_eq!(slice(&case.live.base.source, &diagnostic.span), "count");
 
     for (item, hook, expected, found) in [

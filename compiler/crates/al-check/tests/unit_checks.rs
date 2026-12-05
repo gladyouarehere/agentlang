@@ -47,7 +47,7 @@ fn live() -> ProgramIr {
 fn reject(result: Result<CheckedUnit, Vec<Diagnostic>>, file: &str, code: &str) -> Diagnostic {
     let diagnostics = result.unwrap_err();
     let errors: Vec<_> = diagnostics.iter().filter(|d| d.severity == Severity::Error).collect();
-    assert_eq!(errors.iter().map(|d| (d.span.file.as_str(), d.code)).collect::<Vec<_>>(), [(file, code)], "{diagnostics:?}");
+    assert_eq!(errors.iter().map(|d| (d.span.file.as_ref(), d.code)).collect::<Vec<_>>(), [(file, code)], "{diagnostics:?}");
     errors[0].clone()
 }
 

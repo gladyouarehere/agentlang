@@ -209,12 +209,11 @@ impl Ctx {
     pub fn has_errors(&self) -> bool { self.diagnostics.iter().any(|d| d.severity == Severity::Error) }
 }
 
-/// Prints the outcome of `command` and returns its exit code. Write errors on stdout are ignored
-/// (a closed pipe is not a reason to fail differently).
+/// An intentionally closed pipe is not an error; a failed artifact write is.
 pub fn emit(ctx: &Ctx, command: &str, outcome: &Outcome) -> u8 {
     let remote = outcome.as_ref().err().filter(|f| f.exit == EXIT_DIAGNOSTICS)
         .and_then(|f| f.details.get("diagnostics"));
-    if ctx.json {
+    let written = if ctx.json {
         let mut envelope = Map::new();
         envelope.insert("ok".into(), Value::Bool(outcome.is_ok()));
         envelope.insert("command".into(), Value::String(command.into()));
@@ -230,37 +229,42 @@ pub fn emit(ctx: &Ctx, command: &str, outcome: &Outcome) -> u8 {
             r#"{"ok":false,"command":"","error":{"code":"E_INTERNAL","message":"cannot encode the result","details":{}},"diagnostics":[]}"#.into()
         });
         let mut out = io::stdout().lock();
-        let _ = writeln!(out, "{text}");
-        let _ = out.flush();
+        writeln!(out, "{text}").and_then(|()| out.flush())
     } else {
         let mut err = io::stderr().lock();
-        for d in &ctx.diagnostics { let _ = write!(err, "{}", render_diagnostic(d, ctx.sources.get(&d.span.file))); }
+        for d in &ctx.diagnostics { let _ = write!(err, "{}", render_diagnostic(d, ctx.sources.get(d.span.file.as_ref()))); }
         match outcome {
             Ok(s) => {
-                let text = match &s.human {
-                    Some(h) => h.clone(),
-                    None if s.kept.is_empty() => serde_json::to_string_pretty(&s.result).unwrap_or_default(),
-                    None => serde_json::to_string(&Kept { value: &s.result, kept: &s.kept }).map(|t| pretty_raw(&t)).unwrap_or_default(),
+                let rendered;
+                let text = if let Some(h) = &s.human { h.as_str() } else {
+                    rendered = if s.kept.is_empty() { serde_json::to_string_pretty(&s.result).unwrap_or_default() }
+                        else { serde_json::to_string(&Kept { value: &s.result, kept: &s.kept }).map(|t| pretty_raw(&t)).unwrap_or_default() };
+                    &rendered
                 };
                 let mut out = io::stdout().lock();
                 if s.verbatim || text.ends_with('\n') {
-                    let _ = out.write_all(text.as_bytes());
+                    out.write_all(text.as_bytes())
                 } else if !text.is_empty() {
-                    let _ = writeln!(out, "{text}");
-                }
-                let _ = out.flush();
+                    writeln!(out, "{text}")
+                } else { Ok(()) }.and_then(|()| out.flush())
             }
             Err(f) if f.exit == EXIT_DIAGNOSTICS && ctx.has_errors() => {
                 let n = ctx.diagnostics.iter().filter(|d| d.severity == Severity::Error).count();
                 let _ = writeln!(err, "error: {n} error{} reported", if n == 1 { "" } else { "s" });
+                Ok(())
             }
             Err(f) => {
                 let _ = writeln!(err, "error[{}]: {}", f.code, f.message);
                 if let Some(obj) = f.details.as_object() && !obj.is_empty() && f.exit != EXIT_DIAGNOSTICS {
                     let _ = writeln!(err, "  details: {}", serde_json::to_string(&f.details).unwrap_or_default());
                 }
+                Ok(())
             }
         }
+    };
+    if let Err(e) = written && e.kind() != io::ErrorKind::BrokenPipe {
+        let _ = writeln!(io::stderr().lock(), "error[E_IO]: cannot write stdout: {e}");
+        return EXIT_TARGET;
     }
     match outcome { Ok(_) => EXIT_OK, Err(f) => f.exit }
 }
@@ -278,7 +282,9 @@ pub fn render_diagnostic(d: &Diagnostic, source: Option<&String>) -> String {
         out.push_str(&format!("{pad} |\n{number} | {line}\n{pad} | {}{}\n", " ".repeat(d.span.col.saturating_sub(1)), "^".repeat(width)));
     }
     for fix in &d.fixes {
-        out.push_str(&format!("  = fix: {} (replace {}:{} with `{}`)\n", fix.description, fix.span.line, fix.span.col, fix.replacement));
+        let file = if fix.span.file == d.span.file { "" } else { &fix.span.file };
+        let sep = if file.is_empty() { "" } else { ":" };
+        out.push_str(&format!("  = fix: {} (replace {file}{sep}{}:{} with `{}`)\n", fix.description, fix.span.line, fix.span.col, fix.replacement));
     }
     out
 }

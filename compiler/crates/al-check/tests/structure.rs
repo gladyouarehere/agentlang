@@ -69,7 +69,7 @@ fn fetched_ir_reports_missing_hooks_at_canonical_cell_name() {
     let diagnostics = check_structure(&fetched);
     let functions: Vec<_> = diagnostics.iter().map(|d| {
         assert_eq!(d.code, "E_HOOK_SIG");
-        assert_eq!(d.span.file, "source.al");
+        assert_eq!(d.span.file.as_ref(), "source.al");
         assert_eq!(&canonical[d.span.start..d.span.end], "living");
         d.details["function"].as_str().unwrap()
     }).collect();

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::ast::{Comment, FloatLiteral, IntegerLiteral, Primitive, Radix};
 use crate::diag::{Diagnostic, Fix, Span};
 use serde_json::json;
@@ -102,6 +104,7 @@ pub enum TokenKind {
 }
 
 pub fn lex(src: impl AsRef<[u8]>, file: &str) -> (Vec<Token>, Vec<Diagnostic>) {
+    let file: Arc<str> = file.into();
     let bytes = src.as_ref();
     let src = match std::str::from_utf8(bytes) {
         Ok(src) => src,
@@ -117,7 +120,7 @@ pub fn lex(src: impl AsRef<[u8]>, file: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                 .filter(|&&b| b & 0xc0 != 0x80)
                 .count();
             let span = Span {
-                file: file.into(),
+                file,
                 start,
                 end,
                 line,
@@ -137,7 +140,7 @@ pub fn lex(src: impl AsRef<[u8]>, file: &str) -> (Vec<Token>, Vec<Diagnostic>) {
     };
     let mut lexer = Lexer {
         src,
-        file,
+        file: &file,
         at: Mark {
             byte: 0,
             line: 1,
@@ -159,12 +162,12 @@ pub fn lex(src: impl AsRef<[u8]>, file: &str) -> (Vec<Token>, Vec<Diagnostic>) {
         };
         tokens.push(Token {
             kind,
-            span: start.span(lexer.at, file),
+            span: start.span(lexer.at, &file),
         });
     }
     tokens.push(Token {
         kind: TokenKind::Eof,
-        span: lexer.at.span(lexer.at, file),
+        span: lexer.at.span(lexer.at, &file),
     });
     lexer.diagnostics.sort_by_key(|diag| diag.span.start);
     (tokens, lexer.diagnostics)
@@ -178,9 +181,9 @@ struct Mark {
 }
 
 impl Mark {
-    fn span(self, end: Self, file: &str) -> Span {
+    fn span(self, end: Self, file: &Arc<str>) -> Span {
         Span {
-            file: file.into(),
+            file: Arc::clone(file),
             start: self.byte,
             end: end.byte,
             line: self.line,
@@ -193,7 +196,7 @@ impl Mark {
 
 struct Lexer<'a> {
     src: &'a str,
-    file: &'a str,
+    file: &'a Arc<str>,
     at: Mark,
     diagnostics: Vec<Diagnostic>,
 }

@@ -265,6 +265,24 @@ fn text_mode_renders_source_line_and_fix() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn a_full_output_device_cannot_report_successful_pack() {
+    let t = Tmp::new("full");
+    std::fs::copy(fixture("counter.al"), t.path("counter.al")).unwrap();
+    let project = t.write("counter.alproj", r#"{"format":"agentlang.project/v1","sources":["counter.al"]}"#);
+    for mode in [vec!["pack"], vec!["--json", "pack"]] {
+        let sink = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let run = Command::new(BIN).args(mode).arg(&project).stdout(sink).output().unwrap();
+        assert_eq!(run.status.code(), Some(3), "{}", String::from_utf8_lossy(&run.stderr));
+        assert!(String::from_utf8_lossy(&run.stderr).contains("error[E_IO]: cannot write stdout"));
+    }
+    let (writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+    drop(reader);
+    let run = Command::new(BIN).arg("pack").arg(project).stdout(std::os::fd::OwnedFd::from(writer)).output().unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+}
+
+#[test]
 fn usage_errors_exit_2() {
     let t = Tmp::new("usage");
     for args in [&["check"][..], &["check", "a.al", "b.al"], &["fmt", "x.al", "--check", "--write"], &["build", "x.al", "--frobnicate"],

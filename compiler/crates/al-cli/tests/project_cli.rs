@@ -1,5 +1,6 @@
 //! End-to-end tests for local project inputs (DESIGN.md §10.1).
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -139,6 +140,70 @@ fn checker_errors_follow_manifest_order_and_the_fix_edits_the_authored_bytes() {
 
 const STATE: &str = "struct S { n: i64 }";
 const COUNTER: &str = "cell c { state: S; } fn c.init() -> S { return S { n: 0 }; } fn c.step(inout s: S, _dt: f64) -> void { s.n += 1; }";
+
+#[test]
+fn build_refuses_to_replace_a_project_member_through_an_output_directory_alias() {
+    let tmp = Scratch::new("build-project-input").unwrap();
+    let root = &tmp.0;
+    let src = root.join("src");
+    let comment = "// Comments in this authored file belong before the cell.\n";
+    project(&src, "p.alproj", &[("types.al", STATE), ("source.al", comment), ("c.al", COUNTER)]);
+    symlink("src", root.join("out")).unwrap();
+    let err = envelope(root, &["build", "src/p.alproj", "-o", "out"], 3);
+    assert_eq!(err["error"]["code"], "E_IO");
+    assert_eq!(err["error"]["details"], json!({"path":"out/source.al", "input":"src/source.al"}));
+    assert_eq!(fs::read_to_string(src.join("source.al")).unwrap(), comment);
+    assert!(!src.join("generated.c").exists());
+}
+
+#[test]
+fn build_refuses_to_replace_a_standalone_input_but_can_rebuild_elsewhere() {
+    let tmp = Scratch::new("build-single-input").unwrap();
+    let root = &tmp.0;
+    let src = root.join("src");
+    fs::create_dir(&src).unwrap();
+    let original = format!("{STATE} {COUNTER}");
+    fs::write(src.join("source.al"), &original).unwrap();
+    symlink("src/source.al", root.join("input.al")).unwrap();
+    let err = envelope(root, &["build", "input.al", "-o", "src"], 3);
+    assert_eq!(err["error"]["code"], "E_IO");
+    assert_eq!(err["error"]["details"], json!({"path":"src/source.al", "input":"input.al"}));
+    assert_eq!(fs::read_to_string(src.join("source.al")).unwrap(), original);
+
+    fs::create_dir(root.join("bundle")).unwrap();
+    fs::write(root.join("bundle/keep.txt"), "keep me").unwrap();
+    let build = || envelope(root, &["build", "input.al", "-o", "bundle"], 0);
+    let first = build();
+    fs::write(src.join("source.al"), original.replace("+= 1", "+= 2")).unwrap();
+    assert_ne!(first["result"]["bundle_hash"], build()["result"]["bundle_hash"]);
+    assert_eq!(fs::read_to_string(root.join("bundle/keep.txt")).unwrap(), "keep me");
+}
+
+#[test]
+fn run_reports_project_input_errors_before_looking_up_the_host() {
+    let tmp = Scratch::new("run-project-input").unwrap();
+    let root = &tmp.0;
+    fs::write(root.join("bad.alproj"), "{}").unwrap();
+    project(root, "bad-source.alproj", &[("bad.al", "patch c base #12345678 {}")]);
+    // A project-shaped directory is not a bundle even if it has a bundle manifest.
+    fs::create_dir(root.join("bundle.alproj")).unwrap();
+    fs::write(root.join("bundle.alproj/manifest.json"), r#"{"binary":"cell.so"}"#).unwrap();
+    for (name, exit, code) in [
+        ("bad.alproj", 2, "E_USAGE"), ("bad-source.alproj", 1, "E_FILE_KIND"),
+        ("absent.alproj", 3, "E_IO"), ("bundle.alproj", 3, "E_IO"),
+    ] {
+        let out = Command::new(BIN).args(["--json", "run", "--store", name]).current_dir(root)
+            .env("AGENTLANG_HOST", root.join("no-host")).output().unwrap();
+        assert_eq!(out.status.code(), Some(exit), "{name}: {out:?}");
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(reply["error"]["code"], code, "{name}: {reply}");
+        if exit == 1 {
+            assert_eq!(reply["diagnostics"][0]["span"]["file"], "bad.al");
+        } else {
+            assert_eq!(reply["error"]["details"]["path"], name);
+        }
+    }
+}
 
 #[test]
 fn fmt_and_managed_worker_never_expand_a_project() {

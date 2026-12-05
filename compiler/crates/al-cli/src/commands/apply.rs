@@ -1,7 +1,7 @@
 //! Derive a patch from a checked, edited copy of the running program.
 mod migrations;
 
-use std::path::Path;
+use std::{fs::Metadata, path::{Path, PathBuf}};
 
 use al_check::diff::{DerivedPatch, check_exact, derive_patch};
 use al_ir::{PrefixError, ProgramIr, resolve_prefix};
@@ -53,10 +53,10 @@ pub(super) struct Derivation {
 /// `extra_grants` beyond the base's own grants and checks that the merge reproduces `edited`.
 /// Shared by the live `apply` and the offline `diff`; neither writes nor submits anything here.
 pub(super) fn derive(ctx: &mut Ctx, base: &Live, edited: &ProgramIr, migrate: Option<&str>, label: &str,
-    extra_grants: &[String],
+    extra_grants: &[String], inputs: Option<&mut Vec<(PathBuf, Metadata)>>,
 ) -> Result<Derivation, Failure> {
     let blocks = match migrate {
-        Some(path) => migrations::load(path, &base.cell_name, &base.ir_hash)?,
+        Some(path) => migrations::load(path, &base.cell_name, &base.ir_hash, inputs)?,
         None => Vec::new(),
     };
     let DerivedPatch { patch, changed, added, removed } = derive_patch(&base.ir, edited, &blocks).map_err(|ds| {
@@ -95,11 +95,18 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     let (_, mut client) = connect(ctx, args)?;
     let live = verify::fetch_live(&mut client)?;
     check_base(args, &live.ir_hash)?;
-    let edited = pipeline::check_file(ctx, &args.pos[1])?;
-    let label = args.get("--emit-patch").unwrap_or("<derived-patch>");
-    let derivation = derive(ctx, &live, &edited, args.get("--migrate"), label, &grants)?;
+    let emit = args.get("--emit-patch");
+    let mut inputs = Vec::new();
+    let edited = if emit.is_some() {
+        pipeline::check_file_recorded(ctx, &args.pos[1], &mut inputs)?
+    } else {
+        pipeline::check_file(ctx, &args.pos[1])?
+    };
+    let label = emit.unwrap_or("<derived-patch>");
+    let derivation = derive(ctx, &live, &edited, args.get("--migrate"), label, &grants, emit.is_some().then_some(&mut inputs))?;
     let verified = &derivation.verified;
-    if let Some(path) = args.get("--emit-patch") {
+    if let Some(path) = emit {
+        al_codegen_c::ensure_distinct_output(Path::new(path), &inputs).map_err(pipeline::codegen_failure)?;
         al_codegen_c::write_atomic(Path::new(path), verified.source.as_bytes()).map_err(|e| Failure::io(path, "write", &e))?;
     }
     let mut success = if args.has("--dry-run") {

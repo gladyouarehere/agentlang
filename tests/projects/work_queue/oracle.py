@@ -22,8 +22,8 @@ This script needs only the v0.2 standalone CLI and host (no project support):
 
 The host started here is stopped (and if need be killed) on every exit path.
 
-Environment: AGENTLANG (CLI binary; default compiler/target/debug/agentlang); the CLI's
-own variables such as AGENTLANG_HOST pass through unchanged.
+Environment: AGENTLANG and AGENTLANG_HOST choose the CLI and host; both default to this
+checkout's build outputs. Override both to run against an older build.
 """
 
 import json
@@ -37,7 +37,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-AGENTLANG = os.environ.get("AGENTLANG", str(ROOT / "compiler/target/debug/agentlang"))
+sys.path.insert(0, str(ROOT / "tests/e2e/lib"))
+from runtime_cleanup import clean
+
+AGENTLANG = os.path.abspath(os.environ.get("AGENTLANG") or ROOT / "compiler/target/debug/agentlang")
+HOST = Path(os.environ.get("AGENTLANG_HOST") or ROOT / "runtime/build/agentlang-host").absolute()
 EXPECT = json.loads((HERE / "expectations.json").read_text(encoding="utf-8"))
 
 
@@ -80,7 +84,7 @@ def edit_text(text):
 
 def short_tmpdir():
     # Socket paths must stay below UNIX_PATH_MAX (108 bytes).
-    path = tempfile.mkdtemp(prefix="al-wq.")
+    path = os.path.abspath(tempfile.mkdtemp(prefix="al-wq."))
     if len(path) > 50:
         os.rmdir(path)
         path = tempfile.mkdtemp(prefix="al-wq.", dir="/tmp")
@@ -141,10 +145,9 @@ class Live:
     def __init__(self, tmp, texts):
         self.tmp = tmp
         self.texts = texts
-        self.env = dict(os.environ, AGENTLANG_RUNTIME_DIR=str(tmp / "rt"))
+        self.env = dict(os.environ, AGENTLANG_RUNTIME_DIR=str(tmp / "rt"), AGENTLANG_HOST=str(HOST))
         (tmp / "rt").mkdir(mode=0o700)
         self.id = None
-        self.pid = None
 
     def al(self, *args):
         return al(*args, env=self.env, cwd=self.tmp)
@@ -153,29 +156,15 @@ class Live:
         program = self.tmp / "work_queue.al"
         program.write_text(self.texts["seed"], encoding="utf-8")
         result = ok(*self.al("run", program, "--paused", "--detach"), "run expected.al")
-        self.id, self.pid = result["id"], result["pid"]
+        self.id = result["id"]
+        check(Path(f"/proc/{result['pid']}/exe").samefile(HOST), "running on the selected host", result)
         seed = EXPECT["seed"]
         check(result["cell_name"] == EXPECT["cell"], "running cell name", result)
         check(result["ir_hash"] == seed["ir_hash"], "running seed ir_hash", result)
         check(result["state_type_hash"] == seed["state_type_hash"], "running state type hash", result)
 
     def stop(self):
-        if self.id is not None:
-            try:
-                self.al("stop", self.id)
-            except Exception:  # noqa: BLE001 - cleanup must continue
-                pass
-        rt = self.tmp / "rt"
-        pids = {self.pid} if self.pid else set()
-        for sidecar in rt.glob("*.json") if rt.is_dir() else []:
-            stem = sidecar.stem
-            if stem.rsplit("-", 1)[-1].isdigit():
-                pids.add(int(stem.rsplit("-", 1)[-1]))
-        for pid in pids:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+        clean(AGENTLANG, self.tmp / "rt")
 
     def step(self, step):
         if "call" in step:
@@ -185,13 +174,14 @@ class Live:
             args = [json.dumps(a) for a in step["args"]]
             result = ok(*self.al("call", self.id, name, *args), f"call {name} {' '.join(args)}")
             check(result["type"] == entry["result"], f"{name} result type", result)
-            check(result["value"] == step["value"], f"call {name} {' '.join(args)}",
+            check(json.dumps(result["value"], sort_keys=True) == json.dumps(step["value"], sort_keys=True),
+                  f"call {name} {' '.join(args)}",
                   {"actual": result["value"], "expected": step["value"]})
         elif "state" in step:
             result = ok(*self.al("state", self.id), "state")
             check(result["type"] == EXPECT["seed"]["state_type"], "state type", result)
             check(result["type_hash"] == EXPECT["seed"]["state_type_hash"], "state type hash", result)
-            check(result["value"] == step["state"], "state",
+            check(json.dumps(result["value"], sort_keys=True) == json.dumps(step["state"], sort_keys=True), "state",
                   {"actual": result["value"], "expected": step["state"]})
         elif "source" in step:
             which = step["source"]
@@ -243,6 +233,7 @@ def main():
         print(f"FAIL: {AGENTLANG} is not executable; run `make build-compiler` first", file=sys.stderr)
         return 1
     tmp = short_tmpdir()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(130))
     live = None
     try:
         seed_text, edit_text_ = static_checks(tmp)
@@ -253,9 +244,11 @@ def main():
         print(f"FAIL: {err}", file=sys.stderr)
         return 1
     finally:
-        if live is not None:
-            live.stop()
-        shutil.rmtree(tmp, ignore_errors=True)
+        try:
+            if live is not None:
+                live.stop()
+        finally:
+            shutil.rmtree(tmp)
     print("ok: work queue oracle")
     return 0
 

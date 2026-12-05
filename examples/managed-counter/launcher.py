@@ -19,6 +19,7 @@ import argparse
 import json
 import os
 import shutil
+import select
 import signal
 import socket
 import subprocess
@@ -237,6 +238,8 @@ class Demo:
 
     def start_daemon(self, initial):
         """Launches agentlangd with a NEW connected stream: a fresh daemon needs a fresh agent channel."""
+        if self.daemon is not None:
+            raise DemoError("stop the previous daemon before opening another channel")
         self.generation += 1
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         argv = [os.path.join(self.bin, "agentlangd"), "--cell", self.cell, "--store", self.store,
@@ -245,25 +248,33 @@ class Demo:
             argv += ["--initial", self.seed]
         log_path = os.path.join(self.logs, f"agentlangd-{self.generation}.log")
         log("launcher", "operator$ " + " ".join(argv).replace(self.work, "$WORK"))
-        for attempt in range(50):
-            with open(log_path, "ab") as err:
-                proc = self.spawn("operator", argv, pass_fd=theirs.fileno(), env=self.operator_env(),
-                                  stdout=subprocess.PIPE, stderr=err)
-            self.daemon = {"proc": proc, "agent_end": ours, "log": log_path, "pid": proc.pid}
-            line = proc.stdout.readline()
-            if line:
-                break
-            proc.wait()
-            with open(log_path) as f:
-                tail = f.read().strip().splitlines()
-            error = tail[-1] if tail else ""
-            if "E_STORE_LOCKED" in error and attempt < 49:
-                time.sleep(0.1)  # the previous host still holds the store; it exits without its supervisor
-                continue
-            raise DemoError(f"agentlangd did not start (exit {proc.returncode}): {error}")
-        theirs.close()
+        try:
+            for attempt in range(50):
+                with open(log_path, "ab") as err:
+                    proc = self.spawn("operator", argv, pass_fd=theirs.fileno(), env=self.operator_env(),
+                                      stdout=subprocess.PIPE, stderr=err)
+                self.daemon = {"proc": proc, "agent_end": ours, "log": log_path, "pid": proc.pid}
+                # Bootstrap builds the seed before the native host's 60 s readiness deadline.
+                if not select.select([proc.stdout], [], [], 75)[0]:
+                    raise DemoError("agentlangd did not become ready in 75 seconds")
+                line = proc.stdout.readline()
+                if line:
+                    break
+                proc.stdout.close()
+                proc.wait(timeout=5)
+                with open(log_path) as f:
+                    tail = f.read().strip().splitlines()
+                error = tail[-1] if tail else ""
+                if "E_STORE_LOCKED" in error and attempt < 49:
+                    time.sleep(0.1)  # the previous host still holds the store; it exits without its supervisor
+                    continue
+                raise DemoError(f"agentlangd did not start (exit {proc.returncode}): {error}")
+        finally:
+            theirs.close()
+            if self.daemon is None:
+                ours.close()
         ready = json.loads(line)
-        if ready.get("ready") is not True:
+        if ready.get("ready") is not True or ready.get("cell") != self.cell or ready.get("pid") != proc.pid:
             raise DemoError(f"unexpected ready line {ready}")
         log("launcher", "ready: " + json.dumps(ready).replace(self.work, "$WORK"))
 
@@ -272,18 +283,26 @@ class Demo:
         if d is None:
             return
         hosts = [pid for pid, (comm, _) in descendants(d["pid"]).items() if comm == "agentlang-host"]
-        if d["proc"].poll() is None:
-            d["proc"].send_signal(sig)
+        timed_out = False
         try:
-            d["proc"].wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            d["proc"].kill()
-            d["proc"].wait()
-        deadline = time.monotonic() + 20
-        while any(not gone(pid) for pid in hosts) and time.monotonic() < deadline:
-            time.sleep(0.02)
-        d["agent_end"].close()
-        d["proc"].stdout.close()
+            if d["proc"].poll() is None:
+                d["proc"].send_signal(sig)
+            try:
+                d["proc"].wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                d["proc"].kill()
+                d["proc"].wait()
+            deadline = time.monotonic() + 20
+            while any(not gone(pid) for pid in hosts):
+                if time.monotonic() >= deadline:
+                    raise DemoError("the managed host did not exit after agentlangd stopped")
+                time.sleep(0.02)
+            if timed_out:
+                raise DemoError("agentlangd did not stop in 20 seconds and was killed")
+        finally:
+            d["agent_end"].close()
+            d["proc"].stdout.close()
 
     # --- the demo ------------------------------------------------------------------------
 

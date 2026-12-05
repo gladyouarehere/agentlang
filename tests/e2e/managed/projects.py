@@ -14,6 +14,8 @@ import shutil
 import subprocess
 import time
 
+from launcher import descendants
+
 CELL = 'work_queue'
 EXAMPLE = Path(__file__).resolve().parents[3] / 'examples/work-queue'
 ORACLE = Path(__file__).resolve().parents[3] / 'tests/projects/work_queue/expected.al'
@@ -84,10 +86,10 @@ def prepare(g):
                       None, 0)['result']
     seed = Path(demo.op_dir, 'work_queue.al')
     shell = g.process('operator', ['/bin/sh', '-c', 'umask 077 && exec "$AL" pack work-queue/queue.alproj > work_queue.al'])
-    shell.communicate(timeout=60)
+    g.communicate(shell)
     oracle = ORACLE.read_text()
     g.check('operator packs the project into the independent single-file oracle',
-            shell.returncode == 0 and packed['text'] == oracle and seed.read_text() == oracle
+            shell.returncode == 0 and packed['text'] == oracle and seed.read_bytes() == oracle.encode()
             and packed['ir_hash'] == SEED_HASH and seed.stat().st_uid == demo.operator[0]
             and seed.stat().st_mode & 0o077 == 0)
     demo.cell, demo.seed = CELL, str(seed)
@@ -103,7 +105,7 @@ class Agent:
     def run(self, argv, stdin=None):
         proc = self.g.spawn('agent', argv, env=self.env, cwd=self.g.home, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        out, err = proc.communicate(stdin, timeout=120)
+        out, err = self.g.communicate(proc, stdin, timeout=120)
         return proc.returncode, out, err
 
     def sh(self, script, *args, stdin=None):
@@ -177,19 +179,21 @@ def run(g):
     head = g.facts()
     g.check('project seed is the bootstrap root without grants',
             g.agent('inspect')['result']['cell'] == CELL and head[1] == SEED_HASH and head[2] == [])
+    hosts = [pid for pid, (comm, _) in descendants(g.daemon['pid']).items() if comm == 'agentlang-host']
+    g.check('work queue runs on the selected native host', len(hosts) == 1
+            and Path(f'/proc/{hosts[0]}/exe').samefile(Path(g.bin, 'agentlang-host')))
 
     # The workspace belongs to the agent; the operator's project and seed stay private.
     agent.sh('cp -R "$KIT/work-queue" ws && chmod -R u+w ws && chmod 700 ws')
     ws = Path(g.home, 'ws')
-    probe = 'import os,sys; print(sum(os.access(p, os.R_OK) for p in sys.argv[1:]))'
-    _, seen_by_agent, _ = agent.run(['/usr/bin/python3', '-I', '-c', probe, g.seed,
-                                     os.path.join(g.op_dir, 'work-queue/queue.alproj')])
-    reader = g.spawn('operator', ['/usr/bin/python3', '-I', '-c', probe, str(ws / 'queue.alproj'), str(ws / 'cell.al')],
-                     env=g.operator_env(), cwd=g.op_dir, stdout=subprocess.PIPE, text=True)
-    seen_by_operator, _ = reader.communicate(timeout=60)
+    probe = 'import json,os,sys; print(json.dumps([os.getuid(), *[os.access(p, os.R_OK) for p in sys.argv[1:]]]))'
+    rc, seen_by_agent, _ = agent.run(['/usr/bin/python3', '-I', '-c', probe, g.seed,
+                                      os.path.join(g.op_dir, 'work-queue/queue.alproj')])
+    reader = g.process('operator', ['/usr/bin/python3', '-I', '-c', probe, str(ws / 'queue.alproj'), str(ws / 'cell.al')])
     g.check('agent workspace is agent-private; operator project and seed are not readable by the agent',
-            ws.stat().st_uid == g.demo.agent[0] and ws.stat().st_mode & 0o077 == 0
-            and seen_by_agent.strip() == '0' and seen_by_operator.strip() == '0')
+            ws.stat().st_uid == g.demo.agent[0] and ws.stat().st_mode & 0o7777 == 0o700
+            and rc == 0 and json.loads(seen_by_agent) == [g.demo.agent[0], False, False]
+            and g.result(reader, None, 0) == [g.demo.operator[0], False, False])
 
     s1 = saved_source()
     g.check('managed source is the packed canonical program with its live pair',
@@ -208,7 +212,7 @@ def run(g):
     agent.edit('ws/cell.al', STEP_SEED, STEP_FILL)
     before, ledger, held = g.facts(), journals(), state()
     fill = agent.diff('base.al', 'ws/queue.alproj')
-    g.check('offline diff anchors to the saved hash and reports the edited member',
+    g.check('offline diff anchors to the saved hash and changes the edited function',
             fill['base_ir_hash'] == s1['ir_hash'] and fill['changed'] == ['work_queue.step']
             and fill['text'].startswith(f'patch {CELL} base #{s1["ir_hash"]} {{\n') and fill['migration'] is None)
     g.check('offline diff carries no grant, receipt or commit and installs nothing',
@@ -216,7 +220,7 @@ def run(g):
             and state() == held and held['len'] == 0)
     checked = g.agent('verify', request(s1, fill['text'], nonce=False))['result']
     g.check('verify of the saved pair matches the offline candidate', checked['ir_hash'] == fill['ir_hash']
-            and checked['added_caps'] == [] and g.facts() == before and journals() == ledger)
+            and checked['added_caps'] == [] and g.facts() == before and journals() == ledger and state() == held)
     params = request(s1, fill['text'])
     receipt = g.agent('submit', params)['result']
     after = g.facts()
@@ -226,8 +230,8 @@ def run(g):
     filled = wait_state('edited step is live', lambda v: v['len'] == 1)
     g.check('edited step changes the observable queue', filled == {'items': [101, 0, 0, 0], 'head': 0, 'len': 1, 'rejected': 0})
     reopened = g.agent('source')['result']
-    _, packed, _ = agent.run([agent.env['AL'], 'pack', 'ws/queue.alproj'])
-    g.check('live source is the packed edited workspace', reopened['text'] == packed
+    rc, packed, _ = agent.run([agent.env['AL'], 'pack', 'ws/queue.alproj'])
+    g.check('live source is the packed edited workspace', rc == 0 and reopened['text'] == packed
             and (reopened['commit_id'], reopened['ir_hash']) == after[:2])
     g.stop_daemon()
     g.start_daemon(initial=False)
@@ -273,10 +277,12 @@ def run(g):
     base, ledger, held = g.facts(), journals(), state()
     logged = agent.diff('base.al', 'ws/queue.alproj')
     g.check('offline diff of a declared capability is only a local ceiling', 'caps: [log];' in logged['text']
-            and not LOCAL_AUTHORITY & logged.keys() and g.facts() == base and base[2] == [] and journals() == ledger)
+            and logged['base_ir_hash'] == s4['ir_hash'] and not LOCAL_AUTHORITY & logged.keys()
+            and g.facts() == base and base[2] == [] and journals() == ledger and state() == held)
     checked = g.agent('verify', request(s4, logged['text'], nonce=False))['result']
     g.check('verify reports the capability the edit adds', checked['added_caps'] == ['log']
-            and checked['ir_hash'] == logged['ir_hash'] and g.facts() == base)
+            and checked['ir_hash'] == logged['ir_hash'] and g.facts() == base and journals() == ledger and state() == held)
+    live_log = Path(g.daemon['log'])
 
     def pending(label):
         params = request(s4, logged['text'])
@@ -291,7 +297,7 @@ def run(g):
                 and g.facts() == base and state() == held)
         return params, ref
 
-    denied_params, denied_ref = pending('capability request to deny')
+    _, denied_ref = pending('capability request to deny')
     error = g.operator_call('deny', denied_ref, rc=4)['error']
     denied = g.agent('proposal', denied_ref)['result']
     g.check('denied capability request: terminal receipt, no grant, head and state unchanged',
@@ -303,12 +309,15 @@ def run(g):
     g.check('approval of a different proposal ID is refused',
             g.operator_call('approve', other, rc=4)['error']['details']['reason'] == 'unknown_proposal'
             and g.facts() == base and state() == held)
+    g.check('unapproved log capability emits no job record', b'202' not in live_log.read_bytes().splitlines())
     approved = g.operator_call('approve', approved_ref)['result']
     final = g.facts()
     g.check('approved exact proposal commits the capability and the edit',
             approved['status'] == 'committed' and final == (approved['commit_id'], logged['ir_hash'], ['log'], head[3])
             and g.agent('proposal', approved_ref)['result'] == approved)
     grown = wait_state('approved step is live', lambda v: v['len'] == 2)
+    g.check('approved capability emits the queued job to the operator log',
+            b'202' in live_log.read_bytes().splitlines())
     g.check('approved step queues behind the earlier job', grown == {'items': [101, 202, 0, 0], 'head': 0, 'len': 2, 'rejected': 1})
     g.stop_daemon()
     g.start_daemon(initial=False)

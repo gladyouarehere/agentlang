@@ -2,12 +2,14 @@
 //! read, parse, lower, verify, finalize and build.
 
 use std::collections::HashMap;
+use std::fs::{File, Metadata};
+use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use al_check::{Options, PatchOutcome, Platform, verify_patch};
-use al_codegen_c::{BuildOptions, BundleReport, CodegenError, PatchBuild, build_bundle, build_patch_bundle};
+use al_codegen_c::{BuildOptions, BundleReport, CodegenError, PatchBuild, build_bundle, build_bundle_preserving, build_patch_bundle};
 use al_ir::{FinalIr, ProgramIr};
 use al_syntax::{Diagnostic, FileKind, Patch, Program, diag::Severity};
 use serde_json::{Value, json};
@@ -27,7 +29,23 @@ pub fn read_source(ctx: &mut Ctx, path: &str) -> Result<Source, Failure> {
 }
 
 pub fn read_source_at(ctx: &mut Ctx, label: &str, path: PathBuf) -> Result<Source, Failure> {
-    let bytes = std::fs::read(&path).map_err(|e| Failure::io(label, "read", &e))?;
+    read_source_recorded(ctx, label, path, None)
+}
+
+fn read_source_recorded(
+    ctx: &mut Ctx, label: &str, path: PathBuf, inputs: Option<&mut Vec<(PathBuf, Metadata)>>,
+) -> Result<Source, Failure> {
+    let io = |e| Failure::io(label, "read", &e);
+    let bytes = if let Some(inputs) = inputs {
+        let mut file = File::open(&path).map_err(io)?;
+        let metadata = file.metadata().map_err(io)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(io)?;
+        inputs.push((path.clone(), metadata));
+        bytes
+    } else {
+        std::fs::read(&path).map_err(io)?
+    };
     // The lexer reports invalid UTF-8 with a position; keep the bytes lossless for it.
     let text = String::from_utf8(bytes.clone()).unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into_owned());
     let source = Source { path, label: label.to_string(), text, bytes };
@@ -56,11 +74,17 @@ pub fn is_project(path: &str) -> bool { path.trim_end_matches('/').ends_with(".a
 
 /// A project always contains program declarations. A single file may also be a standalone patch.
 pub fn parse_file(ctx: &mut Ctx, path: &str) -> Result<Program, Failure> {
+    parse_input(ctx, path, None)
+}
+
+fn parse_input(ctx: &mut Ctx, path: &str, mut inputs: Option<&mut Vec<(PathBuf, Metadata)>>) -> Result<Program, Failure> {
     if !is_project(path) {
-        let src = read_source(ctx, path)?;
+        let src = read_source_recorded(ctx, path, PathBuf::from(path), inputs)?;
         return parse(ctx, &src);
     }
-    let members = crate::project_input::read_project(path)?;
+    let members = crate::project_input::read_project_recorded(path, |label, metadata| {
+        if let Some(inputs) = inputs.as_deref_mut() { inputs.push((PathBuf::from(label), metadata)); }
+    })?;
     let result = al_syntax::parse_project(members.iter().map(|(label, bytes)| (label, bytes)));
     if !ctx.json {
         ctx.sources.extend(members.into_iter().map(|(label, bytes)| {
@@ -94,8 +118,8 @@ pub fn check(ctx: &mut Ctx, ast: Program) -> Result<ProgramIr, Failure> {
         && let FileKind::Program(items) = &ir.ast.kind
     {
         let order: HashMap<_, _> = items.chunk_by(|a, b| a.span.file == b.span.file).enumerate()
-            .map(|(i, group)| (group[0].span.file.as_str(), i)).collect();
-        diagnostics.sort_by_key(|d| (order.get(d.span.file.as_str()).copied().unwrap_or(usize::MAX), d.span.start));
+            .map(|(i, group)| (group[0].span.file.as_ref(), i)).collect();
+        diagnostics.sort_by_key(|d| (order.get(d.span.file.as_ref()).copied().unwrap_or(usize::MAX), d.span.start));
     }
     if ctx.extend(diagnostics) { return Err(Failure::diagnostics(&ctx.diagnostics)); }
     Ok(ir)
@@ -116,6 +140,18 @@ pub fn finalize(ir: &ProgramIr) -> Result<FinalIr, Failure> {
 pub fn codegen_failure(e: CodegenError) -> Failure {
     let exit = if matches!(e.code, "E_INTERNAL" | "E_IO") { EXIT_TARGET } else { EXIT_DIAGNOSTICS };
     Failure::new(exit, e.code, e.message, e.details)
+}
+
+/// Check a complete program and record the input files for a later output-alias check.
+pub fn check_file_recorded(ctx: &mut Ctx, path: &str, inputs: &mut Vec<(PathBuf, Metadata)>) -> Result<ProgramIr, Failure> {
+    let ast = parse_input(ctx, path, Some(inputs))?;
+    check(ctx, ast)
+}
+
+pub fn build_file(ctx: &mut Ctx, path: &str, out_dir: &Path) -> Result<BundleReport, Failure> {
+    let mut inputs = Vec::new();
+    let ir = check_file_recorded(ctx, path, &mut inputs)?;
+    build_bundle_preserving(&ir, Platform::base(), out_dir, &BuildOptions::default(), &inputs).map_err(codegen_failure)
 }
 
 pub fn build(ir: &ProgramIr, out_dir: &Path) -> Result<BundleReport, Failure> {

@@ -43,7 +43,7 @@ pub struct CapLocations {
 }
 
 fn wire_span() -> Span {
-    Span { file: String::new(), start: 0, end: 0, line: 1, col: 1, end_line: 1, end_col: 1 }
+    Span { file: Default::default(), start: 0, end: 0, line: 1, col: 1, end_line: 1, end_col: 1 }
 }
 
 impl<T: PartialEq> PartialEq for Node<T> {

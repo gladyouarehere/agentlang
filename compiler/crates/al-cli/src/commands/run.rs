@@ -34,9 +34,10 @@ pub const COMMAND: Command = Command {
 };
 
 /// The cell binary to start, the bundle facts, and the scratch directory that holds a fresh build.
+/// This handles non-project inputs; a project is checked before looking up the host.
 fn input(ctx: &mut Ctx, path: &str) -> Result<(PathBuf, Value, Option<Scratch>), Failure> {
     let p = Path::new(path);
-    if !pipeline::is_project(path) && p.is_dir() {
+    if p.is_dir() {
         let manifest_path = p.join("manifest.json");
         let bytes = std::fs::read(&manifest_path).map_err(|e| Failure::io(&manifest_path, "read the bundle manifest", &e))?;
         let manifest: Value = serde_json::from_slice(&bytes)
@@ -52,9 +53,12 @@ fn input(ctx: &mut Ctx, path: &str) -> Result<(PathBuf, Value, Option<Scratch>),
         if !p.is_file() { return Err(Failure::io(p, "read", &std::io::Error::from(std::io::ErrorKind::NotFound))); }
         return Ok((p.to_path_buf(), json!({}), None));
     }
-    let ir = pipeline::check_file(ctx, path)?;
+    build_input(&pipeline::check_file(ctx, path)?)
+}
+
+fn build_input(ir: &al_ir::ProgramIr) -> Result<(PathBuf, Value, Option<Scratch>), Failure> {
     let scratch = Scratch::new("run")?;
-    let report = pipeline::build(&ir, &scratch.0)?;
+    let report = pipeline::build(ir, &scratch.0)?;
     let mut facts = pipeline::bundle_facts(&report);
     if let Some(o) = facts.as_object_mut() { o.remove("dir"); o.remove("binary"); o.remove("manifest"); }
     Ok((report.binary.clone(), facts, Some(scratch)))
@@ -68,10 +72,17 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
         Some(opts) if store::is_cell_name_target(target) => Some(store::stored_cell_dir(target, opts, COMMAND.spec.usage)?),
         _ => None,
     };
+    let project = pipeline::is_project(target).then(|| pipeline::check_file(ctx, target)).transpose()?;
     let host = launcher::find_host()?;
     let (so, facts, scratch) = match &stored {
         Some(_) => (None, json!({}), None),
-        None => { let (so, facts, scratch) = input(ctx, target)?; (Some(so), facts, scratch) }
+        None => {
+            let (so, facts, scratch) = match &project {
+                Some(ir) => build_input(ir)?,
+                None => input(ctx, target)?,
+            };
+            (Some(so), facts, scratch)
+        }
     };
     // The store directory, passed explicitly when known: DIR, else the default for the cell name.
     let store_dir: Option<PathBuf> = store_opts.as_ref().and_then(|opts| stored.clone().or_else(|| opts.dir.clone())

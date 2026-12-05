@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -237,6 +237,17 @@ fn copy_atomic(from: &Path, to: &Path) -> std::io::Result<()> {
     result
 }
 
+/// Refuse to publish over an input (including aliases) using metadata from its original read.
+pub fn ensure_distinct_output(output: &Path, inputs: &[(PathBuf, fs::Metadata)]) -> Result<(), CodegenError> {
+    if !inputs.is_empty() && let Ok(metadata) = fs::metadata(output)
+        && let Some((source, _)) = inputs.iter().find(|(_, input)| (input.dev(), input.ino()) == (metadata.dev(), metadata.ino()))
+    {
+        return Err(CodegenError::new("E_IO", format!("cannot write {}: would replace input {}", output.display(), source.display()),
+            json!({"path": output, "input": source})));
+    }
+    Ok(())
+}
+
 /// Checks that `so` exports only `export` and imports only allow-listed symbols (§6 "Symbols").
 pub fn check_symbols(so: &Path, export: &str, check_undefined: bool) -> Result<SymbolReport, CodegenError> {
     let run = |flag: &str| {
@@ -278,13 +289,22 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 /// (created if needed). Building the same program twice gives an identical `generated.c` and
 /// `bundle_hash`.
 pub fn build_bundle(ir: &ProgramIr, platform: &Platform, out_dir: &Path, opts: &BuildOptions) -> Result<BundleReport, CodegenError> {
-    build_with(out_dir, opts, |triple| generate(ir, &GenOptions { platform, lineage: opts.lineage.as_ref(), triple }))
+    build_bundle_preserving(ir, platform, out_dir, opts, &[])
+}
+
+/// Build without replacing the input files identified by metadata from their original reads.
+pub fn build_bundle_preserving(
+    ir: &ProgramIr, platform: &Platform, out_dir: &Path, opts: &BuildOptions, inputs: &[(PathBuf, fs::Metadata)],
+) -> Result<BundleReport, CodegenError> {
+    build_with(out_dir, opts, inputs, |triple| generate(ir, &GenOptions { platform, lineage: opts.lineage.as_ref(), triple }))
 }
 
 /// The builder shared by program and patch bundles: `generator` produces the translation unit for the
 /// detected target triple.
-pub(crate) fn build_with(out_dir: &Path, opts: &BuildOptions, generator: impl FnOnce(&str) -> Result<Generated, CodegenError>)
-    -> Result<BundleReport, CodegenError>
+pub(crate) fn build_with(
+    out_dir: &Path, opts: &BuildOptions, inputs: &[(PathBuf, fs::Metadata)],
+    generator: impl FnOnce(&str) -> Result<Generated, CodegenError>,
+) -> Result<BundleReport, CodegenError>
 {
     let profile = build_profile(opts)?;
     let generated = generator(&profile.target.triple)?;
@@ -299,15 +319,23 @@ pub(crate) fn build_with(out_dir: &Path, opts: &BuildOptions, generator: impl Fn
     let manifest_json = al_ir::emit_manifest(&manifest).map_err(|e| CodegenError::new("E_INTERNAL", format!("manifest: {e}"), json!({})))?;
 
     fs::create_dir_all(out_dir).map_err(|e| io_failed(out_dir, "create", &e))?;
+    let binary = out_dir.join(&binary_name);
+    let files = [
+        ("generated.c", generated.c_source.as_bytes()),
+        ("agentlang_rt.h", RT_HEADER.as_bytes()),
+        ("ir.json", generated.ir_json.as_slice()),
+        ("source.al", generated.source.as_bytes()),
+    ];
+    if !inputs.is_empty() {
+        for name in files.iter().map(|(name, _)| *name).chain([binary_name.as_str(), "manifest.json"]) {
+            ensure_distinct_output(&out_dir.join(name), inputs)?;
+        }
+    }
     let write = |name: &str, bytes: &[u8]| {
         let path = out_dir.join(name);
         write_atomic(&path, bytes).map_err(|e| io_failed(&path, "write", &e))
     };
-    write("generated.c", generated.c_source.as_bytes())?;
-    write("agentlang_rt.h", RT_HEADER.as_bytes())?;
-    write("ir.json", &generated.ir_json)?;
-    write("source.al", generated.source.as_bytes())?;
-    let binary = out_dir.join(&binary_name);
+    for (name, bytes) in files { write(name, bytes)?; }
     native.publish(&binary).map_err(|e| io_failed(&binary, "write", &e))?;
     // The manifest names the binary, so it is published last.
     write("manifest.json", &manifest_json)?;

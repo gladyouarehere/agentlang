@@ -442,7 +442,7 @@ mod tests {
         let (canonical, _) = al_ir::render_source(&fetched);
         let diagnostics = check_capabilities(&fetched, Platform::base());
         let locations: Vec<_> = diagnostics.iter().map(|d| {
-            (d.code, d.span.file.as_str(), &canonical[d.span.start..d.span.end])
+            (d.code, d.span.file.as_ref(), &canonical[d.span.start..d.span.end])
         }).collect();
         assert_eq!(locations, [("W_CAP_UNUSED", "source.al", "clock"), ("E_EXTERN_UNKNOWN", "source.al", "missing")]);
     }

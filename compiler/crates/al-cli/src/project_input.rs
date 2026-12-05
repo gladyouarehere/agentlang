@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::fmt::Display;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
@@ -79,7 +79,7 @@ fn source_names(path: &str, bytes: &[u8]) -> Result<Vec<String>, Failure> {
 
 fn open_at(dir: &File, name: &str, flags: libc::c_int) -> io::Result<File> {
     let name = CString::new(name)?;
-    let flags = flags | libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let flags = flags | libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW;
     // SAFETY: dir and the NUL-terminated name live through openat; no creation flag needs a mode.
     let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
     if fd < 0 { return Err(io::Error::last_os_error()); }
@@ -87,8 +87,8 @@ fn open_at(dir: &File, name: &str, flags: libc::c_int) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-// Pin each directory before looking up its child. Check and read the same leaf descriptor.
-fn read_at(root: &File, mut name: &str, budget: usize) -> io::Result<Vec<u8>> {
+// Pin each directory before looking up its child, and the leaf before opening it for I/O.
+fn read_at(root: &File, mut name: &str, budget: usize) -> io::Result<(Vec<u8>, Metadata)> {
     let mut dir = root;
     let mut child;
     while let Some((part, rest)) = name.split_once('/') {
@@ -96,39 +96,50 @@ fn read_at(root: &File, mut name: &str, budget: usize) -> io::Result<Vec<u8>> {
         dir = &child;
         name = rest;
     }
-    let file = open_at(dir, name, 0)?;
-    if !file.metadata()?.is_file() {
+    let entry = open_at(dir, name, 0)?;
+    let metadata = entry.metadata()?;
+    if !metadata.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a regular file"));
     }
+    // O_PATH does not open a device or FIFO for I/O. Reopen only the pinned regular file.
+    let file = File::open(format!("/proc/self/fd/{}", entry.as_raw_fd()))?;
     let mut bytes = Vec::new();
     file.take(budget as u64 + 1).read_to_end(&mut bytes)?;
-    Ok(bytes)
+    Ok((bytes, metadata))
 }
 
 /// Returns `(diagnostic label, original bytes)` in manifest order, ready for `parse_project`.
 /// The caller selects the manifest; no other program input is discovered or reopened.
 pub fn read_project(path: &str) -> Result<Vec<(String, Vec<u8>)>, Failure> {
+    read_project_recorded(path, |_, _| {})
+}
+
+pub(crate) fn read_project_recorded(
+    path: &str, mut record: impl FnMut(&str, Metadata),
+) -> Result<Vec<(String, Vec<u8>)>, Failure> {
     // Keep the supplied directory spelling (including its separator) for member diagnostics.
     let (parent, leaf) = path.split_at(path.rfind('/').map_or(0, |slash| slash + 1));
     let manifest_io = |e| Failure::io(path, "read", &e);
-    let root = File::options().read(true).custom_flags(libc::O_DIRECTORY)
+    let root = File::options().read(true).custom_flags(libc::O_PATH | libc::O_DIRECTORY)
         .open(if parent.is_empty() { "." } else { parent }).map_err(manifest_io)?;
-    let bytes = read_at(&root, leaf, MAX_MANIFEST_BYTES).map_err(manifest_io)?;
+    let (bytes, metadata) = read_at(&root, leaf, MAX_MANIFEST_BYTES).map_err(manifest_io)?;
     if bytes.len() > MAX_MANIFEST_BYTES {
         return Err(limit(path, "manifest_bytes", format_args!("manifest exceeds {MAX_MANIFEST_BYTES} bytes")));
     }
     let names = source_names(path, &bytes)?;
+    record(path, metadata);
     let mut members = Vec::with_capacity(names.len());
     let mut remaining = MAX_SOURCE_BYTES;
     for (index, name) in names.into_iter().enumerate() {
         let result = read_at(&root, &name, remaining);
         let label = if parent.is_empty() { name } else { format!("{parent}{name}") };
-        let bytes = result.map_err(|e| Failure::io(label.as_str(), "read", &e))?;
+        let (bytes, metadata) = result.map_err(|e| Failure::io(label.as_str(), "read", &e))?;
         if bytes.len() > remaining {
             return Err(limit(path, "source_bytes", format_args!("sources exceed {MAX_SOURCE_BYTES} bytes at index {index}"))
                 .with_detail("index", index.into()));
         }
         remaining -= bytes.len();
+        record(&label, metadata);
         members.push((label, bytes));
     }
     Ok(members)
@@ -140,7 +151,7 @@ mod tests {
     use crate::output::{EXIT_DIAGNOSTICS, EXIT_TARGET};
     use crate::pipeline::Scratch;
     use std::fs::{self, FileTimes};
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::Path;
     use std::sync::mpsc;
     use std::time::{Duration, UNIX_EPOCH};
@@ -187,8 +198,23 @@ mod tests {
         let (_, diagnostics) = al_syntax::parse_project(members);
         let e = Failure::diagnostics(&diagnostics);
         assert_eq!((e.code.as_str(), e.exit), ("E_LEX_INVALID_UTF8", EXIT_DIAGNOSTICS));
-        assert_eq!(diagnostics[0].span.file, label.to_str().unwrap());
+        assert_eq!(diagnostics[0].span.file.as_ref(), label.to_str().unwrap());
         assert_eq!(diagnostics[0].span.start, 6);
+    }
+
+    #[test]
+    fn searchable_directories_need_not_be_listable() {
+        let tmp = Scratch::new("project-search").unwrap();
+        let root = tmp.0.join("project");
+        let nested = root.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        let path = root.join("work.alproj");
+        manifest(&path, ["nested/a.al"]);
+        fs::write(nested.join("a.al"), b"// source").unwrap();
+        for dir in [&nested, &root] { fs::set_permissions(dir, fs::Permissions::from_mode(0o100)).unwrap(); }
+        let result = read(&path);
+        for dir in [&root, &nested] { fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap(); }
+        assert_eq!(result.unwrap()[0].1, b"// source");
     }
 
     #[test]

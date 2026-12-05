@@ -58,7 +58,7 @@ pub fn verify_patch(live: &ProgramIr, granted_caps: &[String], extra_grants: &[S
     if !has_errors(&ds) { ds.extend(check_program(&mut ir, platform, options)); }
     for d in &mut ds {
         if d.code == "E_HOOK_SIG" { d.code = "E_PATCH_BAD_HOOK_SIG"; }
-        if d.span.file == label {
+        if d.span.file.as_ref() == label.as_str() {
             d.details["inherited"] = true.into();
             d.message.push_str(" (inherited from the running program)");
         }

@@ -24,8 +24,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 AGENTLANG = os.environ["AGENTLANG"]
+HOST = Path(os.environ["AGENTLANG_HOST"])
 TMP = Path(os.environ["E2E_TMP"])
 RUNTIME = Path(os.environ["AGENTLANG_RUNTIME_DIR"])
+sys.path.insert(0, str(HERE.parent / "lib"))
+from runtime_cleanup import owned_host
 EXAMPLE = ROOT / "examples/work-queue"
 ORACLE_DIR = ROOT / "tests/projects/work_queue"
 EXPECT = json.loads((ORACLE_DIR / "expectations.json").read_text(encoding="utf-8"))
@@ -101,6 +104,8 @@ def run_detached(*args, cwd=TMP):
         raise Skip("agentlang-host profile not admitted (E_TARGET_UNSUPPORTED, tk-53b022)")
     result = ok(rc, env, f"run {' '.join(map(str, args))}")
     STARTED.add(result["pid"])
+    check(Path(result["runtime_dir"]) == RUNTIME and Path(f"/proc/{result['pid']}/exe").samefile(HOST),
+          "detached cell runs on the selected host in this suite's runtime", result)
     return result
 
 
@@ -312,11 +317,14 @@ class Pair:
             entry = EXPECT["entries"][step["call"]]
             results = {k: call(t, step["call"], *step["args"]) for k, t in self.ids.items()}
             for kind, result in results.items():
-                check(result["type"] == entry["result"] and result["value"] == step["value"],
+                check(result["type"] == entry["result"]
+                      and json.dumps(result["value"], sort_keys=True) == json.dumps(step["value"], sort_keys=True),
                       f"{kind}: call {step['call']} {step['args']}", {"actual": result, "expected": step["value"]})
         elif "state" in step:
             for kind, target in self.ids.items():
-                check(state(target) == step["state"], f"{kind}: state", {"expected": step["state"]})
+                actual = state(target)
+                check(json.dumps(actual, sort_keys=True) == json.dumps(step["state"], sort_keys=True),
+                      f"{kind}: state", {"actual": actual, "expected": step["state"]})
         elif "source" in step:
             pinned = SEED["ir_hash"] if step["source"] == "seed" else EDIT["ir_hash"]
             for kind, target in self.ids.items():
@@ -456,8 +464,11 @@ def migration_restart():
     before = fingerprint(target)
     env = refused(*cli("apply", target, MANIFEST, "--base", SEED["ir_hash"], "--probation-ticks", "0", cwd=ws),
                   "E_MIGRATE_UNDERIVABLE", "layout edit without --migrate")
-    check(any(f["description"].endswith("apply --migrate") for d in env["diagnostics"] for f in d.get("fixes", [])),
-          "the refusal offers a migration skeleton", env["diagnostics"])
+    check(any(f["span"]["file"] == "<migration.al>"
+              and f["replacement"].startswith(f"patch {EXPECT['cell']} base #{SEED['ir_hash']} {{\n")
+              and f"migrate QueueState#{SEED['state_type_hash']} -> QueueState" in f["replacement"]
+              for d in env["diagnostics"] for f in d.get("fixes", [])),
+          "the refusal supplies a migration skeleton for this base and state type", env["diagnostics"])
     check(fingerprint(target) == before, "the refused layout edit left the cell", before)
 
     migration = TMP / "migrate_capacity.al"
@@ -481,7 +492,11 @@ def migration_restart():
     checkpoint = ok(*cli("checkpoint", target), "checkpoint")
     check(Path(checkpoint["path"]).is_file(), "checkpoint file exists", checkpoint)
     before = fingerprint(target)
-    os.kill(pid, signal.SIGKILL)
+    with owned_host(pid, TMP) as wrong:
+        check(wrong is None, "a live PID outside the selected runtime is not a cleanup target")
+    with owned_host(pid, RUNTIME) as fd:
+        check(fd is not None, "forced restart targets this suite's own host")
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
     wait_gone(pid, "kill -9")
 
     restored = run_detached(EXPECT["cell"], "--store", store, "--restore", "--paused")
@@ -525,8 +540,11 @@ def malformed_member(target, store):
     ws = workspace("x")
     edit_member(ws, "types.al", "/// Persistent state", "// Zustand der Warteschlange – überprüft.\n"
                 "/// Persistent state")
-    edit_member(ws, OPERATIONS, "fn queue_pop(", "// Entfernt den ältesten Auftrag – größer als ünïcödé.\nfn queue_pop(")
-    edit_member(ws, OPERATIONS, "    let job: i64 = q.items[q.head];", "    let job: i64 = q.items[q.head] + oldest_bonus;")
+    edit_member(ws, "cell.al", "caps: [];", "caps: [log];")
+    edit_member(ws, OPERATIONS, "fn queue_pop(",
+                'extern "C" fn al_log_str(in text: str) caps [log] -> void;\n'
+                'fn member_probe() caps [log] -> i64 { al_log_str(in "ältester"); return oldest_bonus; }\n'
+                'fn queue_pop(')
     rel = ws.relative_to(TMP) / MANIFEST
     member_path = str(ws.relative_to(TMP) / OPERATIONS)
     text = (ws / OPERATIONS).read_text(encoding="utf-8")
@@ -539,6 +557,8 @@ def malformed_member(target, store):
         check(span["file"] == member_path, f"{what}: the span names the authored member", span)
         check(raw[span["start"]:span["end"]] == b"oldest_bonus", f"{what}: byte offsets select the name", span)
         check(span["start"] != len(raw[:span["start"]].decode("utf-8")), f"{what}: non-ASCII text precedes the name")
+        leading_line = raw[:span["start"]].rsplit(b"\n", 1)[-1]
+        check(len(leading_line) != len(leading_line.decode("utf-8")), f"{what}: UTF-8 before the name on the same line")
         check((span["line"], span["col"]) == position(text, span["start"])
               and (span["end_line"], span["end_col"]) == position(text, span["end"]),
               f"{what}: 1-based Unicode line/column", span)

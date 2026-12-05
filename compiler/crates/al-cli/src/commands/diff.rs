@@ -7,6 +7,7 @@
 //! for that local verification only; nothing here is a grant. No target, host, store, socket,
 //! C compiler or file write is involved.
 
+use al_syntax::{CellMemberKind, FileKind, ItemKind};
 use serde_json::{Value, json};
 
 use super::{Command, apply};
@@ -37,17 +38,24 @@ fn base(ctx: &mut Ctx, path: &str) -> Result<Live, Failure> {
 fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     let base = base(ctx, &args.pos[0])?;
     let edited = pipeline::check_file(ctx, &args.pos[1])?;
-    let ceiling = pipeline::finalize(&edited)?.manifest.caps;
-    let derivation = apply::derive(ctx, &base, &edited, args.get("--migrate"), "<derived-patch>", &ceiling)?;
-    let verified = &derivation.verified;
-    let merged = verified.outcome.merged.as_ref().expect("verified");
+    let FileKind::Program(items) = &edited.ast.kind else { unreachable!("checked full program") };
+    // As in the checker and manifest, the last caps member supplies the ceiling.
+    let ceiling = items.iter().find_map(|item| match &item.kind {
+        ItemKind::Cell { members, .. } => Some(members),
+        _ => None,
+    }).and_then(|members| members.iter().rev().find_map(|member| match &member.kind {
+        CellMemberKind::Caps(caps) => Some(caps.as_slice()),
+        _ => None,
+    })).unwrap_or_default();
+    let derivation = apply::derive(ctx, &base, &edited, args.get("--migrate"), "<derived-patch>", ceiling, None)?;
+    if !ctx.json { return Ok(Success::verbatim(Value::Null, derivation.verified.source)); }
+    let merged = derivation.verified.outcome.merged.as_ref().expect("verified");
     let mut result = json!({
         "cell_name": merged.manifest.cell_name,
-        "text": verified.source,
         "base_ir_hash": base.ir_hash,
         "ir_hash": merged.ir_hash,
     });
     apply::report(&mut result, &derivation);
-    let text = verified.source.clone();
-    Ok(Success::verbatim(result, text))
+    result["text"] = derivation.verified.source.into();
+    Ok(Success { result, human: None, verbatim: false, kept: Vec::new() })
 }

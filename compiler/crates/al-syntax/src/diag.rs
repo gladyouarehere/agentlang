@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use serde::Serialize;
 use serde_json::Value;
 
 /// A half-open UTF-8 byte range with 1-based, Unicode-scalar coordinates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Span {
-    pub file: String,
+    pub file: Arc<str>,
     pub start: usize,
     pub end: usize,
     pub line: usize,

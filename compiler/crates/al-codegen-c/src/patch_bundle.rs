@@ -74,5 +74,5 @@ pub fn build_patch_bundle(patch: &PatchBuild, platform: &Platform, out_dir: &Pat
     -> Result<BundleReport, CodegenError>
 {
     if opts.lineage.is_some() { return Err(internal("a patch bundle takes its lineage from the patch")); }
-    build_with(out_dir, opts, |triple| generate_patch(patch, platform, triple))
+    build_with(out_dir, opts, &[], |triple| generate_patch(patch, platform, triple))
 }

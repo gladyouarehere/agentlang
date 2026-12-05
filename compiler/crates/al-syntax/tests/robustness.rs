@@ -123,7 +123,7 @@ fn deterministic_token_mutations_never_panic() {
         for error in diagnostics {
             assert!(al_syntax::DIAG_CODES.iter().any(|info| info.code == error.code), "{error:?}");
             assert!(!error.message.trim().is_empty(), "{error:?}");
-            assert_eq!(error.span.file, "mutation.al");
+            assert_eq!(error.span.file.as_ref(), "mutation.al");
             assert!(mutant.get(error.span.start..error.span.end).is_some(), "{error:?}");
         }
     }

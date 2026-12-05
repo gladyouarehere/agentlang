@@ -23,9 +23,8 @@ pub fn default_out(path: &str) -> PathBuf {
 
 fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     let path = &args.pos[0];
-    let ir = pipeline::check_file(ctx, path)?;
     let out = args.get("-o").or(args.get("--out")).map(PathBuf::from).unwrap_or_else(|| default_out(path));
-    let report = pipeline::build(&ir, &out)?;
+    let report = pipeline::build_file(ctx, path, &out)?;
     let result = pipeline::bundle_facts(&report);
     let human = format!("built {} #{} → {}\n  binary {}\n  bundle_hash {}", report.manifest.cell_name, report.manifest.ir_hash,
         report.dir.display(), report.binary.display(), report.bundle_hash);

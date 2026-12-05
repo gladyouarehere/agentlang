@@ -195,7 +195,7 @@ fn reject_wrong_cell_and_unrepresentable_comments_or_caps() {
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(diagnostics[0].code, "E_APPLY_UNREPRESENTABLE");
         assert_eq!(diagnostics[0].details["edit"], edit);
-        assert_eq!(diagnostics[0].span.file, "edited.al");
+        assert_eq!(diagnostics[0].span.file.as_ref(), "edited.al");
     }
 }
 

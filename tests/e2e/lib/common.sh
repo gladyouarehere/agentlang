@@ -30,13 +30,10 @@ e2e_skip() {
 e2e_cleanup() {
     status=$?
     if [ -n "${AGENTLANG_RUNTIME_DIR:-}" ] && [ -d "$AGENTLANG_RUNTIME_DIR" ]; then
-        for sidecar in "$AGENTLANG_RUNTIME_DIR"/*.json; do
-            [ -f "$sidecar" ] || continue
-            stem=$(basename "$sidecar" .json)
-            pid=${stem##*-}
-            "$AGENTLANG" --json stop "$stem" >/dev/null 2>&1 || true
-            kill -9 "$pid" 2>/dev/null || true
-        done
+        if ! python3 -IB "$E2E_LIB/runtime_cleanup.py" "$AGENTLANG" "$AGENTLANG_RUNTIME_DIR"; then
+            echo 'e2e: failed to clean up detached hosts' >&2
+            [ "$status" -gt 0 ] && [ "$status" -ne 77 ] || status=1
+        fi
     fi
     [ -n "${E2E_TMP:-}" ] && rm -rf "$E2E_TMP"
     exit "$status"
@@ -45,16 +42,17 @@ e2e_cleanup() {
 # Creates the private temporary and runtime directories and installs the exit trap.
 e2e_init() {
     E2E_TMP=$(mktemp -d "${TMPDIR:-/tmp}/al-e2e.XXXXXX") || e2e_fail "mktemp"
+    E2E_TMP=$(cd "$E2E_TMP" && pwd -P) || e2e_fail "resolve temporary directory"
     # Socket paths must stay below UNIX_PATH_MAX (108 bytes).
     if [ ${#E2E_TMP} -gt 50 ]; then
         rm -rf "$E2E_TMP"
         E2E_TMP=$(mktemp -d /tmp/al-e2e.XXXXXX) || e2e_fail "mktemp"
     fi
     AGENTLANG_RUNTIME_DIR=$E2E_TMP/rt
-    mkdir -m 700 "$AGENTLANG_RUNTIME_DIR"
     export AGENTLANG_RUNTIME_DIR E2E_TMP
     trap e2e_cleanup EXIT
     trap 'exit 130' INT TERM
+    mkdir -m 700 "$AGENTLANG_RUNTIME_DIR" || e2e_fail "mkdir runtime directory"
 }
 
 # al ARGS...: runs `agentlang --json ARGS`; stdout in AL_OUT, exit code in AL_RC, stderr in AL_ERR.

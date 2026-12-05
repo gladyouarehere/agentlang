@@ -261,7 +261,7 @@ pub(crate) fn emit(prog: &mut Program, part: &PatchPart, space: &TypeSpace) -> R
 }
 
 fn no_span() -> Span {
-    Span { file: String::new(), start: 0, end: 0, line: 0, col: 0, end_line: 0, end_col: 0 }
+    Span { file: Default::default(), start: 0, end: 0, line: 0, col: 0, end_line: 0, end_col: 0 }
 }
 
 impl<'s, 'p, 'a> Emitter<'s, 'p, 'a> {

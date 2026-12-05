@@ -18,8 +18,15 @@
 #
 # Every host runs in this suite's private runtime directory and is stopped by common.sh's exit
 # trap. Inputs are copied into the temporary directory; the suite checks they are unchanged.
-. "${E2E_LIB:-../lib}/common.sh"
+here=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+root=$(cd "$here/../../.." && pwd -P) || exit 1
+: "${AGENTLANG:=$root/compiler/target/debug/agentlang}"
+: "${AGENTLANG_HOST:=$root/runtime/build/agentlang-host}"
+case $AGENTLANG in /*) ;; *) AGENTLANG=$PWD/$AGENTLANG ;; esac
+case $AGENTLANG_HOST in /*) ;; *) AGENTLANG_HOST=$PWD/$AGENTLANG_HOST ;; esac
+: "${E2E_LIB:=$here/../lib}"
+export AGENTLANG AGENTLANG_HOST
+cd "$here" || exit 1
+. "$E2E_LIB/common.sh"
 e2e_init
-case $AGENTLANG in /*) ;; *) AGENTLANG=$(pwd)/$AGENTLANG ;; esac
-export AGENTLANG
 python3 -IB ./projects.py

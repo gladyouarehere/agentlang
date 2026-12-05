@@ -1,9 +1,12 @@
 //! Composition of ordered project members (DESIGN.md §10.1), compared against
 //! a single-file oracle that holds the same declarations in the same order.
 
+use std::fmt::Write as _;
+use std::sync::Arc;
+
 use al_syntax::{
     CellMemberKind, Comment, Diagnostic, FileKind, ItemKind, Program, Span, compose_program, fmt_program,
-    parse_program, parse_project,
+    fmt_program_spanned, lex, parse_program, parse_project,
 };
 
 fn project(members: &[(&str, &str)]) -> Program {
@@ -62,7 +65,7 @@ fn items(program: &Program) -> &[al_syntax::Item] {
 fn line(text: &str) -> Comment { Comment::Line(format!(" {text}")) }
 
 fn slice<'a>(members: &[(&'a str, &'a str)], span: &Span) -> &'a str {
-    let (_, source) = members.iter().find(|(file, _)| *file == span.file).expect("span names a member");
+    let (_, source) = members.iter().find(|(file, _)| *file == span.file.as_ref()).expect("span names a member");
     &source[span.start..span.end]
 }
 
@@ -75,9 +78,35 @@ fn position(source: &str, offset: usize) -> (usize, usize) {
 }
 
 fn assert_at(span: &Span, file: &str, source: &str, start: usize, end: usize) {
-    assert_eq!((span.file.as_str(), span.start, span.end), (file, start, end), "{span:?}");
+    assert_eq!((span.file.as_ref(), span.start, span.end), (file, start, end), "{span:?}");
     assert_eq!((span.line, span.col), position(source, start), "{span:?}");
     assert_eq!((span.end_line, span.end_col), position(source, end), "{span:?}");
+}
+
+#[test]
+fn long_member_label_is_shared_by_tokens_diagnostics_and_tree_spans() {
+    let file = format!("{}member.al", "deep-dir/".repeat(160));
+    let prefix = "// café 🙂\n";
+    let mut source = prefix.to_owned();
+    for i in 0..256 { writeln!(&mut source, "struct S{i} {{ x: u8 }}").unwrap(); }
+    let valid_len = source.len();
+    source.push_str("fn probe() -> void { log(\"café 🙂\"); @");
+
+    let (tokens, errors) = lex(&source, &file);
+    let [error] = errors.as_slice() else { panic!("{errors:?}") };
+    assert_eq!(error.code, "E_LEX_UNEXPECTED_CHAR");
+    assert_at(&error.span, &file, &source, source.len() - 1, source.len());
+    assert!(tokens.len() > 1_000);
+    assert!(tokens.iter().all(|token| Arc::ptr_eq(&token.span.file, &error.span.file)));
+
+    source.truncate(valid_len);
+    let program = project(&[(&file, &source)]);
+    let item_span = &items(&program)[0].span;
+    assert_at(item_span, &file, &source, prefix.len(), source.find('}').unwrap() + 1);
+    let (_, spans) = fmt_program_spanned(&program);
+    assert!(spans.entries.len() > 256);
+    assert!(spans.entries.iter().all(|entry| Arc::ptr_eq(&entry.source.file, &program.span.file)
+        && Arc::ptr_eq(&entry.output.file, &program.span.file)));
 }
 
 const TYPES: &str = "// Work queue for the example cell.\n// Header, second line.\n\n/// One queued job.\nstruct Job { id: u64, weight: u32 } // inline on Job\n\nenum Priority { Low, High }\n// unattached at the end of the types member\n";
@@ -176,15 +205,15 @@ fn split_declarations_and_tokens_do_not_become_valid_by_concatenation() {
     let members = [("a.al", "struct S {\n"), ("b.al", "    x: u8,\n}\n")];
     assert!(parse_program(oracle_source(&members), "oracle.al").1.is_empty());
     let diagnostics = rejected(&members);
-    assert!(diagnostics.iter().any(|d| d.span.file == "a.al"), "{diagnostics:#?}");
-    assert!(diagnostics.iter().any(|d| d.span.file == "b.al"), "{diagnostics:#?}");
+    assert!(diagnostics.iter().any(|d| d.span.file.as_ref() == "a.al"), "{diagnostics:#?}");
+    assert!(diagnostics.iter().any(|d| d.span.file.as_ref() == "b.al"), "{diagnostics:#?}");
     assert!(diagnostics.iter().all(|d| d.code.starts_with("E_PARSE")), "{diagnostics:#?}");
 
     // A token straddling two members, valid if the bytes were simply joined.
     let members = [("a.al", "struct S { x: u"), ("b.al", "8 }")];
     assert!(parse_program(members.map(|(_, s)| s).concat(), "joined.al").1.is_empty());
     let diagnostics = rejected(&members);
-    assert!(diagnostics.iter().any(|d| d.span.file == "b.al"), "{diagnostics:#?}");
+    assert!(diagnostics.iter().any(|d| d.span.file.as_ref() == "b.al"), "{diagnostics:#?}");
 
     // A function whose body is closed in the next member.
     let members = [("a.al", "fn f() -> void {\n    return;\n"), ("b.al", "}\n")];
@@ -206,8 +235,8 @@ fn diagnostics_use_member_local_bytes_and_unicode_positions_in_member_order() {
     assert_at(&lexical[0].span, "dir/a.al", a, at_a, at_a + 1);
     assert_at(&lexical[1].span, "nested/dir/c.al", c, at_c, at_c + 1);
     assert_eq!((lexical[1].span.line, lexical[1].span.col), (3, 18));
-    assert!(diagnostics.iter().all(|d| d.span.file != "b.al"));
-    let files: Vec<_> = diagnostics.iter().map(|d| d.span.file.as_str()).collect();
+    assert!(diagnostics.iter().all(|d| d.span.file.as_ref() != "b.al"));
+    let files: Vec<_> = diagnostics.iter().map(|d| d.span.file.as_ref()).collect();
     let first_c = files.iter().position(|f| *f == "nested/dir/c.al").unwrap();
     assert!(files[..first_c].iter().all(|f| *f == "dir/a.al"), "member order: {files:?}");
 }
@@ -223,11 +252,11 @@ fn composed_nodes_keep_member_local_focus_parts_and_capability_anchors() {
 
     // Declaration names.
     assert_eq!(slice(&members, items[0].diagnostic_span()), "Job");
-    assert_eq!(items[0].diagnostic_span().file, "src/types.al");
+    assert_eq!(items[0].diagnostic_span().file.as_ref(), "src/types.al");
     assert_at(items[0].diagnostic_span(), "src/types.al", a, a.find("Job").unwrap(), a.find("Job").unwrap() + 3);
     assert_eq!(slice(&members, items[1].diagnostic_span()), "queue");
     assert_eq!(slice(&members, items[2].diagnostic_span()), "queue");
-    assert_eq!(items[2].diagnostic_span().file, "src/ops.al");
+    assert_eq!(items[2].diagnostic_span().file.as_ref(), "src/ops.al");
 
     // Parameter-name parts.
     let params: Vec<_> = items[2].parts.as_deref().unwrap().iter().map(|span| slice(&members, span)).collect();
@@ -239,13 +268,13 @@ fn composed_nodes_keep_member_local_focus_parts_and_capability_anchors() {
     let locations = caps.cap_locations.as_deref().unwrap();
     let names: Vec<_> = locations.names.iter().map(|span| slice(&members, span)).collect();
     assert_eq!(names, ["clock", "log"]);
-    assert_eq!(locations.insert.file, "src/cell.al");
+    assert_eq!(locations.insert.file.as_ref(), "src/cell.al");
     let helper = items[3].cap_locations.as_deref().unwrap();
     assert_eq!(helper.names.iter().map(|span| slice(&members, span)).collect::<Vec<_>>(), ["log"]);
 
     // An edit at the member-local anchor of a function without a clause takes effect.
     let insert = &items[2].cap_locations.as_deref().unwrap().insert;
-    assert_eq!(insert.file, "src/ops.al");
+    assert_eq!(insert.file.as_ref(), "src/ops.al");
     let edited = format!("{} caps [clock]{}", &c[..insert.start], &c[insert.end..]);
     let recomposed = project(&[members[0], members[1], ("src/ops.al", &edited)]);
     let ItemKind::Function(step) = &self::items(&recomposed)[2].kind else { panic!("function") };
@@ -280,7 +309,7 @@ fn a_patch_member_is_rejected_at_that_member() {
 
     // A member that mixes items and a patch keeps the parser's own diagnostic.
     let diagnostics = rejected(&[("a.al", "struct A {}\n"), ("m.al", "struct M {}\npatch c base #12345678 {}\n")]);
-    assert_eq!(diagnostics.iter().map(|d| (d.code, d.span.file.as_str(), d.span.line)).collect::<Vec<_>>(),
+    assert_eq!(diagnostics.iter().map(|d| (d.code, d.span.file.as_ref(), d.span.line)).collect::<Vec<_>>(),
         [("E_FILE_KIND", "m.al", 2)]);
 
     // The composition primitive itself refuses parsed patches.
@@ -288,7 +317,7 @@ fn a_patch_member_is_rejected_at_that_member() {
     let parsed_patch = parse_program(patch, "p.al").0.unwrap();
     let errors = compose_program(fragment, [parsed_patch]).unwrap_err();
     assert_eq!(errors.len(), 1);
-    assert_eq!((errors[0].code, errors[0].span.file.as_str(), errors[0].span.line, errors[0].span.col), ("E_FILE_KIND", "p.al", 2, 1));
+    assert_eq!((errors[0].code, errors[0].span.file.as_ref(), errors[0].span.line, errors[0].span.col), ("E_FILE_KIND", "p.al", 2, 1));
 }
 
 #[test]
@@ -320,7 +349,7 @@ fn invalid_utf8_in_a_member_reaches_the_lexer_unchanged() {
     let (program, diagnostics) = parse_project(members);
     assert!(program.is_none());
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert_eq!((diagnostics[0].code, diagnostics[0].span.file.as_str(), diagnostics[0].span.start), ("E_LEX_INVALID_UTF8", "b.al", 25));
+    assert_eq!((diagnostics[0].code, diagnostics[0].span.file.as_ref(), diagnostics[0].span.start), ("E_LEX_INVALID_UTF8", "b.al", 25));
 }
 
 /// The shipped multi-file example renders exactly as its hand-written single-file oracle.

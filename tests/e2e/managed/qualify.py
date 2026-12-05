@@ -9,12 +9,14 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 EXAMPLE = ROOT / 'examples/managed-counter'
+sys.dont_write_bytecode = True  # the namespace launcher is invoked with -I, not -B
 sys.path[:0] = [str(EXAMPLE), str(HERE)]  # -I: import only from these operator-selected paths
 from launcher import CELL, Demo, DemoError, main
 
 
 def qualify():
-    report = {'ok': False, 'checks': [], 'host': os.environ.get('AGENTLANG_HOST', 'runtime/build/agentlang-host')}
+    report = {'ok': False, 'checks': [],
+              'host': os.environ.get('AGENTLANG_HOST') or 'runtime/build/agentlang-host'}
     try:
         for stage, argv in [('build', ['make', '-s', 'build-compiler']),
                             ('namespace', [str(EXAMPLE / 'run.sh'), '--test-managed'])]:
@@ -62,13 +64,22 @@ class Client:
         return self.process(role, [*argv, method])
 
     @staticmethod
-    def result(proc, params, rc):
+    def communicate(proc, stdin=None, timeout=60):
         try:
-            out, err = proc.communicate(json.dumps(params) if params is not None else None, timeout=60)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.communicate()
-            raise DemoError(f'{proc.args[-1]} timed out')
+            return proc.communicate(stdin, timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            raise DemoError(f'{proc.args[-1]} timed out') from e
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
+
+    @staticmethod
+    def result(proc, params, rc):
+        out, err = Client.communicate(proc, json.dumps(params) if params is not None else None)
         if proc.returncode != rc:
             raise DemoError(f'{proc.args[-1]}: expected exit {rc}, got {proc.returncode}: {out[:1500]} {err[:500]}')
         return json.loads(out)

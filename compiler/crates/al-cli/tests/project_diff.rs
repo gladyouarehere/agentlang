@@ -225,7 +225,8 @@ fn unchanged_repartitioned_and_footer_edits_emit_no_patch() {
     let t = Tmp::new("noop");
     seed_project(&t, "base/queue.alproj");
     t.project("moved/other.alproj", &[("all/types.al", TYPES), ("rest.al", &format!("{OPS}\n{CELL}"))]);
-    for edited in ["base/queue.alproj", "moved/other.alproj"] {
+    t.project("reordered/queue.alproj", &[("cell.al", CELL), ("types.al", TYPES), ("operations.al", OPS)]);
+    for edited in ["base/queue.alproj", "moved/other.alproj", "reordered/queue.alproj"] {
         let error = t.diff(&["base/queue.alproj", edited], 1);
         assert_eq!(error["code"], "E_PATCH_NOOP", "{edited}");
     }
@@ -269,9 +270,10 @@ fn additions_the_merge_appends_report_the_merged_order() {
     t.write("seed.al", ORACLE);
     let helper = "/// True when no job is queued.\nfn queue_empty(in q: QueueState) -> bool {\n    return q.len == 0usize;\n}\n\n";
     let ops = edit(OPS, "/// Removes", &format!("{helper}/// Removes"));
-    t.project("edited/queue.alproj", &[("types.al", TYPES), ("queue/operations.al", &ops), ("cell.al", CELL)]);
+    t.project("edited/queue.alproj", &[("cell.al", CELL), ("types.al", TYPES), ("queue/operations.al", &ops)]);
     let result = t.diff(&["seed.al", "edited/queue.alproj"], 0);
     assert_eq!((&result["added"], &result["reordered"]), (&json!(["queue_empty"]), &json!(true)));
+    assert_eq!(result["changed"], json!([]), "moving existing declarations does not edit them");
     // The candidate is the merged program, not the edited order.
     assert_ne!(t.json(&["check", "edited/queue.alproj"], 0)["result"]["ir_hash"], result["ir_hash"]);
     scripted_host(&t, "seed.al");
@@ -311,6 +313,8 @@ fn explicit_migrations_follow_the_apply_rules() {
 
     let v = t.json(&["diff", "seed.al", "edited/queue.alproj"], 1);
     let d = v["diagnostics"].as_array().unwrap().iter().find(|d| d["code"] == "E_PATCH_MISSING_MIGRATE").expect("missing migrate");
+    let human = t.run(&["diff", "seed.al", "edited/queue.alproj"], false, 1);
+    assert!(String::from_utf8_lossy(&human.stderr).contains("replace <migration.al>:1:1"));
     let scaffold = d["fixes"][0]["replacement"].as_str().unwrap();
     t.write("m.al", &edit(scaffold, "return QueueState {\n", "return QueueState {\n            accepted: 0u64,\n"));
     let result = t.diff(&["seed.al", "edited/queue.alproj", "--migrate", "m.al"], 0);
@@ -343,4 +347,58 @@ fn explicit_migrations_follow_the_apply_rules() {
     scripted_host(&t, "seed.al");
     agrees_with_apply(&t, &result, "edited/queue.alproj", None, Some("m.al"));
     agrees_with_apply(&t, &repair, "seed.al", None, Some("repair.al"));
+}
+
+#[test]
+fn migration_hint_needs_only_the_leaf_conversion_for_optional_handles() {
+    let t = Tmp::new("handle-migrate");
+    let base = "struct Particle { mass: i64 }
+        struct State { parts: Arena<Option<Particle>>, head: Option<Handle<Option<Particle>>> }
+        cell c { state: State; }
+        fn c.init() -> State { return State { parts: arena_new(), head: None }; }
+        fn c.step(inout _s: State, _dt: f64) -> void {}";
+    t.write("base.al", base);
+    t.write("edited.al", &base.replace("Particle", "Grain").replace("mass", "weight"));
+
+    let v = t.json(&["diff", "base.al", "edited.al"], 1);
+    let diagnostic = v["diagnostics"].as_array().unwrap().iter()
+        .find(|d| d["code"] == "E_MIGRATE_UNDERIVABLE").expect("missing leaf migration");
+    let scaffold = diagnostic["fixes"][0]["replacement"].as_str().unwrap();
+    t.write("m.al", &edit(scaffold, "return Grain {", "return Grain { weight: old.mass,"));
+    let result = t.diff(&["base.al", "edited.al", "--migrate", "m.al"], 0);
+    let plan = result["migration"]["plan"].as_array().unwrap();
+    assert!(plan.iter().any(|step| step["kind"] == "handle"));
+    assert_eq!(plan.last().unwrap()["kind"], "derived-struct");
+}
+
+#[test]
+fn apply_does_not_overwrite_its_input_files() {
+    let t = Tmp::new("emit");
+    t.write("seed.al", ORACLE);
+    t.write("edited.al", &edit(ORACLE, PUSH_OLD, PUSH_NEW));
+    t.project("edited/queue.alproj", &[("types.al", TYPES), ("queue/operations.al", &edit(OPS, PUSH_OLD, PUSH_NEW)), ("cell.al", CELL)]);
+    t.write("migration.al", &format!("patch work_queue base #{SEED_HASH} {{}}\n"));
+    std::os::unix::fs::symlink("edited", t.0.join("alias")).unwrap();
+    scripted_host(&t, "seed.al");
+
+    for (edited, output, input) in [
+        ("edited.al", "edited.al", "edited.al"),
+        ("edited/queue.alproj", "edited/queue.alproj", "edited/queue.alproj"),
+        ("edited/queue.alproj", "alias/queue/operations.al", "edited/queue/operations.al"),
+        ("edited/queue.alproj", "migration.al", "migration.al"),
+    ] {
+        let before = fs::read(t.0.join(input)).unwrap();
+        let v = t.json(&["apply", "work_queue", edited, "--base", SEED_HASH, "--dry-run",
+            "--migrate", "migration.al", "--emit-patch", output], 3);
+        assert_eq!(v["error"]["code"], "E_IO");
+        assert_eq!(v["error"]["details"]["path"], output);
+        assert_eq!(v["error"]["details"]["input"], input);
+        assert_eq!(fs::read(t.0.join(input)).unwrap(), before);
+    }
+
+    t.write("review.al", "// previous independent output\n");
+    let expected = t.diff(&["seed.al", "edited/queue.alproj"], 0);
+    t.json(&["apply", "work_queue", "edited/queue.alproj", "--base", SEED_HASH,
+        "--dry-run", "--migrate", "migration.al", "--emit-patch", "review.al"], 0);
+    assert_eq!(fs::read_to_string(t.0.join("review.al")).unwrap(), expected["text"].as_str().unwrap());
 }

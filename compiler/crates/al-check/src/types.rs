@@ -201,7 +201,7 @@ pub(crate) fn array_len(n: &IntegerLiteral) -> Result<u32, ArrayCountError> {
 }
 
 pub(crate) fn dummy_span() -> Span {
-    Span { file: String::new(), start: 0, end: 0, line: 1, col: 1, end_line: 1, end_col: 1 }
+    Span { file: Default::default(), start: 0, end: 0, line: 1, col: 1, end_line: 1, end_col: 1 }
 }
 
 fn node<T>(kind: T) -> Node<T> {
