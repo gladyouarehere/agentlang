@@ -6,9 +6,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 ## Active tickets
 
-| Ticket | Status | Priority | Type | Title | Claim |
-| --- | --- | --- | --- | --- | --- |
-| [tk-b2da4a](.tickets/tk-b2da4a.md) | open | high | task | Qualify one integrated v0.5.0 handoff candidate or record no-go |  |
+No active tickets.
 
 ## Closed tickets
 
@@ -121,6 +119,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-9d3d84](.tickets/tk-9d3d84.md) | done | high | task | Expose offline prepare with exact verify or submit params |  |
 | [tk-ac2246](.tickets/tk-ac2246.md) | done | high | task | Prove prepared params with two principals and publish the operator/agent runbook |  |
 | [tk-aeb065](.tickets/tk-aeb065.md) | done | high | task | Validate one saved managed source against a pristine authoring base |  |
+| [tk-b2da4a](.tickets/tk-b2da4a.md) | done | high | task | Qualify one integrated v0.5.0 handoff candidate or record no-go |  |
 | [tk-849a13](.tickets/tk-849a13.md) | done | high | task | Run the corrected resize recovery proof under two real UIDs on both hosts |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
