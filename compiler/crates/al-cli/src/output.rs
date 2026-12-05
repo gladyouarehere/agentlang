@@ -279,7 +279,10 @@ pub fn render_diagnostic(d: &Diagnostic, source: Option<&String>) -> String {
         let width = if d.span.end_line == d.span.line { d.span.end_col.saturating_sub(d.span.col).max(1) } else {
             line.chars().count().saturating_sub(d.span.col - 1).max(1)
         };
-        out.push_str(&format!("{pad} |\n{number} | {line}\n{pad} | {}{}\n", " ".repeat(d.span.col.saturating_sub(1)), "^".repeat(width)));
+        // Tabs before the span are kept so the carets line up in any terminal.
+        let indent: String = line.chars().chain(std::iter::repeat(' ')).take(d.span.col.saturating_sub(1))
+            .map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
+        out.push_str(&format!("{pad} |\n{number} | {line}\n{pad} | {indent}{}\n", "^".repeat(width)));
     }
     for fix in &d.fixes {
         let file = if fix.span.file == d.span.file { "" } else { &fix.span.file };
@@ -294,6 +297,22 @@ mod tests {
     use super::*;
 
     fn raw(text: &str) -> Box<RawValue> { RawValue::from_string(text.into()).unwrap() }
+
+    fn diagnostic(file: &str, line: usize, col: usize, end_col: usize) -> Diagnostic {
+        let span = al_syntax::Span { file: file.into(), start: 0, end: 0, line, col, end_line: line, end_col };
+        Diagnostic { code: "E_TYPE_MISMATCH", severity: Severity::Error, message: "Expected str, found i64".into(), span,
+            details: json!({"expected": "str", "found": "i64"}), fixes: vec![] }
+    }
+
+    #[test]
+    fn human_diagnostic_shows_path_line_excerpt_and_cause() {
+        let source = "// greeting\nfn greet() caps [stdout] -> void {\n\tprintln(7);\n}\n".to_string();
+        let text = render_diagnostic(&diagnostic("lib/greet.al", 3, 10, 11), Some(&source));
+        assert_eq!(text, "error[E_TYPE_MISMATCH]: Expected str, found i64\n  --> lib/greet.al:3:10\n  |\n3 | \tprintln(7);\n  | \t        ^\n");
+        // Without the source text the location is still printed; a line past the end has no excerpt.
+        assert_eq!(render_diagnostic(&diagnostic("x.al", 9, 1, 2), Some(&source)), "error[E_TYPE_MISMATCH]: Expected str, found i64\n  --> x.al:9:1\n");
+        assert_eq!(render_diagnostic(&diagnostic("x.al", 1, 1, 2), None), "error[E_TYPE_MISMATCH]: Expected str, found i64\n  --> x.al:1:1\n");
+    }
 
     #[test]
     fn pretty_raw_matches_serde_layout_and_keeps_member_order() {

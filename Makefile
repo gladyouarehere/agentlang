@@ -3,6 +3,7 @@
 CARGO ?= cargo
 
 .PHONY: all build-compiler build-runtime test test-compiler test-runtime test-e2e asan bench clean
+.PHONY: install install-build uninstall
 all: build-compiler
 
 build-compiler: build-runtime
@@ -60,6 +61,20 @@ ifneq ($(wildcard bench/run.sh),)
 bench: all
 	./bench/run.sh $(BENCH_ARGS)
 endif
+
+# Local installation (packaging/linux/install.sh). PREFIX defaults to the user-owned ~/.local;
+# DESTDIR stages a package. Uninstall removes only the files the install wrote, while unchanged.
+PREFIX ?= $(HOME)/.local
+DESTDIR ?=
+
+install-build: build-runtime
+	cd compiler && $(CARGO) build --release --locked -p al-cli --bin agentlang
+
+install: install-build
+	DESTDIR='$(DESTDIR)' sh packaging/linux/install.sh install '$(PREFIX)'
+
+uninstall:
+	DESTDIR='$(DESTDIR)' sh packaging/linux/install.sh uninstall '$(PREFIX)'
 
 clean:
 	$(MAKE) -C runtime clean

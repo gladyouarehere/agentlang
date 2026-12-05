@@ -1431,8 +1431,10 @@ impl<'a> Body<'a> {
         let builtin = q.member.is_none() && BUILTINS.contains(&name.as_str());
         let callee = if builtin { None } else { self.model.functions.get(&name).cloned() };
         if !builtin && callee.is_none() {
-            self.report("E_UNKNOWN_NAME", &e.span, format!("Unknown function {name}"), json!({"name": name}));
-            for a in args { self.value(&a.value, None, OPERAND); }
+            // Point at the callee itself; a qualified name may contain trivia, so it keeps the call.
+            let span = if q.member.is_none() { head(&e.span, name.len()) } else { e.span.clone() };
+            self.report("E_UNKNOWN_NAME", &span, format!("Unknown function {name}"), json!({"name": name}));
+            self.failed_call_args(args);
             return Ty::Error;
         }
         let modes: Vec<Mode> = match &callee {
@@ -1440,9 +1442,10 @@ impl<'a> Body<'a> {
             None => builtin_modes(&name).to_vec(),
         };
         if modes.len() != args.len() {
-            self.report("E_ARG_COUNT", &e.span, format!("{name} takes {} arguments, found {}", modes.len(), args.len()),
+            let noun = if modes.len() == 1 { "argument" } else { "arguments" };
+            self.report("E_ARG_COUNT", &e.span, format!("{name} takes {} {noun}, found {}", modes.len(), args.len()),
                 json!({"function": name, "expected": modes.len(), "found": args.len()}));
-            for a in args { self.value(&a.value, None, OPERAND); }
+            self.failed_call_args(args);
             return callee.map_or(Ty::Error, |c| c.ret);
         }
         let starts: Vec<Span> = args.iter().enumerate().map(|(i, a)| e.part(i).cloned().unwrap_or_else(|| a.value.span.clone())).collect();
@@ -1518,6 +1521,17 @@ impl<'a> Body<'a> {
             }
         }
         ret
+    }
+
+    /// Checks the arguments of a call that is already reported (unknown callee or wrong count).
+    /// Their parameter types are unknown, so a string literal is not blamed on its own: the
+    /// call's diagnostic is the cause (DESIGN.md §8.4, one step to recovery).
+    fn failed_call_args(&mut self, args: &'a [Arg]) {
+        for a in args {
+            self.in_str = matches!(a.value.kind, ExprKind::String(_));
+            self.value(&a.value, None, OPERAND);
+            self.in_str = false;
+        }
     }
 
     fn mode_mismatch(&mut self, name: &str, i: usize, arg: &Arg, mode: Mode, start: &Span) {
@@ -1714,6 +1728,11 @@ fn between(from: &Span, to: &Span) -> Span {
 fn offset(span: &Span, chars: usize, len: usize) -> Span {
     Span { start: span.start + chars, end: span.start + chars + len, col: span.col + chars, end_line: span.line,
         end_col: span.col + chars + len, ..span.clone() }
+}
+
+/// The first `len` ASCII characters of a span, such as the callee name of a call.
+pub(crate) fn head(span: &Span, len: usize) -> Span {
+    Span { end: span.start + len, end_line: span.line, end_col: span.col + len, ..span.clone() }
 }
 
 /// The last `len` ASCII characters of a span, such as the field name of a projection.

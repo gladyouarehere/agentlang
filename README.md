@@ -28,6 +28,19 @@ The 1.0 target is a general-purpose Linux language. Write a command-line tool, a
 
 ---
 
+## Install
+
+From a checkout with Rust, a C17 compiler (gcc or clang) and Python 3, install the toolchain into a user-owned prefix and run a one-line program from anywhere:
+
+```sh
+make install                      # PREFIX=~/.local by default; PREFIX=DIR or DESTDIR=STAGE for packages
+export PATH="$HOME/.local/bin:$PATH"
+cd "$(mktemp -d)" && printf 'println("Hello, world!");\n' > hello.al && agentlang run hello.al
+make -C /path/to/agentlang uninstall   # removes only the files the install wrote, while unchanged
+```
+
+The layout and uninstall rules are in [DESIGN.md §10.6.1](DESIGN.md#1061-first-program-the-main-block-a61); `sh tests/e2e/linux-language/install.sh` verifies them.
+
 ## Quickstart
 
 Build the `build-compiler` Make target from a supported checkout. Run these blocks in order in the same shell from the repository root; the JSON extraction uses Python 3. The exercise uses a temporary store and a private socket directory so the name `counter` refers only to this demo.

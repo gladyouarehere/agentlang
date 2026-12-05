@@ -75,7 +75,7 @@ Each row names a representative oracle or the first external test that can obser
 | `E_APPLY_BASE_REQUIRED` | [Apply E2E](../e2e/apply/run.sh): edited file without base anchor → return live hash, do not apply |
 | `E_APPLY_MIGRATE_FILE` | [Apply E2E](../e2e/apply/run.sh): non-migration item in migration file → refuse apply |
 | `E_ARENA_ELEM_NOT_COPY` | [`check/fail/arena-owned-array-element.al`](check/fail/arena-owned-array-element.al) |
-| `E_ARG_COUNT` | [`check/fail/wrong-argument-count.al`](check/fail/wrong-argument-count.al) |
+| `E_ARG_COUNT` | [`check/fail/wrong-argument-count.al`](check/fail/wrong-argument-count.al), [`check/fail/println-argument-count.al`](check/fail/println-argument-count.al) (the literal arguments of the failed call add no `E_STR_NOT_STORABLE`) |
 | `E_ARG_MODE_MISMATCH` | [`check/fail/in-marker-for-inout.al`](check/fail/in-marker-for-inout.al), [`check/fail/in-marker-for-value.al`](check/fail/in-marker-for-value.al) |
 | `E_ARRAY_LEN_ZERO` | [`check/fail/zero-length-array.al`](check/fail/zero-length-array.al) |
 | `E_BAD_REQUEST` | [`patch/snapshot_none_positive_probation/expect.json`](patch/snapshot_none_positive_probation/expect.json) |
@@ -170,7 +170,7 @@ Each row names a representative oracle or the first external test that can obser
 | `E_TYPE_MISMATCH` | [`check/fail/arena-handle-element-mismatch.al`](check/fail/arena-handle-element-mismatch.al), [`check/fail/array-equality.al`](check/fail/array-equality.al), [`check/fail/move-of-copy-place.al`](check/fail/move-of-copy-place.al) |
 | `E_UNIT_STALE_BASE` | **External:** `runtime/tests/test_unit.c` (`tk-3398c4`). unit compiled for a previous generation → refused, no mutation |
 | `E_UNKNOWN_FIELD` | [`check/fail/unknown-literal-field.al`](check/fail/unknown-literal-field.al), [`check/fail/unknown-projected-field.al`](check/fail/unknown-projected-field.al) |
-| `E_UNKNOWN_NAME` | [`check/fail/unknown-function.al`](check/fail/unknown-function.al), [`check/fail/unknown-local.al`](check/fail/unknown-local.al) |
+| `E_UNKNOWN_NAME` | [`check/fail/unknown-function.al`](check/fail/unknown-function.al), [`check/fail/unknown-local.al`](check/fail/unknown-local.al), [`check/fail/println-misspelled.al`](check/fail/println-misspelled.al) (span is the callee name; no follow-on diagnostic for its arguments) |
 | `E_UNKNOWN_TYPE` | [`check/fail/unknown-field-type.al`](check/fail/unknown-field-type.al) |
 | `E_UNKNOWN_VARIANT` | [`check/fail/unknown-enum-variant.al`](check/fail/unknown-enum-variant.al) |
 | `E_USAGE` | **External:** al-cli command dispatch (`tk-be4cdb`). bad CLI arguments → usage error, exit 2 |
