@@ -7,3 +7,4 @@ pub mod managed_service;
 pub mod managed_wire;
 pub mod output;
 pub mod pipeline;
+pub mod project_input;
