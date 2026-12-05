@@ -27,7 +27,7 @@ import traceback
 CELL = "counter"
 TOOLS = ("bwrap", "cc", "nm", "objdump", "newuidmap", "unshare", "setpriv", "mount", "findmnt", "readelf")
 TRUSTED = ("agentlang", "agentlangd", "agentlang-build-job", "agentlang-build-worker")
-MARKER = "marker"
+MARKER = "boot-marker"
 
 
 class Failure(Exception):
@@ -120,17 +120,23 @@ def journal_observation(store):
     return observed
 
 
-def raw_journals(store):
-    """The exact NDJSON that survived, read-only by the operator (oracle evidence)."""
-    observed = {}
-    for name, path in (("cell", os.path.join(store, "cell", "journal.ndjson")),
-                       ("control", os.path.join(store, "control", "ledger.ndjson"))):
+def journal_text(store):
+    """The raw complete-prefix journals the independent oracle parses itself."""
+    captured = {}
+    for name, relative in (("cell", os.path.join("cell", "journal.ndjson")),
+                           ("control", os.path.join("control", "ledger.ndjson"))):
         try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                observed[name] = f.read()
+            with open(os.path.join(store, relative), "rb") as f:
+                captured[name] = f.read().decode("utf-8")
         except FileNotFoundError:
-            observed[name] = ""
-    return observed
+            captured[name] = ""
+    return captured
+
+
+def read_boot_id():
+    with open("/proc/sys/kernel/random/boot_id") as f:
+        return f.read().strip()
+
 
 
 def build_id(path):
@@ -159,7 +165,7 @@ def wait(args):
                 raise Failure(f"source share is not mounted at {args.src}")
             if not os.access(args.work, os.W_OK):
                 raise Failure(f"{args.work} is not writable by uid {os.getuid()}")
-            boot_id = open("/proc/sys/kernel/random/boot_id").read().strip()
+            boot_id = read_boot_id()
             marker_append(args.work, boot_id, "wait")
             print(json.dumps({"ok": True, "uid": os.getuid(), "boot_id": boot_id, **mount}, sort_keys=True))
             return 0
@@ -266,7 +272,7 @@ class RebootDemo:
 
     def evidence(self, role, head, source):
         d = self.demo
-        boot_id = open("/proc/sys/kernel/random/boot_id").read().strip()
+        boot_id = read_boot_id()
         stat = os.statvfs(d.store_fs)
         uids = {}
         for who in ("operator", "agent"):
@@ -312,7 +318,7 @@ class RebootDemo:
         if verified.get("added_caps"):
             raise Failure(f"verify requested caps: {verified}")
         checkpoint = self.call("operator", "checkpoint")
-        marker_append(self.demo.store_fs, open("/proc/sys/kernel/random/boot_id").read().strip(), "bootstrap")
+        marker_append(self.demo.store_fs, read_boot_id(), "bootstrap")
         observed = self.evidence("bootstrap", head, source)
         self.demo.stop_daemon()
         observed["verify_ir_hash"] = verified["ir_hash"]
@@ -353,25 +359,8 @@ class RebootDemo:
         sys.path.insert(0, os.path.join(self.src, "tests", "reboot"))
         import oracle
         self.exp = oracle.Expectations.load()
-        d = self.demo
-        d.cell = self.exp.cell
-        d.store = os.path.join(d.store_fs, self.exp.cell)
-        self.provision()
-        seed = os.path.join(d.op_dir, "seed.al")
-        tmp = seed + ".new"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(self.exp.source("seed"))
-        os.chmod(tmp, 0o400)
-        os.chown(tmp, *self.parse_ids(self.args.operator))
-        os.replace(tmp, seed)
-        d.seed = seed
-        return d
-
-    def observed(self, boot, op, reply, proposal=None):
-        item = {"boot": boot, "op": op, "reply": reply}
-        if proposal is not None:
-            item["proposal"] = proposal
-        return item
+        self.marker_setup()
+        return self.demo
 
     @staticmethod
     def outcome(envelope):
@@ -466,7 +455,7 @@ class RebootDemo:
         d = self.bind_fixtures()
         self.demo.probe_sandbox()
         self.demo.start_daemon(initial=True)
-        boot = open("/proc/sys/kernel/random/boot_id").read().strip()
+        boot = read_boot_id()
         observations = []
         head = self.call("agent", "inspect")
         source = self.call("agent", "source")
@@ -508,7 +497,7 @@ class RebootDemo:
                 observations.append(self.observed(boot, "inspect", self.call("agent", "inspect")))
                 observations.append(self.observed(boot, "checkpoint",
                                                   self.call("operator", "checkpoint")))
-        result = self.boot_facts(boot, observations, raw_journals(d.store))
+        result = self.boot_facts(boot, observations, journal_text(d.store))
         if hold:
             print(json.dumps({"ok": True, "result": result}, sort_keys=True), flush=True)
             while True:
@@ -518,7 +507,7 @@ class RebootDemo:
     def reopen_unclean(self, case):
         """One reopen boot: capture the surviving prefix first, then query before mutating."""
         d = self.bind_fixtures()
-        prior = raw_journals(d.store)
+        prior = journal_text(d.store)
         self.demo.probe_sandbox()
         root = self.root_commit(prior["cell"])
         repair_id = self.exp.proposal_id("repair", root["seq"], root["ir_hash"],
@@ -530,7 +519,7 @@ class RebootDemo:
         unsent_id = self.exp.proposal_id("unsent", root["seq"], root["ir_hash"],
                                          root["state_type_hash"])
         self.demo.start_daemon(initial=False)
-        boot = open("/proc/sys/kernel/random/boot_id").read().strip()
+        boot = read_boot_id()
         observations = []
         head = self.call("agent", "inspect")
         observations += [self.observed(boot, "inspect", head),
@@ -550,7 +539,7 @@ class RebootDemo:
                 raise Failure(f"proposal {role} query returned nothing: {err[-400:]}")
             observations.append(self.observed(boot, "proposal", reply, role))
         self.demo.stop_daemon()
-        result = self.boot_facts(boot, observations, raw_journals(d.store))
+        result = self.boot_facts(boot, observations, journal_text(d.store))
         result["prior"] = prior
         return result
 
@@ -580,6 +569,114 @@ class RebootDemo:
             if row.get("type") == "commit" and row.get("note") == note:
                 return row
         return None
+    # --- the orderly cold-restart scenario (tests/reboot/clean.py) ----------------------
+
+    def fixture_path(self, name):
+        return os.path.join(self.src, "tests", "reboot", "fixtures", name)
+
+    def fixture_doc(self):
+        with open(self.fixture_path("expectations.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def marker_setup(self):
+        """Provision without the demo's tmpfs and select the marker cell fixtures."""
+        self.provision()
+        d = self.demo
+        d.cell = "marker"
+        d.store = os.path.join(d.store_fs, d.cell)
+        d.seed = os.path.join(d.op_dir, "seed.al")
+        self._install(self.fixture_path("seed.al"), d.seed, 0o400)
+
+    def patch_source(self, name, base_ir, state_hash):
+        with open(self.fixture_path(name), encoding="utf-8") as f:
+            text = f.read()
+        text = text.replace("{{ir_hash}}", base_ir) \
+                   .replace("{{type_hash:MarkState}}", state_hash)
+        if "{{" in text:
+            raise Failure(f"unbound placeholder in {name}")
+        return text
+
+    def observed(self, boot, op, reply, role=None, decision=None):
+        item = {"boot": boot, "op": op, "reply": reply}
+        if role is not None:
+            item["proposal"] = role
+        if decision is not None:
+            item["decision"] = decision
+        return item
+
+    def clean_seed(self):
+        """Seed once, submit the checked repair and capability edit, checkpoint, stop."""
+        self.marker_setup()
+        doc = self.fixture_doc()
+        d = self.demo
+        self.demo.probe_sandbox()
+        self.demo.start_daemon(initial=True)
+        boot = read_boot_id()
+        observed = []
+        head = self.call("agent", "inspect")
+        source = self.call("agent", "source")
+        observed += [self.observed(boot, "inspect", head),
+                     self.observed(boot, "source", source),
+                     self.observed(boot, "state", self.call("agent", "state"))]
+        if head.get("status") != "ready" or head.get("commit_id") is None:
+            raise Failure(f"the seed did not reach a ready head: {head}")
+        if head.get("granted") != doc["seed"]["grants"]:
+            raise Failure(f"the seed started with grants {head.get('granted')}")
+        repair = {"base_commit": head["commit_id"], "base_ir_hash": source["ir_hash"],
+                  "source": self.patch_source("repair.al", source["ir_hash"], head["state_type_hash"])}
+        observed.append(self.observed(boot, "verify", self.call("agent", "verify", repair), "repair"))
+        receipt = self.call("agent", "submit", dict(repair, nonce=doc["nonces"]["repair"]))
+        observed.append(self.observed(boot, "submit", receipt, "repair"))
+        repair_head = self.call("agent", "inspect")
+        repair_source = self.call("agent", "source")
+        observed += [self.observed(boot, "inspect", repair_head),
+                     self.observed(boot, "state", self.call("agent", "state"))]
+        capability = {"base_commit": repair_head["commit_id"], "base_ir_hash": repair_source["ir_hash"],
+                      "source": self.patch_source("log.al", repair_source["ir_hash"],
+                                                  repair_head["state_type_hash"])}
+        observed.append(self.observed(boot, "verify", self.call("agent", "verify", capability),
+                                      "capability"))
+        pending = self.call("agent", "submit", dict(capability, nonce=doc["nonces"]["capability"]))
+        observed.append(self.observed(boot, "submit", pending, "capability"))
+        observed.append(self.observed(boot, "inspect", self.call("agent", "inspect")))
+        approved = self.call("operator", "approve", {"proposal_id": pending["proposal_id"]})
+        observed.append(self.observed(boot, "decision", approved, "capability", "approved"))
+        observed.append(self.observed(boot, "proposal", self.call(
+            "agent", "proposal", {"proposal_id": pending["proposal_id"]}), "capability"))
+        checkpoint = self.call("operator", "checkpoint")
+        observed.append(self.observed(boot, "checkpoint", checkpoint))
+        head = self.call("agent", "inspect")
+        observed += [self.observed(boot, "inspect", head),
+                     self.observed(boot, "state", self.call("agent", "state"))]
+        evidence = self.evidence("seed", head, source)
+        marker_append(d.store_fs, boot, "clean-seed")
+        self.demo.stop_daemon()
+        return {"evidence": evidence, "observations": observed,
+                "journals": journal_text(d.store), "checkpoint": checkpoint}
+
+    def clean_reopen(self, expect):
+        """Reopen the same store without --initial and look receipts up read-only."""
+        self.marker_setup()
+        d = self.demo
+        self.demo.probe_sandbox()
+        self.demo.start_daemon(initial=False)
+        boot = read_boot_id()
+        head = self.call("agent", "inspect")
+        source = self.call("agent", "source")
+        observed = [self.observed(boot, "inspect", head),
+                    self.observed(boot, "source", source),
+                    self.observed(boot, "state", self.call("agent", "state"))]
+        for role in ("repair", "capability"):
+            pid = (expect or {}).get(role + "_id")
+            if not pid:
+                raise Failure(f"the controller did not supply the {role} proposal id")
+            observed.append(self.observed(boot, "proposal", self.call(
+                "agent", "proposal", {"proposal_id": pid}), role))
+        evidence = self.evidence("reopen", head, source)
+        marker_append(d.store_fs, boot, "clean-reopen")
+        self.demo.stop_daemon()
+        return {"evidence": evidence, "observations": observed,
+                "journals": journal_text(d.store)}
 
 
 def inside(argv):
@@ -591,7 +688,7 @@ def inside(argv):
     p.add_argument("--bin-dir", required=True)
     p.add_argument("--operator", required=True)
     p.add_argument("--agent", required=True)
-    p.add_argument("mode", choices=["bootstrap", "reopen", "unclean-seed", "unclean-reopen"])
+    p.add_argument("mode", choices=["bootstrap", "reopen", "clean-seed", "clean-reopen", "unclean-seed", "unclean-reopen"])
     p.add_argument("--expect-json", default="{}")
     p.add_argument("--hold", action="store_true")
     args = p.parse_args(argv)
@@ -602,6 +699,10 @@ def inside(argv):
             result = demo.bootstrap()
         elif args.mode == "reopen":
             result = demo.reopen(expect, args.hold)
+        elif args.mode == "clean-seed":
+            result = demo.clean_seed()
+        elif args.mode == "clean-reopen":
+            result = demo.clean_reopen(expect)
         elif args.mode == "unclean-seed":
             result = demo.seed_unclean(expect["case"], args.hold)
         else:
@@ -646,7 +747,7 @@ def main(argv=None):
     p.add_argument("--work", required=True)
     p.add_argument("--host", required=True)
     p.add_argument("--bin-dir", required=True)
-    p.add_argument("mode", choices=["bootstrap", "reopen", "unclean-seed", "unclean-reopen"])
+    p.add_argument("mode", choices=["bootstrap", "reopen", "clean-seed", "clean-reopen", "unclean-seed", "unclean-reopen"])
     p.add_argument("--expect-json", default="{}")
     p.add_argument("--hold", action="store_true")
     args = p.parse_args(argv)

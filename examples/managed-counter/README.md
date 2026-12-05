@@ -254,6 +254,29 @@ without `--initial`, and hand the agent its end. `launcher.py` (`start_daemon`) 
 Proposal IDs, receipts and approvals live in the store's control ledger, so the lookup works on
 the new channel; they are not credentials and mean nothing to another store.
 
+**Cold reopen on a disk-backed store.** The tmpfs above ends with the run. To survive the loss
+of the whole guest OS ([DESIGN.md §10.5](../../DESIGN.md#105-v06-disk-backed-cold-restart)),
+keep the same store directory on ext4 with flushes enabled and follow the seed-once rule:
+
+1. **Seed once.** With an empty store, start `agentlangd ... --initial FILE`. Submit patches and
+   approve capabilities through the normal endpoints; take an explicit operator `checkpoint` and
+   record its `path`, `bytes`, `tick` and each submit receipt outside the store.
+2. **Stop and boot anew.** Stop the daemon (`SIGTERM`) and power off the guest. In the new OS
+   instance mount the **same** ext4 filesystem (same UUID); never re-format or re-seed it.
+3. **Reopen without `--initial`.** Start `agentlangd --cell NAME --store DIR --runtime-dir DIR
+   --agent-fd FD` with a fresh socket pair. `--initial` on a nonempty store would replace the
+   recovered identity and user data, so it is only for the first boot. `inspect` reports the
+   recovered `commit_id`, `ir_hash`, `granted` and `restored_tick`; read `state` and `source`.
+4. **Look up, do not resend.** Query `managed proposal` with the recorded proposal IDs. A
+   committed receipt names the same `commit_id`/`generation` as before the reboot; a pending
+   receipt grants nothing until approved. A same-IR `migrate` appears once in the recovered
+   journal; a lost reply is not evidence that its commit is absent, so look up the ID on the
+   fresh channel before resubmitting the same nonce.
+
+[`tests/reboot/README.md`](../../tests/reboot/README.md) provides the pinned QEMU ext4 guest
+that exercises this with two distinct unprivileged UIDs, and
+[`tests/reboot/clean.py`](../../tests/reboot/clean.py) runs this exact sequence.
+
 **Limits.** All are service limits, not machine-wide guarantees:
 
 | Limit | Value | When exceeded |
