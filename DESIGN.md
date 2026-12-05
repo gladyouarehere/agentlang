@@ -1,6 +1,6 @@
 # `agentlang` — Architecture, Language Design & Constitution
 
-> **Status:** Authoritative design canon, revision 2. v0.1 qualified the trusted standalone prototype; v0.2.0 qualified one supervised cell; v0.3.0 qualified reproducible multi-file programs and offline patch authoring; v0.4.0 qualified [fixed-array extents](#103-v04-fixed-array-extents); v0.5.0 qualified the [exact-base managed handoff](#104-v05-exact-base-managed-handoff) on the same x86-64 Linux/glibc profile; v0.6.0 qualified [disk-backed cold restart](#105-v06-disk-backed-cold-restart) for one recorded QEMU guest, ext4 and virtual-disk combination. [Tested revisions, platform and limits](tests/verification/README.md). No later release is assigned (§10.2). Qualification attaches to a tested revision.
+> **Status:** Authoritative design canon, revision 2. v0.1 qualified the trusted standalone prototype; v0.2.0 qualified one supervised cell; v0.3.0 qualified reproducible multi-file programs and offline patch authoring; v0.4.0 qualified [fixed-array extents](#103-v04-fixed-array-extents); v0.5.0 qualified the [exact-base managed handoff](#104-v05-exact-base-managed-handoff) on the same x86-64 Linux/glibc profile; v0.6.0 qualified [disk-backed cold restart](#105-v06-disk-backed-cold-restart) for one recorded QEMU guest, ext4 and virtual-disk combination. [Tested revisions, platform and limits](tests/verification/README.md). The active assignment is the Linux language 1.0 queue (§10.6). Qualification attaches to a tested revision.
 > **Role of this document:** Single Source of Truth. Every language feature, compiler pass, runtime mechanism, ABI field, and future proposal MUST be evaluated against the principles and admission rubric in this document before implementation.
 > **Revision 2** is the result of a full design review. Section 11 lists every amendment, why it was made, and which ones were checked by experiment.
 
@@ -17,7 +17,7 @@
 7. [Runtime Architecture, Quiescent Swap, Faults & Rollback](#7-runtime-architecture-quiescent-swap-faults--rollback)
 8. [Agent Control Plane, Wire Protocol, Trust Model & Diagnostics](#8-agent-control-plane-wire-protocol-trust-model--diagnostics)
 9. [Implementation Stack & Repository Layout](#9-implementation-stack--repository-layout)
-10. [Long-Term Roadmap (User-Space to Agentic Operating System)](#10-long-term-roadmap-user-space-to-agentic-operating-system)
+10. [Linux language roadmap](#10-linux-language-roadmap)
 11. [Amendment Log (Revision 2)](#11-amendment-log-revision-2)
 
 ---
@@ -39,14 +39,9 @@ Because of this split, software engineers and AI agents are forced into a false 
   - *Strength:* Static memory and type safety, zero-cost abstractions, no GC pauses, bare-metal capability.
   - *Weakness:* Once compiled, the program is a **frozen brick**. Live evolution is reduced to fragile `dlopen` hacks where a shifted struct field, ABI drift, dangling pointer, or renamed symbol causes memory corruption.
 
-### Why AI Agents Change the Target
+### Who writes programs
 
-Traditional languages were designed around **human cognitive bottlenecks**: plain text files, syntactic sugar, line-oriented diffs, implicit coercions, minimal verbosity. Humans dislike writing explicit capability signatures and typed state-migration hooks.
-
-**AI coding agents are the opposite:**
-- Agents operate continuously on **living systems** — inspecting live state, diagnosing failures, synthesizing surgical patches.
-- Agents *thrive* on **explicit, machine-checkable contracts** (strict types, explicit capabilities, content hashes, exact layout schemas, structured JSON errors).
-- Humans still need visibility, which is served by **lossless rendered views** generated from the canonical typed representation.
+A Linux developer should be able to install the tools, open a text editor, run a small program and change a running application. A person working at a terminal and a tool using structured diagnostics share the same compiler, verifier and live-edit semantics. Common operations need short source forms, precise errors and useful defaults. The canonical program still records the types, effects and layouts needed to verify it.
 
 ### The Core Thesis of `agentlang`
 
@@ -70,16 +65,11 @@ The measure of success is the Common Lisp experience, without its costs. Every r
 | Save the image | Durable generation store + state checkpoint | §7.8 |
 | Undo | `rollback`; automatic on failed probation | §7.6 |
 
-### North Star: An Agentic Operating System
+### The 1.0 product
 
-The long-term goal is a system in which the compositor, shell, services, drivers and eventually kernel subsystems are cells, so an agent can change *anything* the user asks for while the system keeps running. This fixes four requirements that shape v0.1:
+Build a general-purpose Linux programming language with the reach and interactive workflow of Common Lisp and predictable native execution without a tracing collector. The first user is the owner of the local program. They should be able to start with one line, grow a program across files, inspect it while it runs, and change its behavior and data in place. A playable game and a server serving real clients are release tests (§10.6).
 
-1. **The agent is not trusted; the verifier and the capability grants are.** A prompt-injected or simply wrong agent must not be able to break memory safety or acquire authority the user did not grant (§8.5).
-2. **Evolution must be durable.** A patch that disappears at the next reboot is a demo, not a system (§7.8).
-3. **Everything must be inspectable at agent scale.** An agent cannot read a 50 MB state dump; inspection must be addressable and paginated (§8.2).
-4. **A fault must never end the conversation.** After any failure the process stays up, explains exactly what happened, and accepts a fix (§7.4–7.5).
-
-The first milestone (**Prototype v0.1**) proves the architecture in **user-space**. The runtime is tiny, zero-dependency, and avoids every mechanism that does not exist on bare metal (no reliance on POSIX signals for correctness, no dynamic symbol resolution for cell code beyond a fixed handful of compiler-emitted helpers, §6), so the same design scales to multi-cell systems and to a future freestanding kernel seed.
+The standalone verifier, capability checks, traps, state migrations and rollback support that workflow today. A separate agent identity, approval ledger and supervised build are deployment options with existing contracts (§8.5.1). Further work on those systems, freestanding kernels and desktop infrastructure is deferred beyond 1.0. Windows and macOS are possible later ports. Linux application needs set the order through 1.0.
 
 ---
 
@@ -124,6 +114,8 @@ The first milestone (**Prototype v0.1**) proves the architecture in **user-space
 - **Exceptions / stack unwinding in the language.** Recoverable conditions are values (`Option`); unrecoverable ones are traps.
 
 ### 2.3 Feature Admission Rubric (Gate for Every Future Feature)
+
+For a 1.0 change, name the Linux program it enables or improves and the observable difference for its author. A compiler, runtime, diagnostic or performance change can qualify by demonstrating that difference on an existing program. Each implementation commit must advance one such outcome.
 
 A single **"No"** means the feature must be redesigned or rejected:
 
@@ -1341,7 +1333,7 @@ agentlang/
 
 ---
 
-## 10. Long-Term Roadmap (User-Space to Agentic Operating System)
+## 10. Linux language roadmap
 
 | Milestone | Scope | Key Unlock |
 |-----------|-------|------------|
@@ -1351,10 +1343,10 @@ agentlang/
 | **v0.4 — Fixed-array extents** *(qualified baseline)* | Read the extent of an array place and inherit it in a repeat initializer (§10.3). No general constants, array views or runtime resize. [Release evidence and limits](tests/verification/README.md#v040-release--qualified); [completed queue](README.md#v04-implementation-queue). | Grow the live FIFO by editing one declared extent; migrate a wrapped queue using its **old** extent. |
 | **v0.5 — Exact-base managed handoff** *(qualified baseline)* | Local preparation of existing verify/submit params from one saved `source` reply, a pristine program and its edited copy (§10.4). [Release evidence and limits](tests/verification/README.md#v050-release--qualified); [completed queue](README.md#v05-implementation-queue). | Detect a stale authoring workspace before it can silently revert an unrelated change; preserve the exact commit number without hand-assembling JSON. |
 | **v0.6 — Disk-backed cold restart** *(qualified baseline)* | Reopen one managed cell on its original ext4 disk after orderly shutdown and after loss of the Linux guest (§10.5). [Release evidence and limits](tests/verification/README.md#v060-release--qualified); [completed queue](README.md#v06-implementation-queue). | Establish which acknowledged state and decisions survive beyond the lifetime of an OS instance. |
-| **Unscheduled — language growth or a faster backend** | Data-carrying variants and an alternate backend remain separate proposals with different admission tests (§10.2). | Require evidence from a program or an equivalent verified backend, not a calendar milestone. |
+| **1.0 — General-purpose Linux language** *(active development target)* | Local tools, libraries, interactive development, server and game, application-level Lisp parity and measured native performance (§10.6). | An ordinary user can install, write and live-edit their own applications. |
 | **Long-term research — proof-carrying patches and a freestanding runtime** *(no release assigned)* | Verifiable patch certificates, a small verifier, and an isolated runtime/driver experiment on QEMU. | Investigate an agent-evolvable kernel without making it a prerequisite for using the language in user space. |
 
-**Unscheduled ideas, not a release queue.** The [supervisor sketch](.tickets/tk-92844c.md) is superseded by §8.5.1. The other nine sketches remain available for future admission, not promised by v0.2 or assigned to another version: [multi-cell and atomic patch sets](.tickets/tk-549aab.md), [native providers and desktop I/O](.tickets/tk-955a52.md), [payload enums](.tickets/tk-ef6eae.md), [collections and slices](.tickets/tk-8ac186.md), [modules, generics and closures](.tickets/tk-19b2b0.md), [record/replay and shadow probation](.tickets/tk-f05561.md), [MCP](.tickets/tk-60de4e.md), [object caching](.tickets/tk-0355a2.md), [host self-upgrade](.tickets/tk-c10e10.md). Only an admitted amendment and dependent implementation tickets schedule an idea. A roadmap direction is not an instruction to claim work.
+**Unscheduled ideas, not a release queue.** The [supervisor sketch](.tickets/tk-92844c.md) is superseded by §8.5.1. These historical sketches supply background. §10.6 admits specific Linux application outcomes from a subset of them: [multi-cell and atomic patch sets](.tickets/tk-549aab.md), [native providers and desktop I/O](.tickets/tk-955a52.md), [payload enums](.tickets/tk-ef6eae.md), [collections and slices](.tickets/tk-8ac186.md), [modules, generics and closures](.tickets/tk-19b2b0.md), [record/replay and shadow probation](.tickets/tk-f05561.md), [MCP](.tickets/tk-60de4e.md), [object caching](.tickets/tk-0355a2.md), [host self-upgrade](.tickets/tk-c10e10.md). Only an admitted amendment and dependent implementation tickets schedule an idea. A roadmap direction is not an instruction to claim work.
 
 ### 10.1 v0.3: Reproducible multi-file programs
 
@@ -1390,7 +1382,7 @@ When editing a separate project, first compare the **pristine** project's checke
 
 ### 10.2 Choosing what follows
 
-- **Language candidate: data-carrying enum variants.** Bring a program where a payloadless tag plus independent fields permits invalid states. Before admission, specify exhaustiveness, `Copy`/`Owned` and borrow behavior, tag/payload layout and hashing, reflection, migration of active variants and checkpoint round trips. Splitting declarations across files is not an implicit admission of modules, generics or closures.
+- **Linux 1.0 selection: data-carrying enum variants.** The Linux I/O and parser workloads need typed success and error payloads. Specify exhaustiveness, `Copy`/`Owned` and borrow behavior, tag/payload layout and hashing, reflection, migration of active variants and checkpoint round trips. Splitting declarations across files is not an implicit admission of modules, generics or closures.
 - **Backend candidate: faster verified builds.** The [qualified v0.2 latency run](tests/verification/README.md#cold-managed-patch-latency) measured 117.13 ms median agent round trip and 103.09 ms median confined verify/build on its 1 MiB case. These are different intervals, not a forecast. Before selecting Cranelift or a cache, repeat the workload on a common revision and compare against C17. An alternate backend must first demonstrate one target with equivalent traps, safepoints/stack bounds, layouts, artifact identity and isolated loading/restore. A second architecture needs its own ABI/profile and qualification. W^X, replacing `cc`, and end-to-end **<15 ms** are research goals, not v0.3 acceptance criteria.
 - **Beyond one cell.** A second cell is not just another source file. Require a concrete need for communication, durable mailbox state and failure-atomic patch sets before scheduling multi-cell work. Keep the existing constraints below and the archived sketches; none is a release assignment.
 
@@ -1431,6 +1423,24 @@ When editing a separate project, first compare the **pristine** project's checke
 The controller retains the acknowledged checkpoint, exact proposal params and observed receipts outside the guest. Reopen without `--initial`, with a fresh agent channel. Compare `source`, `inspect`, typed state, grants, proposal status and the host journal's parent/commit with an independent oracle. Acknowledged commits and decisions survive; an acknowledged pending proposal grants nothing. A same-IR repair whose reply was lost but whose commit was published appears **once**, even after another reopen. Look up before resubmitting. For an unconfirmed write, only the surviving valid journal prefix decides (§§7.8, 8.5.1); neither silence nor `HEAD` proves an outcome. State is recovered from the applicable checkpoint/lineage, not from uncheckpointed ticks.
 
 **Admission (§2.3).** This qualifies existing semantics: no new allocations, borrows, update point, IR, ABI, wire method, privilege, trap or disk format. Keep the existing structured failures and deterministic recovery. QEMU is test equipment, not a runtime dependency. A pass establishes recovery only for the recorded guest/filesystem/virtual-disk combination, **not** physical power-loss durability, a new libc, a freestanding kernel or general production readiness. An unavailable or failed gate is no-go. [Completed queue](README.md#v06-implementation-queue); [release evidence](tests/verification/README.md#v060-release--qualified).
+
+### 10.6 Linux language 1.0 acceptance
+
+The table defines release outcomes. The [implementation queue](README.md#linux-language-10-implementation-queue) breaks them into dependent tasks. v0.1–v0.6 describe the delivered baseline. New surface forms, platform imports and value layouts below are planned work. Specify their exact semantics, canonical representation, migration, effect grants, failures and conformance cases alongside their implementation under §2.3. Amend §11 explicitly for changes to a prior contract.
+
+| Workload | What must work on the supported x86-64 Linux/glibc profile |
+|---|---|
+| First program | Install into a user-owned prefix. In a fresh directory, a file containing only `println("Hello, world!");` runs with `agentlang run hello.al`, prints exactly one line and exits successfully. The author supplies no state type, tick function, project file, daemon setup or managed credentials. A local launch grants the program's declared console output through a documented default. Canonical lowering records the effect. Existing explicit cells retain their lifecycle. In JSON mode stdout carries exactly one CLI envelope (§8.3). |
+| Everyday tools | Build a command-line word counter using arguments, stdin, files, directories, stdout, stderr and process exit status. Accept real UTF-8 and binary input, return recoverable I/O errors as values, and run child processes. Store, inspect and migrate text, byte buffers, sequences, maps and variants. Build and reuse local libraries across projects and distribute an application outside its checkout. |
+| Interactive programming | From one terminal session, inspect state, evaluate an expression, change a function, migrate stored data, diagnose a failed edit and continue. Source locations point into the author's files. Packages, generic algorithms, symbolic callables and owned captures must participate in verification and live changes. |
+| Live server | Write request parsing, handlers and application state in agentlang. Serve simultaneous loopback TCP clients, including partial I/O and a slow peer. Change the handler, then the state schema, under traffic. Keep PID, listener, an established connection and request count. A rejected edit leaves the prior service answering. |
+| Live game | Open a real Linux window. Use input, timing, graphics and sound providers, with update, collision, scoring and drawing logic in agentlang. Play, change a rule and migrate state in the running process. Preserve the window, player and score. Test frame behavior on recorded input and show an interactive playthrough. |
+| Common Lisp application reach | Use runnable Linux Common Lisp programs as references. Cover list/symbol processing, exact numbers, reusable higher-order functions, extensible dispatch, structured metaprogramming, libraries, native integration, interactive recovery and live redefinition as well as the applications above. For each program, publish its agentlang counterpart and compare observable results. Any demonstrated Linux Lisp workload without an adequate counterpart is a release blocker. The corpus grows with counterexamples. This is application and development capability parity; source compatibility with Lisp and a tracing collector are outside the contract. |
+| Speed and distribution | Publish reproducible workloads and numeric budgets before tuning. Measure steady execution, tail frame and request times, memory, startup and edit-to-visible-effect separately. Compare equivalent results with native and SBCL controls on the same recorded machine. Release evidence includes budget results, clean installation, runnable examples and measured limitations. |
+
+The core runtime retains its zero-dependency C17 contract. Linux adapters may use system libraries in separately built providers. All external effects pass through declared imports. Native resources stay in the host behind typed handles. Define handle lifetime for close, swap, failed migration, rollback and restart. File writes, sent bytes and displayed frames have observable effects that a memory rollback cannot retract. Keep blocking waits outside cell activations so an idle server or game can accept an edit.
+
+The first ready task delivers the one-line program. Each later ticket must name a runnable example or comparison, the files it owns and a verification command. A new platform, approval service or VM recovery experiment cannot displace these outcomes. A 1.0 release requires the final qualification ticket, including closure of demonstrated Lisp gaps and the performance budgets.
 
 ### Constraints retained for future multi-cell and desktop designs
 
@@ -1506,3 +1516,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A56 | Require unique decoded object names for typed `call` inputs (§8.7). | Choosing the last duplicate silently gives an entry a different value. Existing `E_CALL_ARG` rejects the ambiguity before dispatch. |
 | A57 | Clarify the verified-to-submitted handoff and read-only receipt lookup (§10.4). | A project can change between CLI invocations; even matching candidate hashes do not identify a same-source repair. Reconciliation must not unintentionally dispatch an unseen proposal. |
 | A58 | Admit disk-backed guest cold-restart qualification only (§10.5). | The published process-restart tests retain a tmpfs; they cannot establish recovery after loss of the guest kernel. No durability or platform guarantee is widened before the gate passes. |
+| A59 | Set the 1.0 product and active queue to a general-purpose, live-editable Linux language (§§1, 2.3, 10.6). Admit the application outcomes, short local program form, library and optional provider work, Common Lisp comparison and performance gates. | v0.6 qualified managed disk recovery while a local program still lacked storable text, file access and network I/O. Application capability now determines release order. |

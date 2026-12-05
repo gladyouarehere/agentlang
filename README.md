@@ -4,14 +4,14 @@
 
 `agentlang` closes the 50-year split between **live-evolvable runtimes** (Common Lisp/SBCL, Smalltalk, Erlang) and **statically verified native systems languages** (Rust, C, Zig). Instead of compiling source code into a frozen, opaque binary, `agentlang` compiles programs into **self-describing living cells**: an AI agent (or a human) can connect to the running process, read its source, evaluate expressions against its state, patch its code, migrate its data layout, and roll back — with no garbage collector, and with every change verified before it runs.
 
-The long-term goal is an **agentic operating system**: one in which the compositor, the desktop, system services, and eventually kernel subsystems are living cells, so that "change my system so that …" is a verified live patch rather than a script that edits configuration files and restarts things.
+The 1.0 target is a general-purpose Linux language. Write a command-line tool, a server and a playable game in agentlang, then change the running server or game while its state survives. [Acceptance criteria](DESIGN.md#106-linux-language-10-acceptance).
 
 > **Status:** v0.2.0 was qualified for **one supervised cell** on the [recorded x86-64 Linux/glibc revision and profile](tests/verification/README.md). A separate agent UID can read and submit source; only the operator can grant capabilities. Start with the [managed counter](examples/managed-counter/).
 > The standalone interface still accepts **trusted native clients**. It is not a fallback for a managed agent.
 > **v0.3.0** adds [multi-file projects](examples/work-queue/) for one cell: `pack` reproduces the single-file program and `diff` derives an ordinary source patch offline, qualified on the [same profile](tests/verification/README.md#v030-release--qualified). The [v0.3 post-release audit](tests/verification/README.md#v03-post-release-audit) is separate from that release decision.
 > **v0.4.0** makes an array declaration its [only capacity literal](examples/work-queue/README.md#one-capacity-literal-with-extents): `p.len` reads a fixed-array place and `[e; _]` takes its count from the expected type, so the live FIFO grows from four to eight slots by editing one line plus its migration. [Qualified on the same profile](tests/verification/README.md#v040-release--qualified).
 > **v0.5.0** adds offline [`agentlang prepare`](examples/work-queue/README.md#prepared-handoff-agentlang-prepare): from one saved `source` reply and the unedited project copy it refuses a stale workspace and prints the exact managed `verify` or `submit` params, commit number included. [Qualified revision and platform](tests/verification/README.md#v050-release--qualified); [post-release fixes](tests/verification/README.md#v05-post-release-audit).
-> **v0.6.0** reopens the managed store on its original ext4 disk after an orderly guest shutdown and after an external stop of the whole Linux guest: acknowledged commits, operator approvals and checkpoints survive, a pending proposal grants nothing, and a repair whose reply was lost appears once. No new language feature, wire method or disk format. [Qualified for one recorded QEMU guest, ext4 and virtual-disk combination](tests/verification/README.md#v060-release--qualified), not physical power loss. No later release is assigned yet.
+> **v0.6.0** reopens the managed store on its original ext4 disk after an orderly guest shutdown and after an external stop of the whole Linux guest: acknowledged commits, operator approvals and checkpoints survive, a pending proposal grants nothing, and a repair whose reply was lost appears once. No new language feature, wire method or disk format. [Qualified for one recorded QEMU guest, ext4 and virtual-disk combination](tests/verification/README.md#v060-release--qualified), not physical power loss. The active assignment is Linux language 1.0.
 
 ---
 
@@ -167,6 +167,23 @@ and the operator's is `agentlang --json operator --socket "$RUNTIME/operator.soc
 
 ---
 
+## Linux language 1.0 implementation queue
+
+Start with [the one-line program](.tickets/tk-d2b234.md). After it lands, independent language and tooling tasks become available. Use the actual dependency graph to choose work:
+
+```sh
+agenticket list --available --type task --tag linux-1.0 --json
+```
+
+| Milestone | Executable acceptance |
+|---|---|
+| Local programming | [Install](.tickets/tk-e51804.md), [write a word counter](.tickets/tk-990623.md) and [edit interactively](.tickets/tk-0d4ad9.md). |
+| Applications | [Serve requests while changing the handler](.tickets/tk-dd9165.md) and [change a playable game without resetting it](.tickets/tk-544f6c.md). |
+| General-purpose reach | [Port Linux Common Lisp workloads](.tickets/tk-89bcd8.md), including newly reported gaps. |
+| Release | [Measure application performance](.tickets/tk-11ee88.md), [meet the budgets](.tickets/tk-01c8e4.md) and [qualify the installable language](.tickets/tk-64cf92.md). |
+
+All tasks and their acceptance criteria are in the [ticket index](TICKETS.md). The following queues record earlier releases.
+
 ## v0.6 implementation queue
 
 **Goal:** recover an acknowledged patch, approval and checkpoint after booting Linux again on the same ext4 store. An uncertain reply must not apply a same-source repair twice. [Contract: DESIGN.md §10.5](DESIGN.md#105-v06-disk-backed-cold-restart). No new language feature, storage format or privilege.
@@ -230,7 +247,7 @@ All 7 release tasks above are complete. The [qualification record](tests/verific
 
 All 8 release tasks above are complete. The [qualification record](tests/verification/README.md#v030-release--qualified) names the tested revision, both host profiles, the project/single-file identities and the limits.
 
-The FIFO exposed a repeated capacity bound, so the [next release](#v04-implementation-queue) addresses fixed arrays. Payload enums and an alternate backend remain [unscheduled](DESIGN.md#102-choosing-what-follows); local CLI timings are not managed patch latency or proof of a faster backend.
+The FIFO exposed a repeated capacity bound, so the [next release](#v04-implementation-queue) addresses fixed arrays. At that release, payload enums and an alternate backend were [unscheduled](DESIGN.md#102-choosing-what-follows); local CLI timings are not managed patch latency or proof of a faster backend.
 
 ## v0.2 implementation queue
 
@@ -249,7 +266,7 @@ All 14 release tasks below are complete. The [qualification record](tests/verifi
 | S6 — prove the boundary | [Production, distinct-UID end-to-end proofs](.tickets/tk-76f647.md) |
 | S7 — release decision | [Integrated qualification and latency evidence](.tickets/tk-f2c1f7.md) |
 
-**Ideas are not work assignments.** The nine [unscheduled sketches](DESIGN.md#10-long-term-roadmap-user-space-to-agentic-operating-system) have no release tag. The original supervisor sketch was superseded, not marked as implemented. All ten original records and discussions remain searchable with `agenticket list --all --type idea --tag idea-archive --json`. The tracker has no parked status: `cancelled` here closes the old assignment, not the idea. Admit a future idea in `DESIGN.md`, then create scoped `task`s with real dependencies.
+**Ideas are not work assignments.** The nine [unscheduled sketches](DESIGN.md#10-linux-language-roadmap) have no release tag. The original supervisor sketch was superseded, not marked as implemented. All ten original records and discussions remain searchable with `agenticket list --all --type idea --tag idea-archive --json`. The tracker has no parked status: `cancelled` here closes the old assignment, not the idea. Admit a future idea in `DESIGN.md`, then create scoped `task`s with real dependencies.
 
 ## Prototype v0.1 roadmap (historical)
 

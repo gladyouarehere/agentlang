@@ -6,7 +6,47 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 ## Active tickets
 
-No active tickets.
+| Ticket | Status | Priority | Type | Title | Claim |
+| --- | --- | --- | --- | --- | --- |
+| [tk-d2b234](.tickets/tk-d2b234.md) | open | critical | task | Run a one-line Hello World from source |  |
+| [tk-0d4ad9](.tickets/tk-0d4ad9.md) | open | high | task | Edit a running program in a local interactive session |  |
+| [tk-18cbf9](.tickets/tk-18cbf9.md) | open | high | task | Store, build and search UTF-8 strings |  |
+| [tk-544f6c](.tickets/tk-544f6c.md) | open | high | task | Play and change a game while it runs |  |
+| [tk-6c8180](.tickets/tk-6c8180.md) | open | high | task | Store and grow a byte buffer in live state |  |
+| [tk-d9d7e5](.tickets/tk-d9d7e5.md) | open | high | task | Carry data in enum variants and match exhaustively |  |
+| [tk-dd9165](.tickets/tk-dd9165.md) | open | high | task | Change a running HTTP service under traffic |  |
+| [tk-e51804](.tickets/tk-e51804.md) | open | high | task | Install and uninstall the Linux toolchain locally |  |
+| [tk-01c8e4](.tickets/tk-01c8e4.md) | open | medium | task | Remove a measured bottleneck from a 1.0 workload |  |
+| [tk-037869](.tickets/tk-037869.md) | open | medium | task | Recover interactively from a domain error |  |
+| [tk-0da902](.tickets/tk-0da902.md) | open | medium | task | Wait for Linux I/O between cell invocations |  |
+| [tk-11ee88](.tickets/tk-11ee88.md) | open | medium | task | Measure the speed of real Linux applications |  |
+| [tk-2221a1](.tickets/tk-2221a1.md) | open | medium | task | Parse and serve a bounded HTTP request in agentlang |  |
+| [tk-238334](.tickets/tk-238334.md) | open | medium | task | Reuse typed algorithms and collection definitions |  |
+| [tk-29800d](.tickets/tk-29800d.md) | open | medium | task | Implement symbolic list and tree processing |  |
+| [tk-44a000](.tickets/tk-44a000.md) | open | medium | task | Publish a Linux guide from install to live edits |  |
+| [tk-469599](.tickets/tk-469599.md) | open | medium | task | Launch a child process with arguments and pipes |  |
+| [tk-46b6af](.tickets/tk-46b6af.md) | open | medium | task | Locate and correct a source error from the terminal |  |
+| [tk-4efdc1](.tickets/tk-4efdc1.md) | open | medium | task | Pass callable values with owned captured data |  |
+| [tk-556bd6](.tickets/tk-556bd6.md) | open | medium | task | Look up text keys in maps and sets |  |
+| [tk-5a6d09](.tickets/tk-5a6d09.md) | open | medium | task | Read stdin and write binary-safe stdout and stderr |  |
+| [tk-62c2b7](.tickets/tk-62c2b7.md) | open | medium | task | Read command-line arguments and return an exit status |  |
+| [tk-64cf92](.tickets/tk-64cf92.md) | open | medium | task | Qualify the Linux language 1.0 release |  |
+| [tk-68832a](.tickets/tk-68832a.md) | open | medium | task | Import named libraries across local projects |  |
+| [tk-7e3303](.tickets/tk-7e3303.md) | open | medium | task | Accept and serve multiple loopback TCP clients |  |
+| [tk-89bcd8](.tickets/tk-89bcd8.md) | open | medium | task | Close the Common Lisp application capability matrix |  |
+| [tk-9638dc](.tickets/tk-9638dc.md) | open | medium | task | Keep typed Linux resources across live edits |  |
+| [tk-990623](.tickets/tk-990623.md) | open | medium | task | Ship a word-count tool written in agentlang |  |
+| [tk-99f5df](.tickets/tk-99f5df.md) | open | medium | task | Build a reusable local package and distribute an application |  |
+| [tk-a357be](.tickets/tk-a357be.md) | open | medium | task | Play short PCM effects on Linux |  |
+| [tk-ae7737](.tickets/tk-ae7737.md) | open | medium | task | Establish an executable Common Lisp comparison corpus |  |
+| [tk-b4460c](.tickets/tk-b4460c.md) | open | medium | task | Draw frames and retain the window across a patch |  |
+| [tk-daf635](.tickets/tk-daf635.md) | open | medium | task | Support extensible generic dispatch in live programs |  |
+| [tk-df4f0f](.tickets/tk-df4f0f.md) | open | medium | task | Provide verified structured metaprogramming |  |
+| [tk-e643da](.tickets/tk-e643da.md) | open | medium | task | Use files and directories from a Linux program |  |
+| [tk-e8ba97](.tickets/tk-e8ba97.md) | open | medium | task | Grow and iterate typed sequences |  |
+| [tk-ee86bc](.tickets/tk-ee86bc.md) | open | medium | task | Open a Linux window and receive keyboard input |  |
+| [tk-fe7c79](.tickets/tk-fe7c79.md) | open | medium | task | Supply exact arithmetic for Lisp workloads |  |
+| [tk-ffbe81](.tickets/tk-ffbe81.md) | open | medium | task | Package a native library for use from agentlang |  |
 
 ## Closed tickets
 
