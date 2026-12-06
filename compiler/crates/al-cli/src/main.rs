@@ -5,7 +5,7 @@ mod args;
 mod client;
 mod commands;
 mod launcher;
-use al_cli::{output, pipeline};
+use al_cli::{output, package, pipeline, project_input};
 mod runtime_codes;
 mod store;
 mod target;
@@ -37,6 +37,12 @@ codes![
     (E_HOST_EXIT, "Host exited with a failure",
         "The `agentlang-host` started by `agentlang run` became ready and later exited with a non-zero status without a structured error (for example `--on-fault exit` or a signal). details.host_exit has the status; details.stderr the last lines of its log.",
         "agentlang run counter.al --on-fault exit", "Read the host log, fix the fault, and start the cell again."),
+    (E_LIBRARY_VERSION, "Library version does not satisfy a requirement",
+        "A project's `requires` entry names a library that this program input does not list, that declares no `version`, or whose declared version is not compatible with the required one (DESIGN.md §10.6.8). details has the requiring manifest, the library name, the required and the found version, and the reason.",
+        "agentlang pack wc/wc.alproj", "Install a version of the library with the same major and no older than the required one, or update the requirement."),
+    (E_PACKAGE, "Package cannot be used",
+        "A package directory has no readable `package.json`, its descriptor is malformed or names another format, its units are not a program with distinct libraries, or a recorded input is missing or does not match its sha256 (DESIGN.md §10.6.8). details.reason is `schema`, `graph`, `input` or `hash`.",
+        "agentlang build wc.alpkg", "Package the project again with `agentlang package`; a package with a changed input is not the one that was built."),
 ];
 
 fn main() -> ExitCode {

@@ -20,11 +20,13 @@ use crate::output::{EXIT_USAGE, Failure};
 const FORMAT: &str = "agentlang.project/v1";
 /// A project that may name itself as a library and list the libraries it imports (DESIGN.md §10.6.6).
 const FORMAT_V2: &str = "agentlang.project/v2";
-const MAX_MANIFEST_BYTES: usize = 65_536;
+/// A project that may declare a version and the library versions it requires (DESIGN.md §10.6.8).
+const FORMAT_V3: &str = "agentlang.project/v3";
+pub(crate) const MAX_MANIFEST_BYTES: usize = 65_536;
 const MAX_SOURCES: usize = 256;
-const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 /// Entries of one `libraries` list, and distinct library projects in one program input.
-const MAX_LIBRARIES: usize = 64;
+pub(crate) const MAX_LIBRARIES: usize = 64;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,20 +39,44 @@ struct Manifest<'a> {
     name: Option<&'a RawValue>,
     #[serde(default, borrow)]
     libraries: Option<Vec<&'a RawValue>>,
-    #[serde(default, deserialize_with = "present_bool")]
+    #[serde(default, deserialize_with = "present")]
     commands: Option<bool>,
+    #[serde(default, borrow, deserialize_with = "present")]
+    version: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "present")]
+    requires: Option<Vec<&'a RawValue>>,
 }
 
-fn present_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
-    bool::deserialize(d).map(Some)
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
-/// A decoded project manifest: member spellings, the library name, and listed library paths.
-struct Descriptor {
-    sources: Vec<String>,
-    name: Option<String>,
-    libraries: Vec<String>,
-    commands: bool,
+/// One entry of a `requires` list: a library name and the version it must satisfy.
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Requirement {
+    pub name: String,
+    pub version: String,
+}
+
+/// A decoded project manifest: member spellings, the library name, listed library paths, the
+/// declared version and the required library versions.
+pub(crate) struct Descriptor {
+    pub sources: Vec<String>,
+    pub name: Option<String>,
+    pub libraries: Vec<String>,
+    pub version: Option<String>,
+    pub requires: Vec<Requirement>,
+    pub commands: bool,
+}
+
+/// One program input: unit 0 is the program, every other unit a library (DESIGN.md §10.6.6).
+pub struct Project {
+    pub units: Vec<ProjectUnit>,
+    /// Each unit's manifest: its label and bytes.
+    pub manifests: Vec<(String, Vec<u8>)>,
+    pub versions: Vec<Option<String>>,
+    pub requires: Vec<Vec<Requirement>>,
 }
 
 fn invalid(path: &str, reason: &str, message: impl Display) -> Failure {
@@ -72,6 +98,27 @@ fn library_name(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+/// `MAJOR.MINOR.PATCH`: three decimal numbers of 1–9 digits, without a sign or a leading zero.
+fn parse_version(text: &str) -> Option<[u64; 3]> {
+    let mut parts = text.split('.');
+    let mut numbers = [0u64; 3];
+    for number in &mut numbers {
+        let part = parts.next()?;
+        if part.is_empty() || part.len() > 9 || !part.bytes().all(|b| b.is_ascii_digit())
+            || (part.len() > 1 && part.starts_with('0')) {
+            return None;
+        }
+        *number = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(numbers)
+}
+
+/// A requirement holds for a version with the same major that is not older; for major 0 the minor
+/// must match as well.
+fn satisfies(found: [u64; 3], required: [u64; 3]) -> bool {
+    found[0] == required[0] && (required[0] > 0 || found[1] == required[1]) && (found[1], found[2]) >= (required[1], required[2])
+}
+
 fn strings(path: &str, key: &str, raws: Vec<&RawValue>) -> Result<Vec<String>, Failure> {
     raws.into_iter().enumerate().map(|(index, raw)| serde_json::from_str(raw.get()).map_err(|_| {
         invalid(path, "schema", format_args!("{key}[{index}] must be a string")).with_detail("index", index.into())
@@ -89,7 +136,7 @@ fn duplicates(path: &str, key: &str, names: &[String]) -> Result<(), Failure> {
     Ok(())
 }
 
-fn descriptor(path: &str, bytes: &[u8]) -> Result<Descriptor, Failure> {
+pub(crate) fn descriptor(path: &str, bytes: &[u8]) -> Result<Descriptor, Failure> {
     let text = std::str::from_utf8(bytes).map_err(|e| invalid(path, "schema", e))?;
     // Serde also accepts positional arrays for a derived struct; the manifest is an object.
     if !text.trim_start().starts_with('{') {
@@ -97,14 +144,18 @@ fn descriptor(path: &str, bytes: &[u8]) -> Result<Descriptor, Failure> {
     }
     let manifest: Manifest = serde_json::from_str(text).map_err(|e| invalid(path, "schema", e))?;
     let v2 = manifest.format == FORMAT_V2;
-    if !v2 && manifest.format != FORMAT {
-        return Err(invalid(path, "schema", format_args!("expected format {FORMAT} or {FORMAT_V2}")));
+    let v3 = manifest.format == FORMAT_V3;
+    if !v2 && !v3 && manifest.format != FORMAT {
+        return Err(invalid(path, "schema", format_args!("expected format {FORMAT}, {FORMAT_V2} or {FORMAT_V3}")));
     }
-    if !v2 && (manifest.name.is_some() || manifest.libraries.is_some()) {
+    if !v2 && !v3 && (manifest.name.is_some() || manifest.libraries.is_some()) {
         return Err(invalid(path, "schema", format_args!("name and libraries require format {FORMAT_V2}")));
     }
-    if manifest.commands.is_some() && !(v2 && manifest.name.is_some()) {
-        return Err(invalid(path, "schema", "commands is only valid on a named v2 library"));
+    if manifest.commands.is_some() && !((v2 || v3) && manifest.name.is_some()) {
+        return Err(invalid(path, "schema", "commands is only valid on a named library"));
+    }
+    if !v3 && (manifest.version.is_some() || manifest.requires.is_some()) {
+        return Err(invalid(path, "schema", format_args!("version and requires require format {FORMAT_V3}")));
     }
     let count = manifest.sources.len();
     if !(1..=MAX_SOURCES).contains(&count) {
@@ -147,7 +198,38 @@ fn descriptor(path: &str, bytes: &[u8]) -> Result<Descriptor, Failure> {
         }
     }
     duplicates(path, "libraries", &libraries)?;
-    Ok(Descriptor { sources, name, libraries, commands: manifest.commands.unwrap_or(false) })
+    let version = match manifest.version {
+        None => None,
+        Some(raw) => {
+            let version: String = serde_json::from_str(raw.get()).map_err(|_| invalid(path, "schema", "version must be a string"))?;
+            if parse_version(&version).is_none() {
+                return Err(invalid(path, "schema", "version must be MAJOR.MINOR.PATCH (three numbers of 1–9 digits)"));
+            }
+            Some(version)
+        }
+    };
+    let mut requires = Vec::new();
+    for (index, raw) in manifest.requires.unwrap_or_default().into_iter().enumerate() {
+        if !raw.get().starts_with('{') {
+            return Err(invalid(path, "schema", "expected a requirement object").with_detail("index", index.into()));
+        }
+        let requirement: Requirement = serde_json::from_str(raw.get()).map_err(|_| {
+            invalid(path, "schema", format_args!("requires[{index}] must be an object with name and version"))
+                .with_detail("index", index.into())
+        })?;
+        if !library_name(&requirement.name) || parse_version(&requirement.version).is_none() {
+            return Err(invalid(path, "schema", format_args!("requires[{index}] needs a library name and a MAJOR.MINOR.PATCH version"))
+                .with_detail("index", index.into()));
+        }
+        requires.push(requirement);
+    }
+    if requires.len() > MAX_LIBRARIES {
+        return Err(limit(path, "library_count", format_args!("expected at most {MAX_LIBRARIES} requirements"))
+            .with_detail("index", MAX_LIBRARIES.into()));
+    }
+    let names: Vec<String> = requires.iter().map(|r| r.name.clone()).collect();
+    duplicates(path, "requires", &names)?;
+    Ok(Descriptor { sources, name, libraries, version, requires, commands: manifest.commands.unwrap_or(false) })
 }
 
 fn open_at(dir: &File, name: &str, flags: libc::c_int) -> io::Result<File> {
@@ -161,7 +243,7 @@ fn open_at(dir: &File, name: &str, flags: libc::c_int) -> io::Result<File> {
 }
 
 // Pin each directory before looking up its child, and the leaf before opening it for I/O.
-fn read_at(root: &File, mut name: &str, budget: usize) -> io::Result<(Vec<u8>, Metadata)> {
+pub(crate) fn read_at(root: &File, mut name: &str, budget: usize) -> io::Result<(Vec<u8>, Metadata)> {
     let mut dir = root;
     let mut child;
     while let Some((part, rest)) = name.split_once('/') {
@@ -185,8 +267,8 @@ fn read_at(root: &File, mut name: &str, budget: usize) -> io::Result<(Vec<u8>, M
 /// The caller selects the manifest; no other program input is discovered or reopened.
 #[cfg(test)]
 pub fn read_project(path: &str) -> Result<Vec<(String, Vec<u8>)>, Failure> {
-    let mut units = read_project_recorded(path, |_, _| {})?;
-    Ok(std::mem::take(&mut units[0].members))
+    let mut project = read_project_recorded(path, |_, _| {})?;
+    Ok(std::mem::take(&mut project.units[0].members))
 }
 
 /// The selected manifest's directory spelling (including its separator) and leaf.
@@ -194,14 +276,16 @@ fn split(path: &str) -> (&str, &str) { path.split_at(path.rfind('/').map_or(0, |
 
 /// Read the program project at `path` and every library it lists, transitively. Unit 0 is the
 /// program. A library is identified by its manifest file, so one reached through several paths is
-/// read once; two different manifests with the same name are a conflict.
-pub(crate) fn read_project_recorded(
+/// read once; two different manifests with the same name are a conflict. Every declared
+/// requirement is checked against the library it names.
+pub fn read_project_recorded(
     path: &str, mut record: impl FnMut(&str, Metadata),
-) -> Result<Vec<ProjectUnit>, Failure> {
+) -> Result<Project, Failure> {
     let (parent, leaf) = split(path);
     let root = File::options().read(true).custom_flags(libc::O_PATH | libc::O_DIRECTORY)
         .open(if parent.is_empty() { "." } else { parent }).map_err(|e| Failure::io(path, "read", &e))?;
-    let mut reader = Reader { units: Vec::new(), labels: Vec::new(), files: Vec::new(), remaining: MAX_SOURCE_BYTES, record: &mut record };
+    let mut reader = Reader { units: Vec::new(), manifests: Vec::new(), versions: Vec::new(),
+        requires: Vec::new(), files: Vec::new(), remaining: MAX_SOURCE_BYTES, record: &mut record };
     let (descriptor, _) = reader.unit(&root, parent, leaf, path)?;
     if descriptor.name.is_some() {
         return Err(invalid(path, "library", "a library is not a complete program; import it from a program project"));
@@ -233,14 +317,16 @@ pub(crate) fn read_project_recorded(
                     if let Some(other) = reader.units.iter().position(|u| u.name.as_deref() == Some(&name)) {
                         return Err(invalid(&label, "conflict",
                             format_args!("another library manifest is also named {name}"))
-                            .with_detail("name", name.into()).with_detail("other", reader.labels[other].clone().into()));
+                            .with_detail("name", name.into()).with_detail("other", reader.manifests[other].0.clone().into()));
                     }
                     reader.units[lib].name = Some(name);
                     pending.push((lib, lib_dir, lib_label, label.clone(), descriptor.libraries));
                     lib
                 }
             };
-            let name = reader.units[lib].name.clone().expect("a library has a name");
+            let Some(name) = reader.units[lib].name.clone() else {
+                return Err(invalid(&manifest, "library", "a listed manifest is the root program").with_detail("index", index.into()));
+            };
             if names.iter().any(|(n, _)| *n == name) {
                 return Err(invalid(&manifest, "duplicate", format_args!("libraries[{index}] repeats library {name}"))
                     .with_detail("index", index.into()));
@@ -249,13 +335,16 @@ pub(crate) fn read_project_recorded(
             reader.units[unit].libraries.push(lib);
         }
     }
-    Ok(reader.units)
+    let project = Project { units: reader.units, manifests: reader.manifests, versions: reader.versions, requires: reader.requires };
+    check_versions(&project)?;
+    Ok(project)
 }
 
 struct Reader<'r, R> {
     units: Vec<ProjectUnit>,
-    /// Manifest label and `(device, inode)` of each unit.
-    labels: Vec<String>,
+    manifests: Vec<(String, Vec<u8>)>,
+    versions: Vec<Option<String>>,
+    requires: Vec<Vec<Requirement>>,
     files: Vec<(u64, u64)>,
     remaining: usize,
     record: &'r mut R,
@@ -276,7 +365,7 @@ impl<R: FnMut(&str, Metadata)> Reader<'_, R> {
         if bytes.len() > MAX_MANIFEST_BYTES {
             return Err(limit(path, "manifest_bytes", format_args!("manifest exceeds {MAX_MANIFEST_BYTES} bytes")));
         }
-        let descriptor = descriptor(path, &bytes)?;
+        let mut descriptor = descriptor(path, &bytes)?;
         let id = (metadata.dev(), metadata.ino());
         (self.record)(path, metadata);
         let mut members = Vec::with_capacity(descriptor.sources.len());
@@ -293,10 +382,35 @@ impl<R: FnMut(&str, Metadata)> Reader<'_, R> {
             members.push((label, bytes));
         }
         self.units.push(ProjectUnit { name: None, members, libraries: Vec::new(), commands: descriptor.commands });
-        self.labels.push(path.to_owned());
+        self.manifests.push((path.to_owned(), bytes));
+        self.versions.push(descriptor.version.take());
+        self.requires.push(std::mem::take(&mut descriptor.requires));
         self.files.push(id);
         Ok((descriptor, self.units.len() - 1))
     }
+}
+
+/// Every requirement names a library of this program input whose declared version satisfies it.
+pub(crate) fn check_versions(project: &Project) -> Result<(), Failure> {
+    for (index, requirements) in project.requires.iter().enumerate() {
+        for requirement in requirements {
+            let library = project.units.iter().enumerate().skip(1)
+                .find(|(_, unit)| unit.name.as_deref() == Some(requirement.name.as_str()));
+            let declared = library.map(|(i, _)| project.versions[i].as_deref());
+            let (reason, found) = match declared {
+                None => ("missing", None),
+                Some(None) => ("unversioned", None),
+                Some(Some(version)) if parse_version(version).zip(parse_version(&requirement.version))
+                    .is_some_and(|(found, required)| satisfies(found, required)) => continue,
+                Some(Some(version)) => ("incompatible", Some(version)),
+            };
+            return Err(Failure::new(EXIT_USAGE, "E_LIBRARY_VERSION",
+                format!("library {} is {reason}: {} required", requirement.name, requirement.version),
+                json!({"path": project.manifests[index].0, "name": requirement.name, "required": requirement.version,
+                    "found": found, "reason": reason, "library": library.map(|(i, _)| project.manifests[i].0.clone())})));
+        }
+    }
+    Ok(())
 }
 
 /// Open a relative directory path one component at a time, refusing links like a member path.
@@ -387,7 +501,7 @@ mod tests {
             br#"["agentlang.project/v1",["a.al"]]"#,
             br#"{"format":"agentlang.project/v1"}"#,
             br#"{"sources":["a.al"]}"#,
-            br#"{"format":"agentlang.project/v3","sources":["a.al"]}"#,
+            br#"{"format":"agentlang.project/v4","sources":["a.al"]}"#,
             br#"{"format":"agentlang.project/v1","sources":["a.al"],"name":"lib"}"#,
             br#"{"format":"agentlang.project/v1","sources":["a.al"],"libraries":[]}"#,
             br#"{"format":"agentlang.project/v2","sources":["a.al"],"name":"1lib"}"#,
@@ -541,7 +655,7 @@ mod tests {
     }
 
     fn units(path: &Path) -> Result<Vec<ProjectUnit>, Failure> {
-        read_project_recorded(path.to_str().unwrap(), |_, _| {})
+        read_project_recorded(path.to_str().unwrap(), |_, _| {}).map(|project| project.units)
     }
 
     #[test]
@@ -554,7 +668,7 @@ mod tests {
         for (file, text) in [("app/main.al", "a"), ("nums/n.al", "n"), ("text/t.al", "t")] { fs::write(tmp.0.join(file), text).unwrap(); }
         let mut recorded = Vec::new();
         let path = tmp.0.join("app/app.alproj");
-        let units = read_project_recorded(path.to_str().unwrap(), |label, _| recorded.push(label.to_owned())).unwrap();
+        let units = read_project_recorded(path.to_str().unwrap(), |label, _| recorded.push(label.to_owned())).unwrap().units;
         assert_eq!(units.len(), 3, "text is listed twice but read once");
         assert_eq!(units[0].name, None);
         let names: Vec<_> = units[0].libraries.iter().map(|&i| units[i].name.clone().unwrap()).collect();
@@ -604,5 +718,75 @@ mod tests {
         symlink(tmp.0.join("lib"), tmp.0.join("linked")).unwrap();
         v2(&path, json!({"sources": ["a.al"], "libraries": ["linked/lib.alproj"]}));
         assert_io(units(&path).map(|_| ()).unwrap_err(), &tmp.0.join("linked/lib.alproj"));
+    }
+
+    fn v3(path: &Path, value: serde_json::Value) {
+        let mut value = value;
+        value["format"] = FORMAT_V3.into();
+        fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn requirements_hold_for_compatible_versions_only() {
+        let tmp = Scratch::new("project-versions").unwrap();
+        for dir in ["lib", "mid"] { fs::create_dir(tmp.0.join(dir)).unwrap(); }
+        for (file, text) in [("a.al", "a"), ("lib/l.al", "l"), ("mid/m.al", "m")] { fs::write(tmp.0.join(file), text).unwrap(); }
+        let lib = tmp.0.join("lib/lib.alproj");
+        let path = tmp.0.join("app.alproj");
+        // The keys are new in v3.
+        for format in [FORMAT, FORMAT_V2] {
+            for extra in [json!({"version": "1.0.0"}), json!({"requires": []})] {
+                let mut value = json!({"format": format, "sources": ["a.al"]});
+                value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+                fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+                usage(&path, "schema", None);
+            }
+        }
+        for bad in ["1", "1.2", "1.2.3.4", "1.2.x", "01.2.3", "1.2.3-rc", "", "1.2.1234567890", "-1.2.3"] {
+            v3(&lib, json!({"name": "text", "sources": ["l.al"], "version": bad}));
+            usage(&lib, "schema", None);
+            v3(&path, json!({"sources": ["a.al"], "requires": [{"name": "text", "version": bad}]}));
+            usage(&path, "schema", Some(0));
+        }
+        v3(&path, json!({"sources": ["a.al"], "requires": [{"name": "text", "version": "1.0.0", "extra": 1}]}));
+        usage(&path, "schema", Some(0));
+        v3(&path, json!({"sources": ["a.al"], "requires": [{"name": "text", "version": "1.0.0"}, {"name": "text", "version": "2.0.0"}]}));
+        usage(&path, "duplicate", Some(1));
+
+        let required = |version: &str| json!({"sources": ["a.al"], "libraries": ["lib/lib.alproj"],
+            "requires": [{"name": "text", "version": version}]});
+        let refused = |version: &str, reason: &str, found: Option<&str>| {
+            v3(&path, required(version));
+            let e = units(&path).map(|_| ()).unwrap_err();
+            assert_eq!((e.code.as_str(), e.exit, e.details["reason"].as_str()), ("E_LIBRARY_VERSION", EXIT_USAGE, Some(reason)), "{e:?}");
+            assert_eq!((e.details["required"].as_str(), e.details["found"].as_str()), (Some(version), found));
+            assert_eq!(e.details["path"], json!(path));
+        };
+        v3(&lib, json!({"name": "text", "sources": ["l.al"], "version": "1.2.0"}));
+        for ok in ["1.2.0", "1.1.9", "1.0.0"] {
+            v3(&path, required(ok));
+            units(&path).unwrap();
+        }
+        refused("1.2.1", "incompatible", Some("1.2.0"));
+        refused("2.0.0", "incompatible", Some("1.2.0"));
+        refused("0.9.0", "incompatible", Some("1.2.0"));
+        // Major 0 has no compatible upgrade: the minor must match too.
+        v3(&lib, json!({"name": "text", "sources": ["l.al"], "version": "0.2.1"}));
+        v3(&path, required("0.2.0"));
+        units(&path).unwrap();
+        refused("0.1.0", "incompatible", Some("0.2.1"));
+        refused("0.2.2", "incompatible", Some("0.2.1"));
+        // An unversioned library and a name no library has.
+        v3(&lib, json!({"name": "text", "sources": ["l.al"]}));
+        refused("1.0.0", "unversioned", None);
+        v3(&lib, json!({"name": "text", "sources": ["l.al"], "version": "1.2.0"}));
+        v3(&path, json!({"sources": ["a.al"], "libraries": ["lib/lib.alproj"], "requires": [{"name": "nums", "version": "1.0.0"}]}));
+        let e = units(&path).map(|_| ()).unwrap_err();
+        assert_eq!((e.code.as_str(), e.details["reason"].as_str(), e.details["library"].as_str()), ("E_LIBRARY_VERSION", Some("missing"), None));
+        // A requirement may name a library the program reaches through another library.
+        v3(&tmp.0.join("mid/mid.alproj"), json!({"name": "mid", "sources": ["m.al"], "libraries": ["../lib/lib.alproj"]}));
+        v3(&path, json!({"sources": ["a.al"], "libraries": ["mid/mid.alproj"], "requires": [{"name": "text", "version": "1.2.0"}]}));
+        let project = read_project_recorded(path.to_str().unwrap(), |_, _| {}).unwrap();
+        assert_eq!(project.versions, [None, None, Some("1.2.0".to_owned())]);
     }
 }

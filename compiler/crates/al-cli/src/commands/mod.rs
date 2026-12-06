@@ -23,6 +23,7 @@ mod ir;
 mod list;
 mod managed;
 mod pack;
+mod package;
 mod patch;
 mod prepare;
 mod prepare_base;
@@ -52,6 +53,7 @@ pub const COMMANDS: &[&Command] = &[
     &pack::COMMAND,
     &ir::COMMAND,
     &build::COMMAND,
+    &package::COMMAND,
     &explain::COMMAND,
     &run::COMMAND,
     &list::COMMAND,

@@ -6,5 +6,6 @@ pub mod managed_ledger;
 pub mod managed_service;
 pub mod managed_wire;
 pub mod output;
+pub mod package;
 pub mod pipeline;
 pub mod project_input;
