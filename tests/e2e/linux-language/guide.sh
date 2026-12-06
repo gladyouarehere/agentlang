@@ -9,7 +9,10 @@ command -v Xvfb >/dev/null || skip 'guide acceptance requires Xvfb'
 command -v pkg-config >/dev/null && pkg-config --exists sdl2 x11 xtst libpulse-simple ||
     skip 'SDL2, X11, XTest and PulseAudio development files required'
 
-root=$(pwd -P)
+# The README blocks run from the checkout root, wherever this script was started:
+# tests/e2e/run.sh starts it from tests/e2e/linux-language.
+root=$(cd "$(dirname "$0")/../../.." && pwd -P)
+cd "$root"
 tmp=$(mktemp -d /tmp/al-guide-test.XXXXXX)
 work= server_id= game_id= window_pid= sound_pid= xvfb_pid=
 cleanup() {
