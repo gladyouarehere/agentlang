@@ -38,6 +38,14 @@ ticket (see RESULTS.md).
 measure the game, HTTP server, CLI startup, word count and a live handler edit. Run
 `sh tests/e2e/linux-language/perf.sh` to print the checked measurements.
 
+**Cross-language kernels.** The [Are We Fast Yet? comparison](cross-language/README.md) runs
+Sieve, Queens and Mandelbrot in agentlang, C++, Rust and Python on one pinned CPU.
+
+**Compiler scaling.** `python3 -IB bench/check_scaling.py BEFORE_CLI AFTER_CLI --cpu 5`
+times two release builds checking 2,500 functions and calls or an enum with 4,096 mixed
+variants. It verifies identical IR hashes and emits the eight raw samples for each case.
+The [audit run](check-scaling-reference.json) compares `584f1b3` and `41e410e`.
+
 `bench/programs/state.al.tmpl` is the shared sized state: `{{N}}` arena elements of 32 bytes,
 instantiated with N = 32 / 32768 / 3276800 for nominal 1 KiB / 1 MiB / 100 MiB, and an O(1)
 `step` that records the longest gap between two ticks through the `clock` capability.

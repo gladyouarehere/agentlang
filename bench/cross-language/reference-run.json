@@ -1,0 +1,406 @@
+{
+  "bundles": {
+    "mandelbrot": {
+      "build": {
+        "cc": "gcc 16.2.1",
+        "flags": "-std=c17 -O2 -fPIC -shared -fvisibility=hidden -fno-strict-aliasing -ffp-contract=off -Wall -Wextra -Wpedantic -Werror -fstack-usage"
+      },
+      "bundle_hash": "43c1301db3e24f03c63daa735b41e907f05b1a5a74d4baa13d44fd0a018aa6ea",
+      "compiler_version": "0.6.0",
+      "ir_hash": "a4ee51611f6c9e412cf4dcbab326bb869c7dc4a120bf7b0c5df29f30b39fda05"
+    },
+    "queens": {
+      "build": {
+        "cc": "gcc 16.2.1",
+        "flags": "-std=c17 -O2 -fPIC -shared -fvisibility=hidden -fno-strict-aliasing -ffp-contract=off -Wall -Wextra -Wpedantic -Werror -fstack-usage"
+      },
+      "bundle_hash": "69c70366d799399ce1431f1004335ee9f2c561c0a32ac6ab98227c44d246fe36",
+      "compiler_version": "0.6.0",
+      "ir_hash": "5e73556f6a99f2e2ffcd318eb293ce6dc2404f08538ca229929bdf46397373a3"
+    },
+    "sieve": {
+      "build": {
+        "cc": "gcc 16.2.1",
+        "flags": "-std=c17 -O2 -fPIC -shared -fvisibility=hidden -fno-strict-aliasing -ffp-contract=off -Wall -Wextra -Wpedantic -Werror -fstack-usage"
+      },
+      "bundle_hash": "927f6446456c837838acff1cf1eec8d2c40700f2c5edce9bab25e956caf9bc58",
+      "compiler_version": "0.6.0",
+      "ir_hash": "1da28e103108f8c278657f58ab9868b14b530b655641b8df27bd686a7a7b1ac4"
+    }
+  },
+  "conditions_after": {
+    "ac_online": "1",
+    "arch": "x86_64",
+    "cpu": 5,
+    "driver": "intel_pstate",
+    "epp": "power",
+    "governor": "powersave",
+    "model": "Intel(R) Core(TM) Ultra 7 255H",
+    "os": "Linux",
+    "platform_profile": "low-power"
+  },
+  "conditions_before": {
+    "ac_online": "1",
+    "arch": "x86_64",
+    "cpu": 5,
+    "driver": "intel_pstate",
+    "epp": "power",
+    "governor": "powersave",
+    "model": "Intel(R) Core(TM) Ultra 7 255H",
+    "os": "Linux",
+    "platform_profile": "low-power"
+  },
+  "finished_utc": "2026-12-06T10:20:07.320966+00:00",
+  "initial_affinity": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+  ],
+  "kernel": "7.3.6-11-omarchy",
+  "project_revision": "41e410eb579563619a8123fb6b8aab23f61e13f6",
+  "python": "CPython 3.14.10",
+  "rounds": 8,
+  "sha256": {
+    "mandelbrot.al": "beaca96895c5b73e8930435e54e9304b999dbe1a8990340d0aaa578a2c98561b",
+    "mandelbrot.rs": "90ebfae81b4bd1679657d2ae1fc904ed79ad2e9276316257e25d746ce3f374e2",
+    "queens.al": "4dacb757858493842f8111d0a7c406300113e1d6d124545f1b777cfd62dc17a6",
+    "queens.rs": "16cf606d22a737ccf39a0c3d6c17d590ce48f7d261687f0ddb2d4919ad150c90",
+    "reference.cpp": "c451f9bc377c859b0bc705a0a72eac2add644f8069abeddb5b46d8332ab309dd",
+    "run.py": "4d5301e7cdbfe5a05bd2c293f39b33fd7c7e90da158eda0550877395129daa88",
+    "sieve.al": "f3b777a4ba060eb2b5c041fcb51fe7d340e3e4c5d73f28e0c7041cff3c2592ac",
+    "sieve.rs": "407e6f4f5972aa7bc2c46aeb5f94e0fee5214246bbd317cd151047ba3685a216"
+  },
+  "started_utc": "2026-12-06T10:19:46.271678+00:00",
+  "tools": {
+    "g++": "g++ (GCC) 16.2.1 20260810",
+    "gcc": "gcc (GCC) 16.2.1 20260810",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)"
+  },
+  "upstream": "715573ac44d59a449eea593ceb3709fcb6b0cbf1",
+  "validation_steps": 1,
+  "warmup": 3,
+  "workloads": {
+    "mandelbrot": {
+      "expected": 232154,
+      "median_ns": {
+        "C++": 2999100.1875,
+        "Python": 80939961.25,
+        "Rust": 2984539.625,
+        "agentlang": 3024258.8125
+      },
+      "ns_per_invocation": {
+        "C++": [
+          3001845.625,
+          2996444.0,
+          2998308.0,
+          2998038.875,
+          2999892.375,
+          3008589.25,
+          3003282.125,
+          2996464.25
+        ],
+        "Python": [
+          80312949.25,
+          81941956.875,
+          89496641.5,
+          80452545.875,
+          80835995.0,
+          84041730.625,
+          81043927.5,
+          80470733.875
+        ],
+        "Rust": [
+          2982364.375,
+          2992702.875,
+          2990340.625,
+          2982504.375,
+          2997809.375,
+          2985542.125,
+          2982777.875,
+          2983537.125
+        ],
+        "agentlang": [
+          3017259.375,
+          3034689.5,
+          3034396.125,
+          3025699.125,
+          3006019.75,
+          3022818.5,
+          3022089.375,
+          3031772.375
+        ]
+      },
+      "order": [
+        [
+          "agentlang",
+          "C++",
+          "Rust",
+          "Python"
+        ],
+        [
+          "C++",
+          "Rust",
+          "Python",
+          "agentlang"
+        ],
+        [
+          "Rust",
+          "Python",
+          "agentlang",
+          "C++"
+        ],
+        [
+          "Python",
+          "agentlang",
+          "C++",
+          "Rust"
+        ],
+        [
+          "Python",
+          "Rust",
+          "C++",
+          "agentlang"
+        ],
+        [
+          "Rust",
+          "C++",
+          "agentlang",
+          "Python"
+        ],
+        [
+          "C++",
+          "agentlang",
+          "Python",
+          "Rust"
+        ],
+        [
+          "agentlang",
+          "Python",
+          "Rust",
+          "C++"
+        ]
+      ],
+      "size": 130,
+      "steps_per_sample": 8
+    },
+    "queens": {
+      "expected": 1,
+      "median_ns": {
+        "C++": 12631.921875,
+        "Python": 924457.078125,
+        "Rust": 12325.90625,
+        "agentlang": 17569.453125
+      },
+      "ns_per_invocation": {
+        "C++": [
+          12861.625,
+          12250.28125,
+          11921.8125,
+          12694.65625,
+          12569.1875,
+          12249.5625,
+          13774.71875,
+          12777.34375
+        ],
+        "Python": [
+          922193.4375,
+          912407.8125,
+          917392.21875,
+          935924.21875,
+          977582.46875,
+          923998.65625,
+          953102.875,
+          924915.5
+        ],
+        "Rust": [
+          10615.8125,
+          13028.53125,
+          12188.15625,
+          12089.25,
+          12463.65625,
+          12793.59375,
+          12517.125,
+          11102.625
+        ],
+        "agentlang": [
+          17046.25,
+          18159.125,
+          17667.78125,
+          16760.84375,
+          16756.1875,
+          18046.0,
+          17471.125,
+          18141.0625
+        ]
+      },
+      "order": [
+        [
+          "agentlang",
+          "C++",
+          "Rust",
+          "Python"
+        ],
+        [
+          "C++",
+          "Rust",
+          "Python",
+          "agentlang"
+        ],
+        [
+          "Rust",
+          "Python",
+          "agentlang",
+          "C++"
+        ],
+        [
+          "Python",
+          "agentlang",
+          "C++",
+          "Rust"
+        ],
+        [
+          "Python",
+          "Rust",
+          "C++",
+          "agentlang"
+        ],
+        [
+          "Rust",
+          "C++",
+          "agentlang",
+          "Python"
+        ],
+        [
+          "C++",
+          "agentlang",
+          "Python",
+          "Rust"
+        ],
+        [
+          "agentlang",
+          "Python",
+          "Rust",
+          "C++"
+        ]
+      ],
+      "size": 8,
+      "steps_per_sample": 32
+    },
+    "sieve": {
+      "expected": 669,
+      "median_ns": {
+        "C++": 8604.1171875,
+        "Python": 792130.404296875,
+        "Rust": 11270.693359500001,
+        "agentlang": 12382.6542965
+      },
+      "ns_per_invocation": {
+        "C++": [
+          11854.484375,
+          8566.734375,
+          8564.632812,
+          8623.863281,
+          8669.039062,
+          8578.15625,
+          8584.371094,
+          8659.359375
+        ],
+        "Python": [
+          789682.8125,
+          795038.45703125,
+          792967.48828125,
+          790574.96484375,
+          792248.19921875,
+          790394.29296875,
+          792725.62890625,
+          792012.609375
+        ],
+        "Rust": [
+          14565.226562,
+          11448.761719,
+          11153.925781,
+          11256.609375,
+          11225.121094,
+          11273.03125,
+          11277.972656,
+          11268.355469
+        ],
+        "agentlang": [
+          17571.160156,
+          12184.816406,
+          12462.78125,
+          12473.835938,
+          12385.007812,
+          12380.300781,
+          12339.789062,
+          12375.214844
+        ]
+      },
+      "order": [
+        [
+          "agentlang",
+          "C++",
+          "Rust",
+          "Python"
+        ],
+        [
+          "C++",
+          "Rust",
+          "Python",
+          "agentlang"
+        ],
+        [
+          "Rust",
+          "Python",
+          "agentlang",
+          "C++"
+        ],
+        [
+          "Python",
+          "agentlang",
+          "C++",
+          "Rust"
+        ],
+        [
+          "Python",
+          "Rust",
+          "C++",
+          "agentlang"
+        ],
+        [
+          "Rust",
+          "C++",
+          "agentlang",
+          "Python"
+        ],
+        [
+          "C++",
+          "agentlang",
+          "Python",
+          "Rust"
+        ],
+        [
+          "agentlang",
+          "Python",
+          "Rust",
+          "C++"
+        ]
+      ],
+      "size": 5000,
+      "steps_per_sample": 256
+    }
+  }
+}

@@ -1,5 +1,27 @@
 # Release verification
 
+## Linux language 1.0 post-release audit
+
+**Qualified on 6 December 2026.** Commit `41e410eb579563619a8123fb6b8aab23f61e13f6` passed all 16 Linux 1.0 gates in one run from 09:56 to 10:19 UTC on the Intel Core Ultra 7 255H workstation. Both `make test` and `make asan` reported nine end-to-end suites passed, zero failed and zero skipped. All seven application budgets passed. The linked checkout had a clean Git status before and after the gates and reused its build cache. Installation and application exercises used a fresh prefix.
+
+The audit started from `584f1b3`, following the original application qualification on `85f8c8d`. The two correction commits are `b5535c9` and `41e410e`. The grammar now permits a qualified cell state declaration as required by §10.6.6. The JSON representation table includes the existing §10.6.8 sequence representation.
+
+| Area | Verification |
+|---|---|
+| Libraries and live code | A patch migrates between two public module state types and calls a single-argument module function. The running host also checks module visibility for evaluation, execution and migration. The checker verifies that a library cannot call a root extern or cell method. |
+| Arena iteration | A loop swaps two sequences of arenas while iterating and evaluates the index expression exactly once. Stable arena places retain their previous generated loop. |
+| Deadline polling | A runtime test copies an 8,193-byte argument and observes polls before bytes 0, 4,096 and 8,192. Generated destruction and migration loops over arrays of owned elements also poll. |
+| Reflective layout | Runtime tests check payload offsets, size, alignment and ownership against variant descriptors, and validate byte and string headers. |
+| Release tooling | The Xvfb helpers take a consistent snapshot while SDL creates and destroys root children. Ten consecutive window lifecycle runs, the render test and the game test passed. Independent runs using the same evidence directory take an exclusive lock and preserve other files. |
+
+The first audit candidate passed 14 of 16 gates. A disappearing SDL window caused Xlib to terminate the observation helper during `make test`, which also failed its summary gate. The sanitizer suite passed on that candidate. The earlier attempts for the original 1.0 candidate are recorded below.
+
+The C runtime passed its strict GCC and Clang suites. The production and ASan/UBSan hosts each passed all 302 checks in the separate two-UID managed qualification. The work-queue project produced identical IR, state type, generated C and bundle hashes with the release base and the corrected compiler.
+
+The checker now indexes main-block callees, traverses payload enum layout edges once per pass and skips the module reference walk for ordinary programs without modules. On pinned CPU 5, median end-to-end checking time for 2,500 functions and calls fell from 116.67 to 58.56 ms. For 4,096 alternating unit and payload variants it fell from 25.06 to 19.27 ms. Each pair produced identical IR hashes. [Compiler samples](../../bench/check-scaling-reference.json) · [Cross-language kernel measurements](../../bench/cross-language/README.md)
+
+Two historical controls could not complete on this workstation. The v0.3.0 writer in `make test-array-extents` refused to start because its native stack profile does not cover the installed libc. The v0.6 QEMU smoke fixture requires glibc `2.44+r50+g1848099f063e-1`, while the workstation ran `2.44+r78+gfcfb867c58ab-1`. Their original qualification records remain below.
+
 ## Linux language 1.0 release — qualified
 
 **Decision: the Linux language 1.0 applications of [`DESIGN.md` §10.6](../../DESIGN.md#106-linux-language-10-acceptance) (A60) are release-qualified on candidate `85f8c8dd716bd818b7371acb8e8f1476c447dd6e`, on the one recorded x86-64 Linux/glibc workstation below.** The qualifying run is the third complete run of `sh tests/e2e/linux-language/release.sh` on that candidate; all 16 gates passed. The two earlier runs on the same candidate each failed one gate, the application budgets, for the different reasons listed under [Attempts](#attempts-on-85f8c8d). Every other gate passed in all three runs. The candidate is `origin/main` at `dc578d9` plus the two tk-64cf92 commits that add `release.sh` and the [rejected-edit case](../e2e/linux-language/rejected-edit.sh). It was recorded on the [release ticket](../../.tickets/tk-64cf92.md) before the first run. The later commit that adds this record changes only documentation. Product version remains 0.6.0 (`compiler/Cargo.toml`); this record qualifies a revision, not a version number. Runtime ABI remains 1.
