@@ -13,7 +13,9 @@ san_flags := -fsanitize=address,undefined -fno-omit-frame-pointer -g -O1
 runtime_libs := -pthread -ldl -lm
 
 rt_sources := $(filter-out src/main.c,$(wildcard src/*.c))
-rt_objects := $(patsubst %.c,$(BUILD)/%.o,$(rt_sources))
+provider := $(BUILD)/providers/event/event.o
+host_provider := $(BUILD)/host/providers/event/event.o
+rt_objects := $(patsubst %.c,$(BUILD)/%.o,$(rt_sources)) $(provider)
 archive := $(BUILD)/libagentlang_rt.a
 host := $(if $(wildcard src/main.c),$(BUILD)/agentlang-host)
 fixture_host := $(BUILD)/tests/fixture-host
@@ -45,8 +47,8 @@ profile := $(if $(host),$(BUILD)/agentlang-host.profile)
 # not enter the sanitizer runtime (include/agentlang_native.h), so check.py can
 # bound it. Everything else in it is instrumented, and the tests keep linking
 # the fully instrumented archive. A release host links the archive itself.
-host_rt := $(if $(SANITIZE),$(patsubst %.c,$(BUILD)/host/%.o,$(rt_sources)),$(archive))
-objects += $(if $(SANITIZE),$(patsubst %.c,$(BUILD)/host/%.o,$(rt_sources)))
+host_rt := $(if $(SANITIZE),$(patsubst %.c,$(BUILD)/host/%.o,$(rt_sources)) $(host_provider),$(archive))
+objects += $(if $(SANITIZE),$(patsubst %.c,$(BUILD)/host/%.o,$(rt_sources)) $(host_provider))
 
 .PHONY: all test asan check-compilers clean
 all: $(archive) $(host) $(tools) $(profile)
@@ -88,6 +90,12 @@ $(BUILD)/src/platform.o $(BUILD)/host/src/platform.o: object_cflags := -fno-math
 # The sanitizer host's allocator is cell-reachable as a whole, including the
 # inline helpers of agentlang_rt.h it instantiates.
 $(BUILD)/host/src/arena.o $(BUILD)/host/src/bytes.o $(BUILD)/host/src/domain.o: object_cflags := -fno-sanitize=all
+$(provider): ../providers/event/event.c ../providers/event/event.h ../providers/event/Makefile Makefile
+	$(MAKE) -C ../providers/event BUILD="$(abspath $(BUILD))/providers/event" CC="$(CC)" AR="$(AR)" \
+		CFLAGS="$(CFLAGS)" CPPFLAGS="$(CPPFLAGS)" SANITIZE="$(SANITIZE)"
+$(host_provider): ../providers/event/event.c ../providers/event/event.h ../providers/event/Makefile Makefile
+	$(MAKE) -C ../providers/event BUILD="$(abspath $(BUILD))/host/providers/event" CC="$(CC)" AR="$(AR)" \
+		CFLAGS="$(CFLAGS)" CPPFLAGS="$(CPPFLAGS) -DAL_SANITIZED_SERVICES" SANITIZE="$(SANITIZE)"
 $(BUILD)/host/%.o: %.c Makefile
 	@mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) -Iinclude $(CFLAGS) $(strict_cflags) -pthread $(SANITIZE) -DAL_SANITIZED_SERVICES $(object_cflags) \
