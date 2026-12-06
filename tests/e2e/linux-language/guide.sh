@@ -99,13 +99,9 @@ server_id=
 ${CC:-cc} -std=c17 -O2 -Wall -Wextra -Wpedantic -Werror \
     $(pkg-config --cflags x11 xtst) "$root/tests/e2e/linux-language/game-x11.c" \
     -o "$tmp/game-x11" $(pkg-config --libs x11 xtst)
-Xvfb -displayfd 3 -screen 0 640x480x24 -nolisten tcp -noreset \
-    3>"$tmp/display" >"$tmp/xvfb.log" 2>&1 &
-xvfb_pid=$!
-wait_for "$xvfb_pid" test -s "$tmp/display" || { cat "$tmp/xvfb.log" >&2; exit 1; }
-display=$(cat "$tmp/display")
-case $display in ''|*[!0-9]*) echo 'invalid Xvfb display' >&2; exit 1;; esac
-DISPLAY=:$display SDL_VIDEODRIVER=x11 XAUTHORITY=$tmp/Xauthority
+. "$root/tests/e2e/lib/xvfb.sh"
+xvfb_start "$tmp" -screen 0 640x480x24 -nolisten tcp -noreset || { cat "$tmp/xvfb.log" >&2; exit 1; }
+DISPLAY=$xvfb_display SDL_VIDEODRIVER=x11 XAUTHORITY=$tmp/Xauthority
 export DISPLAY SDL_VIDEODRIVER XAUTHORITY
 
 block linux-game

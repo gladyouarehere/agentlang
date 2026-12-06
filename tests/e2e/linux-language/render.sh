@@ -37,13 +37,10 @@ ${CC:-cc} -std=c17 -O2 -Wall -Wextra -Wpedantic -Werror \
     $(pkg-config --cflags x11) "$root/tests/e2e/linux-language/render-x11.c" \
     -o "$E2E_TMP/render-x11" $(pkg-config --libs x11) || e2e_fail 'build X11 pixel oracle'
 
-Xvfb -displayfd 3 -screen 0 640x480x24 -nolisten tcp -noreset \
-    3>"$E2E_TMP/display" >"$E2E_TMP/xvfb.log" 2>&1 &
-xvfb_pid=$!
-wait_for "$xvfb_pid" test -s "$E2E_TMP/display" || e2e_fail "Xvfb did not start: $(cat "$E2E_TMP/xvfb.log")"
-display=$(cat "$E2E_TMP/display")
-case $display in ''|*[!0-9]*) e2e_fail "invalid Xvfb display number: $display";; esac
-DISPLAY=:$display SDL_VIDEODRIVER=x11 XAUTHORITY=$E2E_TMP/Xauthority
+. "$E2E_LIB/xvfb.sh"
+xvfb_start "$E2E_TMP" -screen 0 640x480x24 -nolisten tcp -noreset ||
+    e2e_fail "Xvfb did not start: $(cat "$E2E_TMP/xvfb.log")"
+DISPLAY=$xvfb_display SDL_VIDEODRIVER=x11 XAUTHORITY=$E2E_TMP/Xauthority
 AGENTLANG_WINDOW_SOCKET=$E2E_TMP/window.sock
 export DISPLAY SDL_VIDEODRIVER XAUTHORITY AGENTLANG_WINDOW_SOCKET
 "$root/providers/window/build/agentlang-window" >"$E2E_TMP/provider.log" 2>&1 &

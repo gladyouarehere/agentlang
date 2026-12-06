@@ -9,7 +9,6 @@ import math
 import os
 from pathlib import Path
 import platform
-import select
 import socket
 import subprocess
 import tempfile
@@ -272,6 +271,58 @@ def wait_socket(path, process):
         time.sleep(0.01)
 
 
+def x_display_in_use(number):
+    """Whether display NUMBER may belong to another X server (see tests/e2e/lib/xvfb.sh)."""
+    lock, path = Path(f"/tmp/.X{number}-lock"), Path(f"/tmp/.X11-unix/X{number}")
+    if lock.exists() or lock.is_symlink() or path.exists() or path.is_symlink():
+        return True
+    names = {str(path), f"@{path}"}
+    lines = Path("/proc/net/unix").read_text().splitlines()[1:]
+    return any(len(fields) >= 8 and fields[7] in names for fields in map(str.split, lines))
+
+
+def x_display_ready(number, pid):
+    """Whether Xvfb PID holds the lock of display NUMBER and listens on its socket."""
+    try:
+        owner = Path(f"/tmp/.X{number}-lock").read_text().strip()
+    except OSError:
+        return False
+    if not owner.isdigit() or int(owner) != pid:
+        return False
+    path = f"/tmp/.X11-unix/X{number}"
+    lines = Path("/proc/net/unix").read_text().splitlines()[1:]
+    return any(len(fields) >= 8 and fields[7] == path and fields[3] == "00010000"
+               for fields in map(str.split, lines))
+
+
+def start_private_xvfb(processes):
+    """Starts Xvfb on a random free high display and returns (process, ":N").
+
+    Never `Xvfb -displayfd`: it skips the lock check and can take and later unlink the desktop's
+    display socket. An explicit display makes Xvfb take /tmp/.XN-lock atomically before it creates
+    a socket, so a display that is in use, or won by a concurrent test, makes it exit and another
+    number is tried. The same rule as tests/e2e/lib/xvfb.sh.
+    """
+    failures = []
+    for attempt in range(20):
+        number = 1000 + int.from_bytes(os.urandom(2), "little") % 30000
+        if x_display_in_use(number):
+            continue
+        xvfb = start_process(["Xvfb", f":{number}", "-screen", "0", "640x480x24", "-nolisten", "tcp", "-noreset"],
+                             "xvfb", processes)
+        deadline = time.monotonic() + 10
+        while xvfb.poll() is None and time.monotonic() < deadline:
+            if x_display_ready(number, xvfb.pid):
+                return xvfb, f":{number}"
+            time.sleep(0.01)
+        if xvfb.poll() is None:
+            xvfb.terminate()
+            xvfb.wait()
+        processes.remove(xvfb)
+        failures.append(f":{number} (attempt {attempt + 1}): {(TMP / 'xvfb.log').read_text(errors='replace')}")
+    raise RuntimeError("Xvfb did not start on a private display\n" + "\n".join(failures))
+
+
 def main():
     available = sorted(os.sched_getaffinity(0))
     cpu = available[0]
@@ -287,29 +338,7 @@ def main():
                "build": "Cargo --release; runtime/providers C17 -O2; generated C17 -O2"}
     processes = []
     try:
-        read_fd, write_fd = os.pipe()
-        try:
-            xvfb = start_process(["Xvfb", "-displayfd", str(write_fd), "-screen", "0", "640x480x24",
-                                  "-nolisten", "tcp", "-noreset"], "xvfb", processes, pass_fds=(write_fd,))
-            os.close(write_fd)
-            write_fd = -1
-            deadline = time.monotonic() + 10
-            line = b""
-            while not line.endswith(b"\n"):
-                if len(line) >= 64 or not select.select([read_fd], [], [], max(0, deadline - time.monotonic()))[0]:
-                    raise RuntimeError("Xvfb did not select a display")
-                chunk = os.read(read_fd, 64 - len(line))
-                if not chunk:
-                    raise RuntimeError("Xvfb exited before selecting a display")
-                line += chunk
-            number = line.strip().decode("ascii")
-            if not number.isdigit():
-                raise RuntimeError(f"invalid Xvfb display: {number!r}")
-        finally:
-            os.close(read_fd)
-            if write_fd >= 0:
-                os.close(write_fd)
-        display = f":{number}"
+        xvfb, display = start_private_xvfb(processes)
         os.environ.update({"DISPLAY": display, "SDL_VIDEODRIVER": "x11", "XAUTHORITY": str(TMP / "Xauthority"),
                            "AGENTLANG_WINDOW_SOCKET": str(TMP / "window.sock"),
                            "AGENTLANG_SOUND_SOCKET": str(TMP / "sound.sock")})

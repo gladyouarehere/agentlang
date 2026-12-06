@@ -25,7 +25,9 @@ that run; the maximum game observation was 65.97 ms despite a 16.30 ms p95.
 
 Run on Linux with Python 3, Rust/Cargo, a C compiler, Xvfb, SDL2, X11/XTest and PulseAudio
 development files. The test uses a private Xvfb display and the sound provider's silent capture
-sink; it does not use or control the user's display. It builds the CLI with `cargo build --release
+sink; it does not use or control the user's display. The display is a random free number from
+1000 upwards that Xvfb locks before it creates a socket (the rule of `tests/e2e/lib/xvfb.sh`);
+`Xvfb -displayfd` is not used because it skips that lock and can take the desktop's display. It builds the CLI with `cargo build --release
 --locked`, the runtime and providers with C17 `-O2`, and generated cells with their normal C17
 `-O2` contract. The compiler cache is `build/linux-application-perf`; the runtime and providers
 are rebuilt in a private temporary directory. The report records the revision, binary SHA-256
