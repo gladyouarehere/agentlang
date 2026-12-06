@@ -16,7 +16,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-0da902](.tickets/tk-0da902.md) | open | medium | task | Wait for Linux I/O between cell invocations |  |
 | [tk-11ee88](.tickets/tk-11ee88.md) | open | medium | task | Measure the speed of real Linux applications |  |
 | [tk-2221a1](.tickets/tk-2221a1.md) | open | medium | task | Parse and serve a bounded HTTP request in agentlang |  |
-| [tk-238334](.tickets/tk-238334.md) | open | medium | task | Reuse typed algorithms and collection definitions |  |
 | [tk-44a000](.tickets/tk-44a000.md) | open | medium | task | Publish a Linux guide from install to live edits |  |
 | [tk-469599](.tickets/tk-469599.md) | open | medium | task | Launch a child process with arguments and pipes |  |
 | [tk-4efdc1](.tickets/tk-4efdc1.md) | open | medium | task | Pass callable values with owned captured data |  |
@@ -239,6 +238,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-459421](.tickets/tk-459421.md) | done | medium | bug | Reject an empty prepare migration path before opening inputs |  |
 | [tk-dced2b](.tickets/tk-dced2b.md) | done | medium | task | Prove a checkpointed live edit survives an orderly guest shutdown and cold boot |  |
 | [tk-037869](.tickets/tk-037869.md) | done | medium | task | Recover interactively from a domain error |  |
+| [tk-238334](.tickets/tk-238334.md) | done | medium | task | Reuse typed algorithms and collection definitions |  |
 | [tk-29800d](.tickets/tk-29800d.md) | cancelled | medium | task | Implement symbolic list and tree processing |  |
 | [tk-46b6af](.tickets/tk-46b6af.md) | done | medium | task | Locate and correct a source error from the terminal |  |
 | [tk-5a6d09](.tickets/tk-5a6d09.md) | done | medium | task | Read stdin and write binary-safe stdout and stderr |  |
