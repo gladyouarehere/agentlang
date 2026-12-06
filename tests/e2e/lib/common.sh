@@ -125,7 +125,7 @@ import json, re, sys
 r = json.load(sys.stdin)["result"]
 hashes = {t["name"]: h for h, t in r["manifest"]["types"].items()}
 text = open(sys.argv[1]).read().replace("{{ir_hash}}", r["ir_hash"])
-text = re.sub(r"\{\{type_hash:([A-Za-z0-9_]+)\}\}", lambda m: hashes[m.group(1)], text)
+text = re.sub(r"\{\{type_hash:([^{}]+)\}\}", lambda m: hashes[m.group(1)], text)
 open(sys.argv[2], "w").write(text)
 ' "$1" "$2" || e2e_fail "cannot fill in $1"
 }

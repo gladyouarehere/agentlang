@@ -8,35 +8,7 @@
 #include <sys/socket.h>
 #include <time.h>
 
-/* The private Xvfb has no window manager, so SDL windows are root children. */
-static Window find_window(Display *display, Window target)
-{
-    Window root, parent, *children;
-    unsigned int count;
-    if (!XQueryTree(display, DefaultRootWindow(display), &root, &parent, &children, &count)) {
-        fputs("cannot query Xvfb windows\n", stderr);
-        exit(EXIT_FAILURE);
-    }
-    Window window = None;
-    for (unsigned int i = 0; i < count; ++i) {
-        if (target != None) {
-            if (children[i] == target) window = target;
-        } else {
-            char *title = NULL;
-            if (XFetchName(display, children[i], &title) && title != NULL) {
-                XWindowAttributes attrs;
-                if (strcmp(title, "agentlang") == 0 && XGetWindowAttributes(display, children[i], &attrs) &&
-                    attrs.map_state == IsViewable && attrs.width == 320 && attrs.height == 240) {
-                    window = children[i];
-                }
-                XFree(title);
-            }
-        }
-        if (window != None) break;
-    }
-    if (children != NULL) XFree(children);
-    return window;
-}
+#include "xvfb-window.h"
 
 static int inject(Display *display, Window window)
 {
@@ -78,7 +50,7 @@ int main(int argc, char **argv)
     }
     int ok = 0;
     for (unsigned int i = 0; i < 100; ++i) {
-        Window window = find_window(display, target);
+        Window window = find_xvfb_window(display, target, 320, 240);
         if (target != None && window == None) {
             ok = 1;
             break;

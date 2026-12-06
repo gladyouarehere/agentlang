@@ -75,7 +75,7 @@ def patch(name, expected=0):
     inspection = command('inspect', target)['result']
     hashes = {item['name']: key for key, item in inspection['manifest']['types'].items()}
     text = (examples / name).read_text().replace('{{ir_hash}}', inspection['ir_hash'])
-    text = re.sub(r'\{\{type_hash:([A-Za-z0-9_]+)\}\}', lambda m: hashes[m.group(1)], text)
+    text = re.sub(r'\{\{type_hash:([^{}]+)\}\}', lambda m: hashes[m.group(1)], text)
     path = temporary / name
     path.write_text(text)
     return command('patch', target, str(path), '--probation-ticks', '0', expected=expected)

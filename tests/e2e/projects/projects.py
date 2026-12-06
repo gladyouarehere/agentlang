@@ -217,7 +217,7 @@ def fill(template, target):
     live = ok(*cli("inspect", target), f"inspect {target}")
     hashes = {t["name"]: h for h, t in live["manifest"]["types"].items()}
     text = template.read_text(encoding="utf-8").replace("{{ir_hash}}", live["ir_hash"])
-    return re.sub(r"\{\{type_hash:([A-Za-z0-9_]+)\}\}", lambda m: hashes[m.group(1)], text)
+    return re.sub(r"\{\{type_hash:([^{}]+)\}\}", lambda m: hashes[m.group(1)], text)
 
 
 # ---- scenarios ----------------------------------------------------------------------------------

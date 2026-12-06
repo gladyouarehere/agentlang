@@ -9,23 +9,7 @@
 #include <sys/socket.h>
 #include <time.h>
 
-static Window find_window(Display *display)
-{
-    Window root, parent, *children = NULL, found = None;
-    unsigned int count = 0;
-    if (!XQueryTree(display, DefaultRootWindow(display), &root, &parent, &children, &count)) return None;
-    for (unsigned int i = 0; i < count; ++i) {
-        char *title = NULL;
-        XWindowAttributes attrs;
-        if (XFetchName(display, children[i], &title) && title && !strcmp(title, "agentlang") &&
-            XGetWindowAttributes(display, children[i], &attrs) && attrs.map_state == IsViewable &&
-            attrs.width == 320 && attrs.height == 240) found = children[i];
-        if (title) XFree(title);
-        if (found != None) break;
-    }
-    if (children) XFree(children);
-    return found;
-}
+#include "xvfb-window.h"
 
 static int pixel_matches(Display *display, Window window, int x, int y, const char *color)
 {
@@ -58,7 +42,7 @@ int main(int argc, char **argv)
     int ok = 0;
     if (!strcmp(argv[3], "find") && argc == 4) {
         for (int i = 0; i < 100; ++i) {
-            Window window = find_window(display);
+            Window window = find_xvfb_window(display, None, 320, 240);
             if (window != None) { printf("%lu\n", window); ok = 1; break; }
             nanosleep(&(const struct timespec){.tv_nsec = 50000000}, NULL);
         }
@@ -66,7 +50,7 @@ int main(int argc, char **argv)
         Window window = (Window)strtoul(argv[4], NULL, 10);
         KeySym symbol = XStringToKeysym(argv[5]);
         KeyCode key = XKeysymToKeycode(display, symbol);
-        if (window != None && find_window(display) == window && key != 0) {
+        if (window != None && find_xvfb_window(display, None, 320, 240) == window && key != 0) {
             XSetInputFocus(display, window, RevertToPointerRoot, CurrentTime);
             ok = XTestFakeKeyEvent(display, key, True, 0) && XTestFakeKeyEvent(display, key, False, 0);
             XSync(display, False);
@@ -76,7 +60,7 @@ int main(int argc, char **argv)
         int x = atoi(argv[5]), y = atoi(argv[6]);
         if (window != None && x >= 0 && x < 16 && y >= 0 && y < 12) {
             for (int i = 0; i < 100; ++i) {
-                if (find_window(display) == window && pixel_matches(display, window, x, y, argv[7])) {
+                if (find_xvfb_window(display, None, 320, 240) == window && pixel_matches(display, window, x, y, argv[7])) {
                     ok = 1;
                     break;
                 }

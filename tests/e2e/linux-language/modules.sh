@@ -292,6 +292,8 @@ live=$E2E_TMP/live
 mkdir -p "$live/base/text" "$live/base/app"
 printf '{"format":"agentlang.project/v2","name":"text","sources":["text.al"]}\n' >"$live/base/text/text.alproj"
 cat >"$live/base/text/text.al" <<'AL'
+enum Internal { Hidden }
+
 pub struct Tally {
     words: u64,
 }
@@ -351,6 +353,9 @@ al exec "$E2E_ID" 'return text::words_on_line(4u64);' --returns u64
 assert_exit 0
 assert_field "$AL_OUT" result.value 5
 al eval "$E2E_ID" 'text::helper(1u64)'
+assert_exit 1
+assert_field "$AL_OUT" error.code E_PRIVATE_ITEM
+al exec "$E2E_ID" 'return 0;' --returns text::Internal
 assert_exit 1
 assert_field "$AL_OUT" error.code E_PRIVATE_ITEM
 al call "$E2E_ID" line 2

@@ -48,9 +48,15 @@ export AGENTLANG_RELEASE_ACTIVE
 root=$(cd "$(dirname "$0")/../../.." && pwd -P)
 cd "$root" || exit 1
 out=${AGENTLANG_RELEASE_OUT:-$root/build/release-linux-1.0}
-rm -rf "$out"
+mkdir -p -- "$out" || exit 1
+exec 9<"$out" || exit 1
+flock -n 9 || { echo "release: cannot lock output directory $out" >&2; exit 1; }
+[ ! -L "$out/logs" ] || { echo "release: logs must be a directory in $out" >&2; exit 1; }
 mkdir -p "$out/logs" || exit 1
-: >"$out/gates.jsonl"
+# Start fresh evidence under the documented filenames. The destination may also hold
+# unrelated files, earlier logs or results from other tools.
+rm -f -- "$out/record.json" "$out/tools.json" "$out/perf.json" "$out/gates.jsonl" || exit 1
+: >"$out/gates.jsonl" || exit 1
 tmp=$(mktemp -d /tmp/al-release.XXXXXX) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 130' INT TERM
@@ -63,6 +69,7 @@ gate() {
     name=$1
     shift
     log=$out/logs/$name.log
+    rm -f -- "$log" || exit 1
     printf 'release: %s ...\n' "$name" >&2
     started=$(date +%s)
     "$@" >"$log" 2>&1
@@ -269,5 +276,5 @@ sys.exit(1 if failed else 0)
 PY
 }
 
-main "$@"
+main "$@" 9<&-
 exit $?

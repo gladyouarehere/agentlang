@@ -7,22 +7,7 @@
 #include <sys/socket.h>
 #include <time.h>
 
-static Window find_window(Display *display)
-{
-    Window root, parent, *children = NULL, found = None;
-    unsigned int count = 0;
-    if (!XQueryTree(display, DefaultRootWindow(display), &root, &parent, &children, &count)) return None;
-    for (unsigned int i = 0; i < count; ++i) {
-        char *title = NULL;
-        XWindowAttributes attrs;
-        if (XFetchName(display, children[i], &title) && title && !strcmp(title, "agentlang") &&
-            XGetWindowAttributes(display, children[i], &attrs) && attrs.map_state == IsViewable) found = children[i];
-        if (title) XFree(title);
-        if (found != None) break;
-    }
-    if (children) XFree(children);
-    return found;
-}
+#include "xvfb-window.h"
 
 static int pixels_match(Display *display, Window window, int patched, int width, int height)
 {
@@ -61,13 +46,13 @@ int main(int argc, char **argv)
     int ok = 0;
     if (!strcmp(argv[3], "find") && argc == 4) {
         for (int i = 0; i < 100; ++i) {
-            Window window = find_window(display);
+            Window window = find_xvfb_window(display, None, 0, 0);
             if (window != None) { printf("%lu\n", window); ok = 1; break; }
             nanosleep(&(const struct timespec){.tv_nsec = 50000000}, NULL);
         }
     } else if (!strcmp(argv[3], "resize") && argc == 5) {
         Window window = (Window)strtoul(argv[4], NULL, 10);
-        if (window != None && find_window(display) == window) {
+        if (window != None && find_xvfb_window(display, None, 0, 0) == window) {
             XResizeWindow(display, window, 400, 320);
             XSync(display, False);
             ok = 1;
@@ -76,7 +61,7 @@ int main(int argc, char **argv)
         Window window = (Window)strtoul(argv[4], NULL, 10);
         int patched = atoi(argv[5]), width = atoi(argv[6]), height = atoi(argv[7]);
         for (int i = 0; i < 100; ++i) {
-            if (find_window(display) == window && pixels_match(display, window, patched, width, height)) {
+            if (find_xvfb_window(display, None, 0, 0) == window && pixels_match(display, window, patched, width, height)) {
                 ok = 1;
                 break;
             }

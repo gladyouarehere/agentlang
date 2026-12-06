@@ -78,7 +78,10 @@ impl<'a> Program<'a> {
 
     pub fn drop_helpers(&mut self) -> String {
         let ct = self.ct;
-        ct.drop_helpers(|ty| self.site(&format!("destruction of {ty}"), &no_span(), "dropping elements".into()))
+        ct.drop_helpers(|ty| {
+            let description = if ct.layout(ty).kind == "seq" { "dropping sequence elements" } else { "dropping array elements" };
+            self.site(&format!("destruction of {ty}"), &no_span(), description.into())
+        })
     }
 
     fn fail(&mut self, message: String) {
@@ -611,16 +614,22 @@ impl<'p, 'a> FnLower<'p, 'a> {
             ForIter::Handles(place) => {
                 let plan = self.plan(place);
                 let lv = self.resolve(&plan);
-                let n = self.let_temp("u32", &format!("({lv}).high"));
+                let relocatable = plan.projs.iter().any(|p| matches!(p, Proj::Seq { .. }));
+                let a = self.temp();
+                let n = if relocatable {
+                    self.let_temp("u32", &format!("({lv}).high"))
+                } else {
+                    self.line(&format!("const al_arena_t *{a} = &({lv});"));
+                    self.let_temp("u32", &format!("{a}->high"))
+                };
                 let i = self.let_temp("u32", "0u");
                 let label = self.strip_open(site, "u32", "u32", &i, &n);
                 // A sequence containing the arena may move between iterations. Retain the
                 // evaluated indices and watermark, then resolve the current element at each visit.
-                let lv = if plan.projs.iter().any(|p| matches!(p, Proj::Seq { .. })) {
-                    self.resolve(&plan)
-                } else { lv };
-                let a = self.temp();
-                self.line(&format!("const al_arena_t *{a} = &({lv});"));
+                if relocatable {
+                    let lv = self.resolve(&plan);
+                    self.line(&format!("const al_arena_t *{a} = &({lv});"));
+                }
                 // The slot bound is fixed at the start; each slot is tested when reached. The
                 // generation array has `high` entries, so the read is in bounds.
                 let g = self.let_temp("u32", &format!("{i} < {a}->high ? {a}->gens[{i}] : 0u"));
