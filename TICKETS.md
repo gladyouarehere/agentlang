@@ -23,7 +23,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-556bd6](.tickets/tk-556bd6.md) | open | medium | task | Look up text keys in maps and sets |  |
 | [tk-64cf92](.tickets/tk-64cf92.md) | open | medium | task | Qualify the Linux language 1.0 release |  |
 | [tk-7e3303](.tickets/tk-7e3303.md) | open | medium | task | Accept and serve multiple loopback TCP clients |  |
-| [tk-9638dc](.tickets/tk-9638dc.md) | open | medium | task | Keep typed Linux resources across live edits |  |
 | [tk-990623](.tickets/tk-990623.md) | open | medium | task | Ship a word-count tool written in agentlang |  |
 | [tk-a357be](.tickets/tk-a357be.md) | open | medium | task | Play short PCM effects on Linux |  |
 | [tk-b4460c](.tickets/tk-b4460c.md) | open | medium | task | Draw frames and retain the window across a patch |  |
@@ -246,6 +245,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-62c2b7](.tickets/tk-62c2b7.md) | done | medium | task | Read command-line arguments and return an exit status |  |
 | [tk-68832a](.tickets/tk-68832a.md) | done | medium | task | Import named libraries across local projects |  |
 | [tk-89bcd8](.tickets/tk-89bcd8.md) | cancelled | medium | task | Close the Common Lisp application capability matrix |  |
+| [tk-9638dc](.tickets/tk-9638dc.md) | done | medium | task | Keep typed Linux resources across live edits |  |
 | [tk-99f5df](.tickets/tk-99f5df.md) | done | medium | task | Build a reusable local package and distribute an application |  |
 | [tk-ae7737](.tickets/tk-ae7737.md) | cancelled | medium | task | Establish an executable Common Lisp comparison corpus |  |
 | [tk-daf635](.tickets/tk-daf635.md) | cancelled | medium | task | Support extensible generic dispatch in live programs |  |
