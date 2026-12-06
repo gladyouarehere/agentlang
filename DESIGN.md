@@ -1879,6 +1879,17 @@ Every operation that writes checks its traps before it changes the logical strin
 
 **Admission (§2.3).** (1) Region allocation in the state's domain; the services of `Bytes`. (2) Reached only through second-class `in` and `inout` borrows. (3) One canonical type node and the fixed manifest layout `string`. (4) Pure; output goes through `println` and its `stdout` capability. (5) Existing registered diagnostics. (6) Every operation yields a value, `TRAP_INDEX_OOB`, `TRAP_CAST_RANGE` or `TRAP_OOM`; invalid input is a value. (7) Checkpoints carry exactly the bytes; no address enters an encoding.
 
+#### 10.6.19 Text-key maps and sets (A80)
+
+The `stdlib/textmap` library stores `String` keys with byte-exact equality, including empty strings and U+0000. `counts.alproj` provides `textmap`, a map to `u64`; another named manifest in that directory can specialize the same `map.al` on a different storable `Element` (§10.6.12), including an owned type. `set.alproj` provides `textset`, a set using the same map implementation.
+
+`textmap::new` makes an empty map. `len` counts entries; `index(in map, in key)` returns `Option<usize>` naming the entry in `map.entries`, and `same_keys` compares key membership without comparing values. To read or update a value, use that entry's `value` field. `insert(inout map, Entry { key, value })` consumes the owned entry and returns true for a new key, false when it replaces an existing value. `remove(inout map, in key)` returns whether the key existed. `textset` supplies `new`, `len`, `contains`, `insert`, `remove` and `equal`; set equality ignores insertion order.
+
+Entries traverse in insertion order. Replacing a key keeps its position; removal shifts later entries; reinsertion appends. An index is valid only until the next removal. Applications may read entries and update their values, but must not mutate keys, entry order or the bucket sequence directly: struct fields are public in this language and the library cannot enforce that invariant. Keys use 64-bit FNV-1a and linear probing, starting with 16 buckets and doubling above half occupancy. Removal rebuilds the index; it takes linear space and can trap on allocation failure without losing the previous map. Growing and rebuilding prepare the index before changing entries, so an allocation failure or cooperative interruption does not leave a partial index.
+
+The map is ordinary agentlang source: its owned sequences, strings and element values use their existing IR, reflected layouts, checkpoint and migration rules. It adds no capability, host resource, native address, escaping borrow or new trap. Checkpoints retain entry order and the index. Comparing map values remains an application operation because the specialization does not impose an equality operation on `Element`.
+
+
 
 
 ## 11. Amendment Log (Revision 2)
@@ -1966,3 +1977,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A77 | Admit a separately linked SDL2 window provider and nonblocking window/input imports (§§8.5, 10.6.16). | A live game needs a visible window and keyboard events without display-library calls or blocking waits on the cell stack. |
 | A78 | Admit bounded, nonblocking RGBA window frames through the existing window provider (§§8.5, 10.6.17). | A live game must draw application-generated pixels without retaining a borrow or calling display libraries on a cell stack. |
 | A79 | Admit `String`, owned always-well-formed UTF-8 text with the representation and storage rules of `Bytes`: the `string_*` built-ins, `println(in t)`, layout kind `string`, reflection kind `AL_K_STRING`, the `{"chars", "text"}` inspection encoding paginated by code points, ALSTATE1 validation, identity migration and `String` as a library specialization argument (§§4.1, 4.7, 8.7, 10.6.12, 10.6.18). | Everyday tools, servers and games store, join, search and print text. Byte buffers carry no encoding, so every program would re-implement UTF-8 decoding and could store invalid text; code point and byte operations must be distinguished explicitly, and invalid input must arrive as a value rather than a trap. |
+| A80 | Add a text-key map library and a set built on it (§10.6.19), using ordinary specialized agentlang types and deterministic probing and traversal. | Word counters and other Linux tools need lookup, deletion and durable iteration without implementing ownership and collision handling themselves. |
