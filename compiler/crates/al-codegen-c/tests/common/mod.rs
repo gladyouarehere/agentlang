@@ -94,6 +94,7 @@ pub fn mini_host(sanitize: bool) -> PathBuf {
         for src in ["guard", "domain", "arena", "bytes", "reflect", "json", "platform", "resource", "host"] {
             cmd.arg(root.join(format!("runtime/src/{src}.c")));
         }
+        cmd.arg(root.join("providers/event/event.c"));
         cmd.args(["-o"]).arg(&out).args(["-pthread", "-ldl", "-lm"]);
         let o = cmd.output().expect("run cc");
         assert!(o.status.success(), "mini_host build failed:\n{}", String::from_utf8_lossy(&o.stderr));

@@ -67,6 +67,7 @@ REF_FLAGS = ["-std=c17", "-O2", "-fPIC", "-shared", "-fno-strict-aliasing", "-ff
              "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
 HOST_FLAGS = ["-std=c17", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
 HOST_SOURCES = ["guard", "domain", "arena", "bytes", "reflect", "json", "platform", "resource", "host"]
+PROVIDER_SOURCES = ["event/event.c"]
 
 # Text of the shipped header that the benchmark-only variants replace. Each must occur exactly
 # once, so any change to the header fails loudly instead of measuring the wrong thing.
@@ -346,6 +347,7 @@ def main():
         tasks.append((f"{cc} bench_host", [path] + HOST_FLAGS + ["-I", os.path.join(RUNTIME, "include"),
                       "-I", os.path.join(BENCH, "ref"), os.path.join(BENCH, "harness", "bench_host.c")] +
                       [os.path.join(RUNTIME, "src", f"{s}.c") for s in HOST_SOURCES] +
+                      [os.path.join(REPO, "providers", s) for s in PROVIDER_SOURCES] +
                       ["-o", host, "-pthread", "-ldl", "-lm"], None))
         for w in WORKLOADS:
             so = os.path.join(out, cc, "ref", f"{w}.so")

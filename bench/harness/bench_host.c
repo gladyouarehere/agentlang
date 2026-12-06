@@ -406,7 +406,7 @@ static bool load_cell(bench_t *b, void *dl, const char **why)
     al_platform_error_t perr = {0};
     /* The benchmark grants exactly the capabilities the cell declares. */
     if (!b->imports || !al_platform_resolve(b->d->imports, b->d->import_count, b->d->caps, b->d->cap_count,
-                                            b->imports, &perr))
+                                            false, b->imports, &perr))
         return *why = perr.code ? perr.code : "import allocation", false;
     if (!(b->domain = al_domain_create(0))) return *why = "domain allocation", false;
     b->api = (al_host_api_t){
