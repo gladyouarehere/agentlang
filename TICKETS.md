@@ -156,6 +156,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-6c8180](.tickets/tk-6c8180.md) | done | high | task | Store and grow a byte buffer in live state |  |
 | [tk-d9d7e5](.tickets/tk-d9d7e5.md) | done | high | task | Carry data in enum variants and match exhaustively |  |
 | [tk-e51804](.tickets/tk-e51804.md) | done | high | task | Install and uninstall the Linux toolchain locally |  |
+| [tk-73f187](.tickets/tk-73f187.md) | done | high | bug | Link the event provider into compiler and benchmark test hosts |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
