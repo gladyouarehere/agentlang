@@ -35,6 +35,22 @@ static al_ctx_t ctx = { .api = &api };
     assert(trapped == AL_TRAP_##code && at_site == SITE); \
 } while (0)
 
+static void seq_abi(void)
+{
+    const al_host_api_t legacy = {.abi_version = AL_RT_ABI_VERSION,
+                                  .api_size = offsetof(al_host_api_t, seq_append), .trap = trap};
+    al_ctx_t old = {.api = &legacy};
+    uint64_t value = 0;
+    al_seq_t s = {.data = (uint8_t *)&value, .cap = 1};
+    *(uint64_t *)al_seq_append(&old, &s, sizeof(value), SITE) = 42;
+    assert(*(const uint64_t *)al_seq_at(&old, &s, 0, sizeof(value), SITE) == 42 && value == 42);
+    EXPECT_TRAP(INDEX_OOB, al_seq_at(&old, &s, 1, sizeof(value), SITE));
+    EXPECT_TRAP(INVALID_STATE, al_seq_append(&old, &s, sizeof(value), SITE));
+    uint64_t out = 0;
+    EXPECT_TRAP(INVALID_STATE, al_seq_remove(&old, &s, 0, sizeof(value), &out, SITE));
+    assert(s.len == 1 && value == 42 && out == 0);
+}
+
 #define COMMON(T, LO, HI, BITS) do { \
     assert(al_add_##T(&ctx, HI, 0, SITE) == HI); \
     EXPECT_TRAP(INT_OVERFLOW, al_add_##T(&ctx, HI, 1, SITE)); \
@@ -354,6 +370,7 @@ int main(void) {
     abi_struct_layouts();
     abi_descriptor_layouts();
     EXPECT_TRAP(ASSERT, abi_trap_noreturn());
+    seq_abi();
     numbers();
     bool_cast_bounds();
     overflow_edges();

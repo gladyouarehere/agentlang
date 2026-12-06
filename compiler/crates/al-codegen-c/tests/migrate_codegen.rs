@@ -926,3 +926,56 @@ fn migration_locals_annotated_with_an_abbreviated_old_hash_build_and_run() {
     let outcome = live.verify(&source, &[]);
     assert!(outcome.diagnostics.iter().any(|d| d.code == "E_PATCH_HASH_MISMATCH"), "{:?}", outcome.diagnostics);
 }
+
+#[test]
+fn nested_owned_sequences_migrate_and_clone_without_touching_the_old_state() {
+    let live = live(r#"
+        struct Entry { data: Bytes }
+        struct State { entries: Seq<Seq<Entry>>, stable: Seq<Bytes> }
+        cell queue { state: State; }
+        fn queue.init() -> State {
+            let mut entries: Seq<Seq<Entry>> = seq_new();
+            let mut group: Seq<Entry> = seq_new();
+            let mut data = bytes_new();
+            bytes_push(inout data, 3u8);
+            seq_push(inout group, Entry { data: move data });
+            seq_push(inout entries, move group);
+            let mut stable: Seq<Bytes> = seq_new();
+            let mut label = bytes_new();
+            bytes_push(inout label, 4u8);
+            seq_push(inout stable, move label);
+            return State { entries: move entries, stable: move stable };
+        }
+        fn queue.step(inout s: State, dt: f64) -> void {}
+    "#);
+    let built = patch(&live, r#"
+        patch queue base #{{ir_hash}} {
+            struct Entry { data: Bytes, tag: u64 }
+            migrate Entry#{{type_hash:Entry}} -> Entry (old) {
+                return Entry { tag: 7u64, ..old };
+            }
+            fn queue.init() -> State {
+                return State { entries: seq_new(), stable: seq_new() };
+            }
+            fn queue.step(inout s: State, dt: f64) -> void {
+                let mut group = seq_remove(inout s.entries, 0);
+                let mut job = seq_remove(inout group, 0);
+                bytes_set(inout job.data, 0, 5u8);
+                seq_push(inout group, move job);
+                seq_push(inout s.entries, move group);
+                let mut label = seq_remove(inout s.stable, 0);
+                bytes_set(inout label, 0, 6u8);
+                seq_push(inout s.stable, move label);
+            }
+        }
+    "#);
+    let params = with_request(&built.params, json!({"probation_ticks": 1}));
+    let out = apply(&live, 0, &[(params, 0)], false);
+    let patched = &out["patches"][0];
+    assert_eq!(patched["reply"]["ok"], true, "{patched}");
+    assert_eq!(patched["state"]["result"]["value"], json!({
+        "entries": [[{"data": {"len": 1, "hex": "05"}, "tag": 7}]],
+        "stable": [{"len": 1, "hex": "06"}]
+    }));
+    assert_eq!(patched["old_digest_before"], patched["old_digest_after"]);
+}

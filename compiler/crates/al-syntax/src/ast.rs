@@ -300,6 +300,7 @@ pub enum TypeKind {
     Named(NamedType),
     Array(Box<Type>, IntegerLiteral),
     Arena(Box<Type>),
+    Seq(Box<Type>),
     /// The owned growable byte buffer (Linux 1.0, A62).
     Bytes,
     Handle(Box<Type>),

@@ -13,6 +13,7 @@ pub(crate) enum Ty {
     Named { name: String, old: Option<String> },
     Array(Box<Ty>, u32),
     Arena(Box<Ty>),
+    Seq(Box<Ty>),
     Handle(Box<Ty>),
     Option(Box<Ty>),
     /// The owned growable byte buffer (A62).
@@ -45,6 +46,7 @@ impl Ty {
             Ty::Named { name, .. } => name.clone(),
             Ty::Array(t, n) => format!("[{}; {n}]", t.render(hashes)),
             Ty::Arena(t) => format!("Arena<{}>", t.render(hashes)),
+            Ty::Seq(t) => format!("Seq<{}>", t.render(hashes)),
             Ty::Handle(t) => format!("Handle<{}>", t.render(hashes)),
             Ty::Option(t) => format!("Option<{}>", t.render(hashes)),
             Ty::Bytes => al_ir::BYTES.into(),
@@ -57,7 +59,7 @@ impl Ty {
     pub(crate) fn is_error(&self) -> bool {
         match self {
             Ty::Error => true,
-            Ty::Array(t, _) | Ty::Arena(t) | Ty::Handle(t) | Ty::Option(t) => t.is_error(),
+            Ty::Array(t, _) | Ty::Arena(t) | Ty::Seq(t) | Ty::Handle(t) | Ty::Option(t) => t.is_error(),
             _ => false,
         }
     }
@@ -65,14 +67,14 @@ impl Ty {
     pub(crate) fn mentions_old(&self) -> bool {
         match self {
             Ty::Named { old, .. } => old.is_some(),
-            Ty::Array(t, _) | Ty::Arena(t) | Ty::Handle(t) | Ty::Option(t) => t.mentions_old(),
+            Ty::Array(t, _) | Ty::Arena(t) | Ty::Seq(t) | Ty::Handle(t) | Ty::Option(t) => t.mentions_old(),
             _ => false,
         }
     }
 
     pub(crate) fn element(&self) -> Option<&Ty> {
         match self {
-            Ty::Array(t, _) | Ty::Arena(t) | Ty::Handle(t) | Ty::Option(t) => Some(t),
+            Ty::Array(t, _) | Ty::Arena(t) | Ty::Seq(t) | Ty::Handle(t) | Ty::Option(t) => Some(t),
             _ => None,
         }
     }
@@ -178,6 +180,7 @@ impl Model {
                 Err(_) => Ty::Error,
             },
             TypeKind::Arena(t) => Ty::Arena(Box::new(self.resolve(t))),
+            TypeKind::Seq(t) => Ty::Seq(Box::new(self.resolve(t))),
             TypeKind::Handle(t) => Ty::Handle(Box::new(self.resolve(t))),
             TypeKind::Option(t) => Ty::Option(Box::new(self.resolve(t))),
             TypeKind::Bytes => Ty::Bytes,
@@ -192,7 +195,7 @@ impl Model {
 
     pub(crate) fn is_copy(&self, ty: &Ty) -> bool {
         match ty {
-            Ty::Arena(_) | Ty::Bytes => false,
+            Ty::Arena(_) | Ty::Seq(_) | Ty::Bytes => false,
             Ty::Array(t, _) | Ty::Option(t) => self.is_copy(t),
             Ty::Named { name, .. } => self.types.get(name).is_none_or(|t| t.copy),
             _ => true,
@@ -238,6 +241,7 @@ pub(crate) fn ast_type(ty: &Ty) -> Option<Type> {
         Ty::Named { name, .. } => TypeKind::Named(NamedType { name: name.clone(), hash: None }),
         Ty::Array(t, n) => TypeKind::Array(wrap(t)?, IntegerLiteral { digits: n.to_string(), radix: Radix::Decimal, suffix: None }),
         Ty::Arena(t) => TypeKind::Arena(wrap(t)?),
+        Ty::Seq(t) => TypeKind::Seq(wrap(t)?),
         Ty::Handle(t) => TypeKind::Handle(wrap(t)?),
         Ty::Option(t) => TypeKind::Option(wrap(t)?),
         Ty::Bytes => TypeKind::Bytes,

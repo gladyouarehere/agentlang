@@ -93,6 +93,49 @@ fn builtins(inout pool: Arena<Node>, x: u8) -> i64 {
 }
 
 #[test]
+fn sequences_infer_from_storage_and_transfer_owned_elements() {
+    accept(&format!("{}{CELL}", r#"
+struct Bag { rows: Seq<Seq<Bytes>>, counts: Seq<u8> }
+enum Result { Buffer(Seq<Bytes>), Empty }
+fn fresh() -> Seq<Bytes> { return seq_new(); }
+fn replace(inout b: Bag) -> Result {
+    b.counts = seq_new();
+    seq_push(inout b.counts, 7);
+    for i in 0..seq_len(in b.counts) {
+        assert seq_get(in b.counts, i) == 7;
+    }
+    seq_push(inout b.rows, seq_new());
+    seq_push(inout b.rows, fresh());
+    let mut row = seq_remove(inout b.rows, 0);
+    let value = bytes_new();
+    seq_push(inout row, move value);
+    assert bytes_len(in seq_remove(inout row, 0)) == 0;
+    return Result::Buffer(move row);
+}
+fn bag() -> Bag { return Bag { rows: seq_new(), counts: seq_new() }; }
+"#));
+}
+
+#[test]
+fn sequences_reject_wrong_elements_and_overlapping_mutations() {
+    for (body, expected) in [
+        ("let s = seq_new();", "E_TYPE_ANNOTATION_NEEDED"),
+        ("let mut s: Seq<u8> = seq_new(); seq_push(inout s, 1i64);", "E_TYPE_MISMATCH"),
+        ("let s: Seq<u8> = seq_new(); let x = seq_get(in s, 0u8);", "E_TYPE_MISMATCH"),
+        ("let s: Seq<Bytes> = seq_new(); let x = seq_get(in s, 0);", "E_PARTIAL_MOVE"),
+        ("let mut s: Seq<Bytes> = seq_new(); let b = bytes_new(); seq_push(inout s, b);", "E_MOVE_REQUIRED"),
+        ("let s: Seq<u8> = seq_new(); let x = seq_remove(inout s, 0);", "E_MUTATE_IN"),
+        ("let s: Seq<u8> = seq_new(); let x = s[0u8];", "E_TYPE_MISMATCH"),
+        ("let mut s: Seq<Bytes> = seq_new(); seq_push(inout s, seq_remove(inout s, 0));", "E_ALIAS_CONFLICT"),
+        ("let mut s: Seq<usize> = seq_new(); let x = seq_get(in s, seq_remove(inout s, 0));", "E_ALIAS_CONFLICT"),
+        ("let mut s: Seq<Bytes> = seq_new(); let b = bytes_new(); seq_push(inout s, move b); let n = bytes_len(in b);", "E_USE_AFTER_MOVE"),
+    ] {
+        let diagnostics = check(&format!("fn f() -> void {{ {body} }}"));
+        assert_eq!(errors(&diagnostics).iter().map(|d| d.code).collect::<Vec<_>>(), [expected], "{body}\n{diagnostics:?}");
+    }
+}
+
+#[test]
 fn disjoint_field_inout_for_and_match_forms_externs_and_owned_moves() {
     accept(&format!("{}{CELL}", r#"
 struct Pair { left: i64, right: i64 }

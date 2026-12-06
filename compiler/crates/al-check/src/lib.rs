@@ -355,7 +355,7 @@ fn declarations(items: &[Item], out: &mut Vec<Diagnostic>) {
                     format!("{}#{hash} names a type of the base program; it is only valid in a migrate block", n.name),
                     json!({"form": "old type", "name": n.name})));
             },
-            TypeKind::Array(t, _) | TypeKind::Arena(t) | TypeKind::Handle(t) | TypeKind::Option(t) => hashes(t, out),
+            TypeKind::Array(t, _) | TypeKind::Arena(t) | TypeKind::Seq(t) | TypeKind::Handle(t) | TypeKind::Option(t) => hashes(t, out),
             _ => {}
         }
     }
@@ -408,7 +408,7 @@ codes![
     (E_IMPURE_INVARIANT, "Impure invariant", "An invariant may call only pure functions.", "invariant: al_clock_now_ns() > 0;", "Test stored state without an effectful call."),
     (W_CAP_UNUSED, "Unused function capability", "No call in the function body requires this declared capability.", "fn idle() caps [log] -> void {}", "Remove the unused capability."),
     (E_TYPE_MISMATCH, "Type mismatch", "A value does not have the type its context requires, or an operator is not defined for its operand type. There are no implicit conversions; move applies only to owned values.", "fn f(x: u8, y: i8) -> u8 { return x + y; }", "Use a value of the expected type or convert it with the suggested cast<T>(…)."),
-    (E_TYPE_ANNOTATION_NEEDED, "Type annotation needed", "None, arena_new() and migrate(…) take their type from the context, and this context gives none.", "let a = arena_new();", "Annotate the binding, for example let a: Arena<i64> = arena_new();."),
+    (E_TYPE_ANNOTATION_NEEDED, "Type annotation needed", "None, arena_new(), seq_new() and migrate(…) take their type from the context, and this context gives none.", "let a = arena_new();", "Annotate the binding, for example let a: Arena<i64> = arena_new();."),
     (E_CAST_INVALID, "Invalid conversion", "cast converts between numbers, from bool to an integer, and between a C-like enum and u32; truncate converts between integers only.", "cast<bool>(1)", "Use a listed conversion, or compare with != 0 to get a bool."),
     (E_UNKNOWN_NAME, "Unknown name", "No binding, parameter or function of this name is in scope.", "return missing;", "Declare the name or correct its spelling."),
     (E_UNKNOWN_VARIANT, "Unknown variant", "The enum declares no variant of this name.", "Mode::Missing", "Use one of the variants listed in the details."),

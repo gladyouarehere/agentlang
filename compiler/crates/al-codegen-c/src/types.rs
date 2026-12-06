@@ -66,6 +66,7 @@ impl<'a> CTypes<'a> {
             },
             "handle" => "al_handle_t".into(),
             "arena" => "al_arena_t".into(),
+            "seq" => "al_seq_t".into(),
             "bytes" => "al_bytes_t".into(),
             _ => format!("al_g_t{}", self.tag(name)),
         }
@@ -74,7 +75,7 @@ impl<'a> CTypes<'a> {
     /// Whether the type is passed and returned as a C aggregate (by pointer for `in`, `inout` and
     /// results). Handles are 8-byte structs but behave as scalars.
     pub fn is_aggregate(&self, name: &str) -> bool {
-        self.try_layout(name).is_some_and(|t| matches!(t.kind.as_str(), "struct" | "array" | "option" | "arena" | "bytes" | "payload_enum"))
+        self.try_layout(name).is_some_and(|t| matches!(t.kind.as_str(), "struct" | "array" | "option" | "arena" | "seq" | "bytes" | "payload_enum"))
     }
 
     pub fn is_copy(&self, name: &str) -> bool { self.try_layout(name).is_none_or(|t| t.copy) }
@@ -213,6 +214,7 @@ impl<'a> CTypes<'a> {
                 "option" => ("AL_K_OPTION", index(t.elem.as_deref().unwrap()), 0, t.payload_offset.unwrap_or(0)),
                 "handle" => ("AL_K_HANDLE", index(t.elem.as_deref().unwrap()), 0, 0),
                 "arena" => ("AL_K_ARENA", index(t.elem.as_deref().unwrap()), 0, 0),
+                "seq" => ("AL_K_SEQ", index(t.elem.as_deref().unwrap()), 0, 0),
                 "bytes" => ("AL_K_BYTES", 0, 0, 0),
                 "payload_enum" => ("AL_K_PAYLOAD_ENUM", 0, t.variants.len() as u32, t.payload_offset.unwrap_or(0)),
                 other => panic!("unknown layout kind {other}"),
@@ -250,16 +252,14 @@ impl<'a> CTypes<'a> {
         out
     }
 
-    /// Destruction helpers of the owned (non-`Copy`) structs and arrays: they release every arena
-    /// they contain through the host API. They have no loops over unbounded data and are not
-    /// recursive (types contain each other acyclically), so they need no safepoints.
-    pub fn drop_helpers(&self) -> String {
+    /// Destruction helpers of owned composites. A sequence of Copy elements only frees its buffer.
+    pub fn drop_helpers(&self, mut seq_site: impl FnMut(&str) -> u32) -> String {
         let mut protos = String::new();
         let mut out = String::new();
         for name in self.dependency_order() {
             let t = self.layout(name);
-            // Options are always Copy (E_OPTION_ELEM_NOT_COPY), so only structs, arrays and payload enums own.
-            if t.copy || !matches!(t.kind.as_str(), "struct" | "array" | "payload_enum") { continue; }
+            if t.copy || !matches!(t.kind.as_str(), "struct" | "array" | "payload_enum" | "seq")
+                || (t.kind == "seq" && self.is_copy(self.elem(name))) { continue; }
             let c = self.c(name);
             let f = self.drop_fn(name);
             writeln!(protos, "static void {f}(al_ctx_t *ctx, {c} *p);").unwrap();
@@ -278,6 +278,20 @@ impl<'a> CTypes<'a> {
                 }
                 writeln!(out, "    default: break;
     }}").unwrap();
+            } else if t.kind == "seq" {
+                let elem = self.elem(name);
+                let ec = self.c(elem);
+                let site = seq_site(name);
+                // Empty values require no service call, including on an older host.
+                writeln!(out, "    if (p->data == NULL) return;").unwrap();
+                // Detach before polling: after a trap, domain reclamation can free the whole old value.
+                writeln!(out, "    al_seq_t old = *p;\n    *p = (al_seq_t){{0}};").unwrap();
+                writeln!(out, "    const size_t len = al_bytes_len(&old);").unwrap();
+                writeln!(out, "    for (size_t i = 0; i < len; i = al_wrapping_add_usize(i, 1u)) {{").unwrap();
+                writeln!(out, "        al_safepoint(ctx, {site}u);").unwrap();
+                writeln!(out, "        {ec} *item = al_seq_at(ctx, &old, i, sizeof({ec}), {site}u);").unwrap();
+                writeln!(out, "        {}\n    }}", self.drop_stmt(elem, "*item")).unwrap();
+                writeln!(out, "    ctx->api->bytes_destroy(ctx, &old);").unwrap();
             } else {
                 let count = t.count.expect("array count");
                 writeln!(out, "    for (size_t i = 0; i < {count}u; i = al_wrapping_add_usize(i, 1u))").unwrap();
@@ -299,6 +313,8 @@ impl<'a> CTypes<'a> {
             format!("ctx->api->arena_destroy(ctx, &({lv}));")
         } else if kind == "bytes" {
             format!("ctx->api->bytes_destroy(ctx, &({lv}));")
+        } else if kind == "seq" && self.is_copy(self.elem(name)) {
+            format!("if (({lv}).data != NULL) ctx->api->bytes_destroy(ctx, &({lv}));")
         } else {
             format!("{}(ctx, &({lv}));", self.drop_fn(name))
         }

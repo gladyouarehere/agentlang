@@ -235,6 +235,7 @@ pub(crate) fn generate_unit(ir: &ProgramIr, opts: &GenOptions, patch: Option<&Pa
         _ => None,
     };
     if let Some(m) = &migration { checked.extend(m.checked.iter().cloned()); }
+    let drop_helpers = prog.drop_helpers();
     let sites = std::mem::take(&mut prog.sites);
 
     let mut manifest = fin.manifest.clone();
@@ -254,7 +255,7 @@ pub(crate) fn generate_unit(ir: &ProgramIr, opts: &GenOptions, patch: Option<&Pa
     c.push_str(&prototypes);
     if let Some(m) = &migration { c.push_str(&m.prototypes); }
     c.push('\n');
-    c.push_str(&ct.drop_helpers());
+    c.push_str(&drop_helpers);
     c.push_str(&bodies);
     if let Some(m) = &migration { c.push_str(&m.code); }
     c.push_str(&hooks);

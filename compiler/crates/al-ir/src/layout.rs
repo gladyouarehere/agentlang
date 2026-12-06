@@ -72,6 +72,7 @@ enum Shape<'a> {
     Option(Edge<'a>),
     Handle(Edge<'a>),
     Arena(Edge<'a>),
+    Seq(Edge<'a>),
     Bytes,
 }
 
@@ -79,7 +80,7 @@ impl<'a> Shape<'a> {
     fn value_edge(&self, index: usize) -> Option<&Edge<'a>> {
         match self {
             Self::Struct(fields) => fields.get(index).map(|(_, ty)| ty),
-            Self::Array(elem, _) | Self::Option(elem) | Self::Arena(elem) if index == 0 => Some(elem),
+            Self::Array(elem, _) | Self::Option(elem) | Self::Arena(elem) | Self::Seq(elem) if index == 0 => Some(elem),
             Self::PayloadEnum(variants) => variants.iter().filter_map(|(_, edge)| edge.as_ref()).nth(index),
             _ => None,
         }
@@ -149,7 +150,7 @@ impl<'a> Shape<'a> {
                     layout.elem = Some(elem.name.clone());
                     (layout, json!({"agentlang": "type/v1", "kind": "handle", "elem": elem.name}))
                 }
-                Self::Array(elem, _) | Self::Option(elem) | Self::Arena(elem) => {
+                Self::Array(elem, _) | Self::Option(elem) | Self::Arena(elem) | Self::Seq(elem) => {
                     let Some(ty) = table.get(&elem.name) else { return Ok(None) };
                     let mut layout = match self {
                         Self::Array(_, count) => {
@@ -168,6 +169,7 @@ impl<'a> Shape<'a> {
                             align_up(ty.size.max(4), ty.align.max(4)).ok_or_else(overflow)?;
                             TypeLayout::new(name, "arena", 40, 8, false)
                         }
+                        Self::Seq(_) => TypeLayout::new(name, "seq", BYTES_SIZE, 8, false),
                         Self::Option(_) => return Err(diagnostic("E_OPTION_ELEM_NOT_COPY", elem.span, "Option elements must be Copy")),
                         Self::Arena(_) => return Err(diagnostic("E_ARENA_ELEM_NOT_COPY", elem.span, "Arena elements must be Copy")),
                         _ => unreachable!(),
@@ -301,6 +303,7 @@ impl<'a> Graph<'a> {
             TypeKind::Option(elem) => Some(Shape::Option(self.ty(elem)?)),
             TypeKind::Handle(elem) => Some(Shape::Handle(self.ty(elem)?)),
             TypeKind::Arena(elem) => Some(Shape::Arena(self.ty(elem)?)),
+            TypeKind::Seq(elem) => Some(Shape::Seq(self.ty(elem)?)),
             TypeKind::Bytes => Some(Shape::Bytes),
         };
         let name = type_name(ty);
