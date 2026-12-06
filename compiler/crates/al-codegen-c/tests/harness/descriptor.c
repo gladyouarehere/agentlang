@@ -190,6 +190,7 @@ static void dump_tables(const al_cell_descriptor_t *d)
         [AL_K_ENUM] = "enum", [AL_K_STRUCT] = "struct", [AL_K_ARRAY] = "array",
         [AL_K_OPTION] = "option", [AL_K_HANDLE] = "handle", [AL_K_ARENA] = "arena",
         [AL_K_SEQ] = "seq",
+        [AL_K_STRING] = "string",
     };
     assert(!d->base_ir_hash && !d->migrate_from_hash && !d->migrate);
     puts(d->manifest_json);
