@@ -417,6 +417,7 @@ impl<'a> Formatter<'a> {
                 f.text("]");
             }
             TypeKind::Arena(element) => f.generic("Arena<", element),
+            TypeKind::Seq(element) => f.generic("Seq<", element),
             TypeKind::Handle(element) => f.generic("Handle<", element),
             TypeKind::Option(element) => f.generic("Option<", element),
         });

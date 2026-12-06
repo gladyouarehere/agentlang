@@ -67,9 +67,11 @@ enum {
     AL_K_F32, AL_K_F64,
     AL_K_ENUM, AL_K_STRUCT, AL_K_ARRAY, AL_K_OPTION, AL_K_HANDLE, AL_K_ARENA,
     AL_K_BYTES, /* A62 */
-    AL_K_PAYLOAD_ENUM /* u32 tag at 0; fields[i] per variant, type UINT32_MAX for a unit variant (DESIGN.md §10.6.3) */
+    AL_K_PAYLOAD_ENUM, /* u32 tag at 0; fields[i] per variant, type UINT32_MAX for a unit variant (DESIGN.md §10.6.3) */
+    AL_K_SEQ
 };
-_Static_assert(AL_K_ARENA == 18 && AL_K_BYTES == 19 && AL_K_PAYLOAD_ENUM == 20, "agentlang ABI 1 type kinds");
+_Static_assert(AL_K_ARENA == 18 && AL_K_BYTES == 19 && AL_K_PAYLOAD_ENUM == 20 && AL_K_SEQ == 21,
+               "agentlang ABI 1 type kinds");
 
 enum { AL_UNIT_EVAL = 1, AL_UNIT_EXEC = 2 };
 
@@ -88,6 +90,9 @@ typedef struct al_bytes {
     uint32_t len, cap;
 } al_bytes_t;
 #define AL_BYTES_MAX UINT32_MAX
+
+/* The same layout as Bytes, with len and cap counted in elements. */
+typedef al_bytes_t al_seq_t;
 
 _Static_assert(sizeof(al_handle_t) == 8 && _Alignof(al_handle_t) == 4 &&
                offsetof(al_handle_t, gen) == 4, "agentlang ABI 1 handle layout");
@@ -131,6 +136,9 @@ struct al_host_api {
     void (*bytes_grow)(al_ctx_t *, al_bytes_t *, uint32_t site); /* cap > len, or TRAP_OOM */
     void (*bytes_destroy)(al_ctx_t *, al_bytes_t *);
     void (*bytes_clone)(al_ctx_t *, const al_bytes_t *src, al_bytes_t *dst, uint32_t site);
+    /* Additive Seq services. */
+    void *(*seq_append)(al_ctx_t *, al_seq_t *, size_t elem_size, uint32_t site);
+    void (*seq_remove)(al_ctx_t *, al_seq_t *, size_t index, size_t elem_size, void *out, uint32_t site);
 };
 
 typedef struct al_field_desc {
@@ -312,6 +320,34 @@ AL_PRIVATE_INLINE size_t al_bytes_len(const al_bytes_t *b) { return b->len; }
 
 /* Clearing keeps the capacity. */
 AL_PRIVATE_INLINE void al_bytes_clear(al_bytes_t *b) { b->len = 0u; }
+
+/* The caller initializes the returned slot immediately, without a trap or poll in between. */
+AL_PRIVATE_INLINE void *al_seq_append(al_ctx_t *ctx, al_seq_t *s, size_t size, uint32_t site)
+{
+    if (AL_PRIVATE_UNLIKELY(s->len == s->cap)) {
+        if (ctx->api->api_size < offsetof(al_host_api_t, seq_append) + sizeof(ctx->api->seq_append))
+            al_trap(ctx, AL_TRAP_INVALID_STATE, site);
+        return ctx->api->seq_append(ctx, s, size, site);
+    }
+    return s->data + s->len++ * size;
+}
+
+AL_PRIVATE_INLINE void *al_seq_at(al_ctx_t *ctx, const al_seq_t *s, size_t i, size_t size, uint32_t site)
+{
+    if (AL_PRIVATE_UNLIKELY(i >= s->len))
+        al_trap(ctx, AL_TRAP_INDEX_OOB, site);
+    return s->data + i * size;
+}
+
+/* out is distinct from the sequence storage. */
+AL_PRIVATE_INLINE void al_seq_remove(al_ctx_t *ctx, al_seq_t *s, size_t i, size_t size,
+                                     void *out, uint32_t site)
+{
+    if (AL_PRIVATE_UNLIKELY(ctx->api->api_size <
+                            offsetof(al_host_api_t, seq_remove) + sizeof(ctx->api->seq_remove)))
+        al_trap(ctx, AL_TRAP_INVALID_STATE, site);
+    ctx->api->seq_remove(ctx, s, i, size, out, site);
+}
 
 /* arg(i) (DESIGN.md §10.6.5): a new buffer with the bytes of program argument i. count, len and
  * byte are the program's al_arg_count, al_arg_len and al_arg_byte imports. An index at or past

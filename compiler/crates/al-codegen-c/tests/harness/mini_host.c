@@ -114,6 +114,18 @@ static void api_bytes_clone(al_ctx_t *ctx, const al_bytes_t *src, al_bytes_t *ds
     if (!al_bytes_clone_in(ctx_domain(ctx), src, dst)) al_guard_trap(ctx, AL_TRAP_OOM, site);
 }
 
+static void *api_seq_append(al_ctx_t *ctx, al_seq_t *s, size_t size, uint32_t site)
+{
+    void *slot = al_seq_append_in(ctx_domain(ctx), s, size);
+    if (!slot) al_guard_trap(ctx, AL_TRAP_OOM, site);
+    return slot;
+}
+
+static void api_seq_remove(al_ctx_t *ctx, al_seq_t *s, size_t i, size_t size, void *out, uint32_t site)
+{
+    if (!al_seq_remove_in(s, i, size, out)) al_guard_trap(ctx, AL_TRAP_INDEX_OOB, site);
+}
+
 static void call_init(al_ctx_t *ctx, void *arg)
 {
     run_t *r = arg;
@@ -301,6 +313,14 @@ static uint64_t digest_value(uint64_t h, const al_type_desc_t *types, uint32_t t
         const al_bytes_t *b = (const al_bytes_t *)(const void *)p;
         return b->cap ? fnv(h, b->data, b->cap) : h;
     }
+    case AL_K_SEQ: {
+        const al_seq_t *s = (const al_seq_t *)(const void *)p;
+        size_t size = types[t->elem].size;
+        h = fnv(h, s->data, (size_t)s->len * size);
+        for (uint32_t i = 0; i < s->len; ++i)
+            h = digest_value(h, types, t->elem, s->data + (size_t)i * size);
+        return h;
+    }
     case AL_K_STRUCT:
         for (uint32_t i = 0; i < t->count; i++)
             h = digest_value(h, types, t->fields[i].type, p + t->fields[i].offset);
@@ -487,6 +507,7 @@ int main(int argc, char **argv)
         .arena_alloc = api_arena_alloc, .arena_free = api_arena_free,
         .arena_clone_shape = api_arena_clone_shape,
         .bytes_grow = api_bytes_grow, .bytes_destroy = api_bytes_destroy, .bytes_clone = api_bytes_clone,
+        .seq_append = api_seq_append, .seq_remove = api_seq_remove,
     };
     r.ctx.api = &r.api;
     atomic_init(&r.ctx.poll, 0);

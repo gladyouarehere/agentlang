@@ -153,7 +153,8 @@ pub fn generate_unit(live: &ProgramIr, unit: &CheckedUnit, platform: &Platform) 
     let entry = prog.site(name, &unit.body().span, name.into());
     let header = fn_header(&ct, "al_g_unit", &params, ret);
     let body = FnLower::new(&mut prog, name, unit.drops()).function(&params, ret, unit.body(), entry);
-    if let Some(error) = prog.error { return Err(internal(format!("unit code generation failed: {error}"))); }
+    if let Some(error) = prog.error.take() { return Err(internal(format!("unit code generation failed: {error}"))); }
+    let drop_helpers = prog.drop_helpers();
     let sites = prog.sites;
     writeln!(bodies, "{header}\n{{\n{body}}}\n").unwrap();
     checked.extend(["al_g_unit".into(), "al_g_run".into()]);
@@ -162,7 +163,7 @@ pub fn generate_unit(live: &ProgramIr, unit: &CheckedUnit, platform: &Platform) 
     c.push_str("#include \"agentlang_rt.h\"\n\n");
     c.push_str(&ct.declarations());
     c.push_str(&prototypes);
-    c.push_str(&ct.drop_helpers());
+    c.push_str(&drop_helpers);
     c.push_str(&bodies);
     writeln!(c, "static void al_g_run(al_ctx_t *ctx, {state_const}void *state, void *result_out)\n{{").unwrap();
     c.push_str(&entry_check(entry));

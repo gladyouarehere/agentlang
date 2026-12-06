@@ -67,6 +67,21 @@ fn ir_decoder_rejects_duplicate_json_keys() {
 }
 
 #[test]
+fn nested_sequence_types_round_trip_with_element_dependent_hashes() {
+    let ir = checked("struct Item { value: Bytes } struct Bag { items: Seq<Seq<Item>> }", "", &[]);
+    let encoded = crate::emit(&ir).unwrap();
+    assert_eq!(crate::parse(&encoded).unwrap(), ir);
+    assert_eq!(std::str::from_utf8(&encoded).unwrap().matches(r#""type_kind":"seq""#).count(), 2);
+    let inner = &ir.types["Seq<Item>"];
+    let outer = &ir.types["Seq<Seq<Item>>"];
+    assert_eq!((outer.kind.as_str(), outer.size, outer.align, outer.copy, outer.elem.as_deref()),
+        ("seq", 16, 8, false, Some("Seq<Item>")));
+    assert_eq!(outer.type_hash, hash(&json!({"agentlang":"type/v1", "kind":"seq", "elem":inner.type_hash})));
+    let changed = checked("struct Item { value: u8 } struct Bag { items: Seq<Seq<Item>> }", "", &[]);
+    assert_ne!(outer.type_hash, changed.types["Seq<Seq<Item>>"].type_hash);
+}
+
+#[test]
 fn reordering_declarations_or_cell_members_only_changes_program_hash() {
     let state = "struct S { ready: bool }";
     let cell = "cell c { state: S; invariant: state.ready; }";

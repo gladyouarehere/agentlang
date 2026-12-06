@@ -169,6 +169,10 @@ impl<'a> Planner<'a> {
                     self.derive(elem(&a), elem(&b)).map_err(Failure::nested)?;
                     Arena
                 }
+                ("seq", "seq") => {
+                    self.derive(elem(&a), elem(&b)).map_err(Failure::nested)?;
+                    Seq
+                }
                 ("handle", "handle") => {
                     self.retarget(elem(&a), elem(&b)).map_err(|cause| match cause {
                         Failure::Reported => Failure::Reported,
@@ -352,7 +356,7 @@ fn compatible_side(ty: &Ty, base: bool, old: &ProgramIr, new: &ProgramIr) -> boo
         Ty::Named { name, old: origin } if base != origin.is_some() => {
             old.types.get(name).zip(new.types.get(name)).is_some_and(|(a, b)| a.type_hash == b.type_hash)
         }
-        Ty::Array(t, _) | Ty::Arena(t) | Ty::Option(t) | Ty::Handle(t) => compatible_side(t, base, old, new),
+        Ty::Array(t, _) | Ty::Arena(t) | Ty::Seq(t) | Ty::Option(t) | Ty::Handle(t) => compatible_side(t, base, old, new),
         Ty::Str | Ty::Void | Ty::Error => false,
         _ => true,
     }

@@ -57,7 +57,8 @@ pub fn lower_migrate(decl: &PatchItem, new: &ProgramIr, old: &ProgramIr)
                     }
                     break;
                 }
-                TypeKind::Array(child, _) | TypeKind::Arena(child) | TypeKind::Option(child) | TypeKind::Handle(child) => t = child,
+                TypeKind::Array(child, _) | TypeKind::Arena(child) | TypeKind::Seq(child)
+                | TypeKind::Option(child) | TypeKind::Handle(child) => t = child,
                 _ => break,
             }
         },

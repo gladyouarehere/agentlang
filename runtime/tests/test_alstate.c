@@ -1335,6 +1335,86 @@ static void test_payload_enum(void)
     al_domain_destroy(d);
 }
 
+typedef struct { uint64_t id; bool valid; al_seq_t items; } seq_row_t;
+enum { Q_U64, Q_BOOL, Q_ITEMS, Q_ROW, Q_ROWS, Q_N };
+static const al_field_desc_t seq_row_fields[] = {
+    FIELD(seq_row_t, id, Q_U64), FIELD(seq_row_t, valid, Q_BOOL), FIELD(seq_row_t, items, Q_ITEMS),
+};
+static const al_type_desc_t seq_types[Q_N] = {
+    [Q_U64] = SCALAR(AL_K_U64, uint64_t), [Q_BOOL] = SCALAR(AL_K_BOOL, bool),
+    [Q_ITEMS] = {.kind = AL_K_SEQ, .size = sizeof(al_seq_t), .align = 8, .elem = Q_U64},
+    [Q_ROW] = STRUCT(seq_row_t, seq_row_fields, 0),
+    [Q_ROWS] = {.kind = AL_K_SEQ, .size = sizeof(al_seq_t), .align = 8, .elem = Q_ROW},
+};
+
+static void test_seq_checkpoint(void)
+{
+    const uint64_t id = UINT64_C(0x1122334455667788);
+    uint64_t item = UINT64_C(0x67452301efcdab89);
+    seq_row_t rows[] = {
+        {.id = id, .valid = true, .items = {.data = (uint8_t *)&item, .len = 1, .cap = 1}},
+        {.id = 7},
+    };
+    al_seq_t outer = {.data = (uint8_t *)rows, .len = 2, .cap = 2};
+    buf_t file = {0};
+    al_alstate_anchor_t anchor = golden_anchor();
+    al_alstate_error_t err;
+    CHECK(encode(seq_types, Q_ROWS, &outer, &anchor, &file, &err));
+    /* Count, id, bool, nested count and item, then id, bool and empty count. No padding. */
+    static const unsigned char expected[] = {
+        2, 0, 0, 0, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 1, 1, 0, 0, 0,
+        0x89, 0xab, 0xcd, 0xef, 1, 0x23, 0x45, 0x67, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    };
+    CHECK(file.len == PAYLOAD_OFF + sizeof(expected) + 4);
+    if (file.len != PAYLOAD_OFF + sizeof(expected) + 4) { free(file.data); return; }
+    CHECK(!memcmp(file.data + PAYLOAD_OFF, expected, sizeof(expected)));
+    void *state;
+    al_domain_t *domain;
+    const size_t charge = sizeof(outer) + sizeof(rows) + sizeof(item);
+    hook_t h = {.deny = UINT32_MAX};
+    al_alstate_decode_opts_t opts = {.mem_limit = charge, .may_alloc = hook, .user = &h};
+    CHECK(decode_mem(file.data, file.len, &anchor, seq_types, Q_ROWS, &opts, &state, &domain, &err));
+    if (domain) {
+        const al_seq_t *s = state;
+        const seq_row_t *r = (const seq_row_t *)s->data;
+        CHECK(s->len == 2 && s->cap == 2 && al_domain_bytes(domain) == charge);
+        CHECK(r[0].id == id && r[0].valid && r[0].items.len == 1 && r[0].items.cap == 1);
+        CHECK((uintptr_t)r[0].items.data % _Alignof(uint64_t) == 0);
+        CHECK(*(const uint64_t *)r[0].items.data == item && r[1].id == 7 && !r[1].valid);
+        CHECK(r[1].items.data == NULL && r[1].items.len == 0 && r[1].items.cap == 0);
+        al_domain_destroy(domain);
+    }
+    CHECK(h.calls == 3 && h.sizes[0] == sizeof(outer) && h.sizes[1] == sizeof(rows) &&
+          h.sizes[2] == sizeof(item));
+    for (uint32_t deny = 0; deny < 3; deny++) {
+        h = (hook_t){.deny = deny};
+        CHECK(!decode_mem(file.data, file.len, &anchor, seq_types, Q_ROWS, &opts, &state, &domain,
+                          &err) && !strcmp(err.code, "E_OOM") && h.calls == deny + 1);
+        if (domain) al_domain_destroy(domain);
+    }
+    h = (hook_t){.deny = UINT32_MAX};
+    opts.mem_limit = charge - 1;
+    CHECK(!decode_mem(file.data, file.len, &anchor, seq_types, Q_ROWS, &opts, &state, &domain, &err) &&
+          !strcmp(err.code, "E_OOM") && h.calls == 2);
+    if (domain) al_domain_destroy(domain);
+
+    static const struct { unsigned at, value; uint32_t max_allocs; } invalid[] = {
+        {0, 3, 1}, /* len cannot fit even the shortest rows */
+        {13, 4, 2}, /* nested len cannot fit its u64s */
+        {33, 2, 3}, /* invalid bool after nested allocations */
+        {0, 1, 3}, /* trailing bytes, even though first row is valid */
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        unsigned char *p = file.data + PAYLOAD_OFF;
+        memcpy(p, expected, sizeof(expected));
+        p[invalid[i].at] = (unsigned char)invalid[i].value;
+        fix_crc(file.data, file.len);
+        EXPECT_REJECT("sequence payload", seq_types, Q_ROWS, file.data, file.len, &anchor,
+                      "E_CHECKPOINT_INVALID", invalid[i].max_allocs);
+    }
+    free(file.data);
+}
+
 int main(void)
 {
     memset(hash1, '1', 64);
@@ -1350,6 +1430,7 @@ int main(void)
     test_codec_reject();
     test_allocate_gate();
     test_payload_enum();
+    test_seq_checkpoint();
 #if defined(__LP64__) && defined(__x86_64__) && defined(__linux__) && defined(__gnu_linux__)
     CHECK(al_alstate_host_target() && !strcmp(al_alstate_host_target(), target));
 #else

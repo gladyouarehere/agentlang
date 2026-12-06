@@ -76,9 +76,18 @@ impl<'a> Program<'a> {
         (self.sites.len() - 1) as u32
     }
 
+    pub fn drop_helpers(&mut self) -> String {
+        let ct = self.ct;
+        ct.drop_helpers(|ty| self.site(&format!("destruction of {ty}"), &no_span(), "dropping sequence elements".into()))
+    }
+
     fn fail(&mut self, message: String) {
         if self.error.is_none() { self.error = Some(message); }
     }
+}
+
+pub(crate) fn no_span() -> Span {
+    Span { file: Default::default(), start: 0, end: 0, line: 0, col: 0, end_line: 0, end_col: 0 }
 }
 
 fn truncate(mut s: String, limit: usize) -> String {
@@ -101,6 +110,7 @@ struct Binding {
 enum Proj {
     Field(String),
     Index { idx: String, check: Option<(u32, u32)> },
+    Seq { idx: String, elem: String, site: u32 },
     Arena { handle: String, binding: Option<(String, usize)>, elem: String, site: u32 },
 }
 
@@ -790,6 +800,8 @@ impl<'p, 'a> FnLower<'p, 'a> {
                         _ => None,
                     };
                     p.projs.push(Proj::Arena { handle: i, binding, elem: layout.elem.clone().unwrap_or_default(), site });
+                } else if layout.kind == "seq" {
+                    p.projs.push(Proj::Seq { idx: i, elem: self.ct().elem(&base_ty).to_owned(), site });
                 } else {
                     let len = layout.count.unwrap_or(0);
                     let bounded = matches!(&idx.kind, ExprKind::Name(n)
@@ -829,6 +841,12 @@ impl<'p, 'a> FnLower<'p, 'a> {
                         let t = self.let_temp("usize", &format!("al_index(ctx, {idx}, {len}u, {site}u)"));
                         format!("{cur}.e[{t}]")
                     } else { format!("{cur}.e[{idx}]") };
+                }
+                Proj::Seq { idx, elem, site } => {
+                    let t = self.temp();
+                    let c = self.c_ty(elem);
+                    self.line(&format!("{c} *{t} = ({c} *)al_seq_at(ctx, &({cur}), {idx}, sizeof({c}), {site}u);"));
+                    cur = format!("(*{t})");
                 }
                 Proj::Arena { handle, binding, elem, site } => {
                     let key = binding.as_ref().filter(|(_, stamp)| *stamp == self.mutation)
@@ -1198,8 +1216,17 @@ impl<'p, 'a> FnLower<'p, 'a> {
         result
     }
 
-    /// The address of an `in` arena argument of a built-in, resolved now (after the other
-    /// arguments), and an owned temporary to destroy afterwards.
+    /// Plan a built-in receiver; read-only borrows may hold an owned temporary.
+    fn builtin_receiver(&mut self, e: &Expr, ty: &str) -> (Plan, Option<String>) {
+        if is_place(e) {
+            (self.plan(e), None)
+        } else {
+            let t = self.decl_temp(ty);
+            self.build(e, &t);
+            (Plan { root: t.clone(), projs: Vec::new(), drops: Vec::new() }, Some(t))
+        }
+    }
+
     fn builtin(&mut self, e: &Expr, name: &str, args: &[Arg], later: bool, dest: Option<&str>) -> Option<String> {
         let ty = self.ty(e);
         let ct = self.ct();
@@ -1214,13 +1241,7 @@ impl<'p, 'a> FnLower<'p, 'a> {
             "arena_alloc" | "arena_free" | "arena_contains" | "arena_get" | "arena_len" => {
                 let arena_ty = self.ty(&args[0].value);
                 let elem = ct.elem(&arena_ty).to_string();
-                let (plan, owned) = if is_place(&args[0].value) {
-                    (self.plan(&args[0].value), None)
-                } else {
-                    let t = self.decl_temp(&arena_ty);
-                    self.build(&args[0].value, &t);
-                    (Plan { root: t.clone(), projs: Vec::new(), drops: Vec::new() }, Some(t))
-                };
+                let (plan, owned) = self.builtin_receiver(&args[0].value, &arena_ty);
                 let second = if name == "arena_alloc" {
                     // The element must be addressable for the host call.
                     if ct.is_aggregate(&elem) {
@@ -1263,9 +1284,9 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 }
                 Some(result)
             }
-            "bytes_new" => {
+            "bytes_new" | "seq_new" => {
                 let d = match dest { Some(d) => d.to_string(), None => self.decl_temp(&ty) };
-                self.line(&format!("{d} = (al_bytes_t){{0}};"));
+                self.line(&format!("{d} = ({}){{0}};", ct.c(&ty)));
                 Some(d)
             }
             "arg" => {
@@ -1282,19 +1303,13 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 self.line(&format!("al_arg_get(ctx, {count}, {len}, {byte}, {i}, &({d}), {site}u);"));
                 Some(d)
             }
-            "bytes_push" | "bytes_len" | "bytes_get" | "bytes_set" | "bytes_clear" => {
+            "bytes_push" | "bytes_len" | "seq_len" | "bytes_get" | "bytes_set" | "bytes_clear" => {
                 let bytes_ty = self.ty(&args[0].value);
-                let (plan, owned) = if is_place(&args[0].value) {
-                    (self.plan(&args[0].value), None)
-                } else {
-                    let t = self.decl_temp(&bytes_ty);
-                    self.build(&args[0].value, &t);
-                    (Plan { root: t.clone(), projs: Vec::new(), drops: Vec::new() }, Some(t))
-                };
+                let (plan, owned) = self.builtin_receiver(&args[0].value, &bytes_ty);
                 let rest: Vec<String> = (1..args.len()).map(|i| self.value(&args[i].value, arg_later(i))).collect();
                 let lv = self.resolve(&plan);
                 let result = match name {
-                    "bytes_len" => Some(self.let_temp("usize", &format!("al_bytes_len(&({lv}))"))),
+                    "bytes_len" | "seq_len" => Some(self.let_temp("usize", &format!("al_bytes_len(&({lv}))"))),
                     "bytes_clear" => { self.line(&format!("al_bytes_clear(&({lv}));")); None }
                     _ => {
                         let site = self.site(&e.span);
@@ -1308,6 +1323,37 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 if let Some(t) = owned {
                     let stmt = ct.drop_stmt(&bytes_ty, &t);
                     self.line(&stmt);
+                }
+                result
+            }
+            "seq_push" | "seq_get" | "seq_remove" => {
+                let seq_ty = self.ty(&args[0].value);
+                let (plan, owned) = self.builtin_receiver(&args[0].value, &seq_ty);
+                // A pushed Copy aggregate may itself live in the buffer about to grow.
+                let other = self.value(&args[1].value, name == "seq_push");
+                let lv = self.resolve(&plan);
+                let site = self.site(&e.span);
+                let c = ct.c(ct.elem(&seq_ty));
+                let result = match name {
+                    "seq_push" => {
+                        self.line(&format!("*({c} *)al_seq_append(ctx, &({lv}), sizeof({c}), {site}u) = {other};"));
+                        None
+                    }
+                    "seq_get" => {
+                        let get = format!("*(const {c} *)al_seq_at(ctx, &({lv}), {other}, sizeof({c}), {site}u)");
+                        Some(match dest {
+                            Some(d) => { self.line(&format!("{d} = {get};")); d.to_string() }
+                            None => self.let_temp(&ty, &get),
+                        })
+                    }
+                    _ => {
+                        let d = match dest { Some(d) => d.to_string(), None => self.decl_temp(&ty) };
+                        self.line(&format!("al_seq_remove(ctx, &({lv}), {other}, sizeof({c}), &({d}), {site}u);"));
+                        Some(d)
+                    }
+                };
+                if let Some(t) = owned {
+                    self.line(&ct.drop_stmt(&seq_ty, &t));
                 }
                 result
             }
@@ -1353,6 +1399,7 @@ pub const BUILTINS: &[&str] = &[
     "arena_new", "arena_alloc", "arena_free", "arena_contains", "arena_get", "arena_len", "is_some", "is_none",
     "unwrap", "unwrap_or", "wrapping_add", "wrapping_sub", "wrapping_mul", "swap",
     "bytes_new", "bytes_push", "bytes_len", "bytes_get", "bytes_set", "bytes_clear", "arg",
+    "seq_new", "seq_push", "seq_len", "seq_get", "seq_remove",
 ];
 
 pub fn is_place(e: &Expr) -> bool {

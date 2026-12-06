@@ -36,7 +36,8 @@ bool al_reflect_resolve(const al_type_desc_t *types, uint32_t type_count, uint32
 typedef bool (*al_arena_visitor)(const al_arena_t *arena, uint32_t elem, void *user);
 bool al_reflect_walk_arenas(const al_type_desc_t *types, uint32_t type, const void *ptr,
                             al_arena_visitor visit, void *user);
-/* Visit every owned buffer: arenas and (A62) byte buffers. A NULL visitor skips that kind. */
+/* Visit owned buffers, using the bytes visitor for both Bytes and Seq storage.
+ * For Seq, its len/cap count elements, not bytes. A NULL visitor skips that kind. */
 typedef bool (*al_bytes_visitor)(const al_bytes_t *bytes, void *user);
 bool al_reflect_walk_owned(const al_type_desc_t *types, uint32_t type, const void *ptr,
                            al_arena_visitor arena, al_bytes_visitor bytes, void *user);
@@ -46,9 +47,9 @@ bool al_reflect_clone(const al_type_desc_t *types, uint32_t type, const void *sr
 bool al_reflect_validate(const al_type_desc_t *types, uint32_t type, const void *ptr,
                          const char **reason);
 
-/* Load-time structural check of a descriptor's type table (DESIGN.md §10.6.3):
- * every kind is known and every payload-enum entry is consistent. Returns NULL,
- * or the problem with the offending type index in *index_out. */
+/* Load-time structural check of a descriptor's type table: known kinds, valid
+ * payload-enum and sequence layouts, and acyclic layout graphs for sequences.
+ * Returns NULL, or the problem with the offending type index in *index_out. */
 const char *al_reflect_types_problem(const al_type_desc_t *types, uint32_t type_count,
                                      uint32_t *index_out);
 

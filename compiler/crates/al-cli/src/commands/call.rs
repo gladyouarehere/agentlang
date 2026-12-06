@@ -36,16 +36,14 @@ fn entry<'a>(ir: &'a ProgramIr, name: &str) -> Option<&'a Signature> {
     })
 }
 
-// Even None or an empty arena cannot make a handle-bearing parameter representable, and a
-// byte buffer has an inspection encoding but no argument encoding (DESIGN.md §10.6.2).
+// These types have an inspection encoding but cannot be constructed from a call argument.
 fn contains_handles<'a>(types: &'a TypeTable, root: &'a str) -> bool {
     let mut seen = BTreeSet::new();
     let mut pending = vec![root];
     while let Some(name) = pending.pop() {
         if !seen.insert(name) { continue; }
         if let Some(t) = types.get(name) {
-            // A62: a byte buffer has an inspection encoding, but no argument encoding.
-            if matches!(t.kind.as_str(), "handle" | "arena" | "bytes") { return true; }
+            if matches!(t.kind.as_str(), "handle" | "arena" | "bytes" | "seq") { return true; }
             pending.extend(t.elem.as_deref());
             pending.extend(t.fields.iter().map(|f| f.ty.as_str()));
         }
@@ -180,7 +178,7 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
         let ty = type_name(&p.ty);
         if contains_handles(&live.ir.types, &ty) {
             return Err(Failure::new(EXIT_DIAGNOSTICS, "E_CALL_ARG_UNSUPPORTED", format!("{}: {ty} has no JSON argument encoding", p.name),
-                json!({"parameter":p.name,"expected":ty,"hint":"Read the handle, arena or byte buffer from state inside exec."})));
+                json!({"parameter":p.name,"expected":ty,"hint":"Read the value from state inside exec."})));
         }
         let invalid = || bad(format!("{}: expected {ty} in JSON encoding", p.name))
             .with_detail("parameter", json!(p.name)).with_detail("expected", json!(ty));
