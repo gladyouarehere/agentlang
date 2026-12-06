@@ -2,6 +2,7 @@
 #define _DEFAULT_SOURCE /* MAP_ANONYMOUS and MAP_STACK for the cell-thread stack */
 #include "agentlang_host.h"
 #include "agentlang_host_base.h"
+#include "agentlang_resource.h"
 #include "agentlang_native.h"
 #include "agentlang_platform.h"
 #include "agentlang_reflect.h"
@@ -82,6 +83,7 @@ typedef struct host_ctx {
 } host_ctx_t;
 
 struct al_host {
+    al_resources_t resources;
     al_ctx_t ctx;
     host_ctx_t hctx;
     al_host_api_t api;
@@ -1248,6 +1250,7 @@ static bool run_trial(al_host_t *host, trial_t *t, al_host_error_t *err, uint64_
     al_host_event_t ev = {.kind = AL_HOST_EV_ACTIVATE, .gen = gen};
     emit(host, &ev);
 
+    host->resources.trial = true;
     uint32_t ran = 0;
     double dt = nominal_dt(host);
     for (; ran < t->probation; ran++) {
@@ -1280,6 +1283,7 @@ static bool run_trial(al_host_t *host, trial_t *t, al_host_error_t *err, uint64_
     fill_commit(host, t, gen, seq, &prev, run->state, run->tick, ran, &c);
     vote_t vote = decide(host, &c, err);
     if (vote == VOTE_VETO) goto rollback;
+    al_resources_finish(&host->resources, true);
 
     /* Publish: the new generation, its state and the grants, together. */
     grants_free(host->grants, host->grant_count);
@@ -1326,6 +1330,7 @@ static bool run_trial(al_host_t *host, trial_t *t, al_host_error_t *err, uint64_
     return true;
 
 rollback:
+    al_resources_finish(&host->resources, false);
     history_release(host, &slot);
     host->active = prev;
     if (t->in_place && ran > 0) {
@@ -2379,6 +2384,8 @@ void al_host_snapshot_discard(al_host_t *h, al_host_snapshot_t *s)
     free(s);
 }
 
+al_resources_t *al_host_resources(al_host_t *h) { return &h->resources; }
+
 bool al_host_replace_state(al_host_t *h, void *state, al_domain_t *domain, al_host_error_t *err)
 {
     const al_cell_descriptor_t *d = h->active.code->d;
@@ -2571,6 +2578,7 @@ static bool start_recovered(al_host_t *host, code_t *code, al_host_error_t *err)
 
 static void host_free(al_host_t *host)
 {
+    al_resources_destroy(&host->resources);
     inst_free(&host->live);
     for (uint32_t i = 0; i < host->ring_len; i++) gen_release(host, &host->ring[i]);
     host->ring_len = 0;
@@ -2685,6 +2693,7 @@ al_host_t *al_host_create(const al_host_config_t *cfg, al_json_t *err_json)
         h->ctx.host = &h->hctx;
         h->hctx.host = h;
         h->hctx.base.user = h;
+        h->hctx.base.resources = &h->resources;
         h->next_gen = h->next_seq = 1;
         atomic_init(&h->step_started, 0);
         atomic_init(&h->exit_requested, false);

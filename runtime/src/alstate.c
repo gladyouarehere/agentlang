@@ -5,6 +5,7 @@
  * capacities, padding, spare slots, free-slot tails or inactive payloads. */
 #include "agentlang_store.h"
 #include "agentlang_reflect.h"
+#include "agentlang_resource.h"
 
 #include <errno.h>
 #include <string.h>
@@ -602,6 +603,7 @@ static bool dec_value(decoder *d, uint32_t type, unsigned char *p)
         al_handle_t h;
         if (!dec_u32(d, &h.index, "truncated handle") || !dec_u32(d, &h.gen, "truncated handle"))
             return false;
+        if (al_resource_token(h)) h = (al_handle_t){0}; /* Never rebind a checkpoint to a new fd. */
         memcpy(p, &h, sizeof(h));
         return true;
     }

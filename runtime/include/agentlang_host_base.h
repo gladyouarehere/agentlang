@@ -9,6 +9,7 @@ typedef struct al_ctx_host {
     struct al_guard *guard;
     struct al_domain *domain;
     void *user;
+    struct al_resources *resources;
 } al_ctx_host_t;
 
 #endif

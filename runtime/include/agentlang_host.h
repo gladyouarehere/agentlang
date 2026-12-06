@@ -311,6 +311,7 @@ int al_host_status(const al_host_t *host);
 const char *const *al_host_grants(const al_host_t *host, uint32_t *count);
 size_t al_host_images_loaded(const al_host_t *host);
 bool al_host_tainted(const al_host_t *host);
+struct al_resources *al_host_resources(al_host_t *host);
 
 /* Validate the affected live state after a unit signal. Park if invalid and not
  * about to be replaced by the unit's independent snapshot. */

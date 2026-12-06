@@ -1,6 +1,9 @@
 #define _XOPEN_SOURCE 700
 #include "agentlang_platform.h"
+#include "agentlang_host_base.h"
+#include "agentlang_resource.h"
 #include <assert.h>
+#include <errno.h>
 #include <signal.h>
 #include <float.h>
 #include <math.h>
@@ -295,12 +298,46 @@ static void invoke_resolved(al_ctx_t *ctx, uint32_t i, const char *name, ordered
     }
 }
 
+static void invoke_event_counters(al_ctx_t *ctx, const al_import_t *wanted, uint32_t count) {
+    const char *const names[] = {"al_event_open", "al_event_add", "al_event_take", "al_event_close"};
+    al_fnptr_t events[sizeof names / sizeof names[0]];
+    for (size_t j = 0; j < sizeof events / sizeof events[0]; ++j) {
+        uint32_t i = 0;
+        while (i < count && strcmp(wanted[i].name, names[j]) != 0) ++i;
+        assert(i < count);
+        events[j] = ctx->imports[i];
+    }
+
+    al_handle_t (*open_event)(al_ctx_t *) = (al_handle_t (*)(al_ctx_t *))events[0];
+    int64_t (*add)(al_ctx_t *, al_handle_t, uint64_t) = (int64_t (*)(al_ctx_t *, al_handle_t, uint64_t))events[1];
+    int64_t (*take)(al_ctx_t *, al_handle_t) = (int64_t (*)(al_ctx_t *, al_handle_t))events[2];
+    bool (*close_event)(al_ctx_t *, al_handle_t) = (bool (*)(al_ctx_t *, al_handle_t))events[3];
+    al_handle_t h = open_event(ctx);
+    assert(h.gen != 0);
+    int fd = al_resource_fd(ctx, AL_RESOURCE_EVENT, h);
+    int flags = fcntl(fd, F_GETFL);
+    assert(flags >= 0 && (flags & O_NONBLOCK) && fcntl(fd, F_GETFD) == FD_CLOEXEC);
+    assert(take(ctx, h) == -EAGAIN);
+    assert(add(ctx, h, UINT64_MAX) == -EINVAL);
+    assert(add(ctx, h, 4) == 0 && add(ctx, h, 7) == 0 && take(ctx, h) == 11);
+    assert(add(ctx, h, UINT64_MAX - 1) == 0 && add(ctx, h, 1) == -EAGAIN);
+    assert(take(ctx, h) == INT64_MAX && take(ctx, h) == -EAGAIN);
+    assert(close_event(ctx, h));
+    assert(!close_event(ctx, h) && add(ctx, h, 1) == -EBADF && take(ctx, h) == -EBADF);
+}
+
 static void shuffled_imports(void) {
     size_t count = 0;
     const al_platform_import_t *registry = al_platform_imports(&count);
     enum { SLOTS = 24 };
     assert(count <= SLOTS);
-    const char *const grants[] = {"log", "clock", "stdout", "stderr", "stdin", "args"};
+    const char *const grants[] = {"args", "clock", "event", "log", "stderr", "stdin", "stdout"};
+    size_t cap_count;
+    const char *const *caps = al_platform_caps(&cap_count);
+    assert(cap_count == sizeof grants / sizeof grants[0]);
+    for (size_t i = 0; i < cap_count; ++i) assert(strcmp(caps[i], grants[i]) == 0);
+    al_resources_t resources = {0};
+    al_ctx_host_t base = {.resources = &resources};
     static const char *const args[] = {"ab", ""};
     assert(al_platform_set_args(2, args));
     int out[2];
@@ -327,18 +364,19 @@ static void shuffled_imports(void) {
         for (uint32_t i = 0; i < count; ++i)
             wanted[i] = (al_import_t){registry[perm[i]].name, registry[perm[i]].sig, registry[perm[i]].cap};
         al_platform_error_t err = {0};
-        assert(al_platform_resolve(wanted, (uint32_t)count, grants, 6, true, slots, &err));
+        assert(al_platform_resolve(wanted, (uint32_t)count, grants, (uint32_t)cap_count, true, slots, &err));
         for (uint32_t i = 0; i < count; ++i) assert(slots[i] == registry[perm[i]].fn);
 
         /* Call in a second, independent order; log records keep that order. */
-        al_ctx_t ctx = {.imports = slots};
+        al_ctx_t ctx = {.imports = slots, .host = &base};
         ordered_t expected = {0}, got = {0};
         al_platform_set_log_sink(ordered_log, &got);
         for (uint32_t k = 0; k < count; ++k) {
-            /* 5 is coprime to the import count, so every slot is called once. */
-            const uint32_t i = (uint32_t)((k * 5u + (uint32_t)round) % count);
-            if (!registry[perm[i]].run_once) invoke_resolved(&ctx, i, wanted[i].name, &expected);
+            const uint32_t i = (uint32_t)((count + (uint32_t)round - k) % count);
+            if (!registry[perm[i]].run_once && strncmp(wanted[i].name, "al_event_", 9) != 0)
+                invoke_resolved(&ctx, i, wanted[i].name, &expected);
         }
+        invoke_event_counters(&ctx, wanted, (uint32_t)count);
         al_platform_log_flush();
         assert(got.calls == 3 && expected.calls == 3);
         for (size_t r = 0; r < got.calls; ++r)
@@ -349,6 +387,7 @@ static void shuffled_imports(void) {
         while (strcmp(wanted[at].name, "al_stdout_line") != 0) ++at;
         assert(n == snprintf(want, sizeof want, "out@%u\n", (unsigned)at) && memcmp(line, want, (size_t)n) == 0);
     }
+    al_resources_destroy(&resources);
     al_platform_set_log_sink(NULL, NULL);
     al_platform_set_output_fd(STDOUT_FILENO);
     assert(al_platform_set_args(0, NULL));

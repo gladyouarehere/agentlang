@@ -2,6 +2,7 @@
 #include "agentlang_native.h"
 #include "agentlang_platform.h"
 #include "agentlang_reflect.h"
+#include "agentlang_resource.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -204,6 +205,7 @@ static void m_unit(al_host_t *host, const al_host_req_t *req, al_host_reply_t *r
     if (exec) {
         snapshot = al_host_snapshot_take(host, &err);
         if (!snapshot) goto done;
+        al_host_resources(host)->trial = true;
         al_host_run_guarded(host, live, imports, call_exec, &c, (uint32_t)deadline, &r);
     } else {
         al_host_run_guarded(host, scratch, imports, call_eval, &c, (uint32_t)deadline, &r);
@@ -237,6 +239,7 @@ oom:
 done:
     if (snapshot) {
         /* An uncertain record allows no definite rollback: the service has stopped. */
+        al_resources_finish(al_host_resources(host), !err.code || uncertain);
         if (err.code && !uncertain) {
             al_host_snapshot_restore(host, snapshot);
             al_host_error_bool(&err, "restored", true);

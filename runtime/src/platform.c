@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 #include "agentlang_platform.h"
 #include "agentlang_native.h"
+#include "agentlang_resource.h"
 
 #include <errno.h>
 #include <float.h>
@@ -10,6 +11,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
+#include <sys/eventfd.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -285,6 +289,40 @@ AL_SERVICE static uint8_t al_arg_byte(al_ctx_t *ctx, size_t i, size_t j)
     return i < arg_total && j < arg_lens[i] ? (uint8_t)arg_values[i][j] : 0;
 }
 
+/* ==== Event counters ========================================================= */
+
+AL_SERVICE static al_handle_t al_event_open(al_ctx_t *ctx)
+{
+#ifdef __linux__
+    long fd = syscall(SYS_eventfd2, 0, EFD_NONBLOCK | EFD_CLOEXEC);
+    return al_resource_adopt(ctx, AL_RESOURCE_EVENT, (int)fd);
+#else
+    (void)ctx;
+    return (al_handle_t){0}; /* No Linux event counter on this host. */
+#endif
+}
+
+AL_SERVICE static int64_t al_event_add(al_ctx_t *ctx, al_handle_t h, uint64_t value)
+{
+    int fd = al_resource_fd(ctx, AL_RESOURCE_EVENT, h);
+    if (fd < 0) return -EBADF;
+    return AL_SYS_WRITE(fd, &value, sizeof value) < 0 ? -(int64_t)errno : 0;
+}
+
+AL_SERVICE static int64_t al_event_take(al_ctx_t *ctx, al_handle_t h)
+{
+    int fd = al_resource_fd(ctx, AL_RESOURCE_EVENT, h);
+    if (fd < 0) return -EBADF;
+    uint64_t value;
+    if (AL_SYS_READ(fd, &value, sizeof value) < 0) return -(int64_t)errno;
+    return value > INT64_MAX ? INT64_MAX : (int64_t)value;
+}
+
+AL_SERVICE static bool al_event_close(al_ctx_t *ctx, al_handle_t h)
+{
+    return al_resource_close(ctx, AL_RESOURCE_EVENT, h);
+}
+
 /* ==== Math =================================================================== */
 
 /* floor/ceil on the IEEE representation: bit-exact with C floor/ceil for every
@@ -360,6 +398,7 @@ AL_SERVICE static double al_sqrt_f64(al_ctx_t *ctx, double x) { (void)ctx; retur
     {"al_" #stream "_" #op, "fn al_" #stream "_" #op "(" mode " Bytes, usize, usize) caps [" #stream "] -> i64", \
      #stream, (al_fnptr_t)al_##stream##_##op, doc, PARAMS({mode, "Bytes"}, {"value", "usize"}, {"value", "usize"}), \
      "i64", true}
+#define EVENT_HANDLE "Handle<EventCounter>"
 
 static const al_platform_import_t imports[] = {
     {"al_clock_now_ns", "fn al_clock_now_ns() caps [clock] -> u64", "clock",
@@ -380,6 +419,18 @@ static const al_platform_import_t imports[] = {
     {"al_arg_byte", "fn al_arg_byte(usize, usize) caps [args] -> u8", "args",
      (al_fnptr_t)al_arg_byte, "Return one byte of a program argument, or 0 out of range.",
      PARAMS({"value", "usize"}, {"value", "usize"}), "u8", false},
+    {"al_event_open", "fn al_event_open() caps [event] -> " EVENT_HANDLE, "event",
+     (al_fnptr_t)al_event_open, "Open a nonblocking event counter, or return an invalid handle.",
+     NULL, EVENT_HANDLE, false},
+    {"al_event_add", "fn al_event_add(" EVENT_HANDLE ", u64) caps [event] -> i64", "event",
+     (al_fnptr_t)al_event_add, "Add to an event counter; return 0 or a negative errno.",
+     PARAMS({"value", EVENT_HANDLE}, {"value", "u64"}), "i64", false},
+    {"al_event_take", "fn al_event_take(" EVENT_HANDLE ") caps [event] -> i64", "event",
+     (al_fnptr_t)al_event_take, "Take and reset an event counter; return the count (at most INT64_MAX) or a negative errno.",
+     PARAMS({"value", EVENT_HANDLE}), "i64", false},
+    {"al_event_close", "fn al_event_close(" EVENT_HANDLE ") caps [event] -> bool", "event",
+     (al_fnptr_t)al_event_close, "Close an event counter; return false if the handle is stale.",
+     PARAMS({"value", EVENT_HANDLE}), "bool", false},
     MATH_IMPORT(sqrt, f32, "Return the square root."),
     MATH_IMPORT(floor, f32, "Round down to an integer."),
     MATH_IMPORT(ceil, f32, "Round up to an integer."),
@@ -388,7 +439,7 @@ static const al_platform_import_t imports[] = {
     MATH_IMPORT(ceil, f64, "Round up to an integer."),
 };
 
-static const char *const caps[] = {"args", "clock", "log", "stderr", "stdin", "stdout"};
+static const char *const caps[] = {"args", "clock", "event", "log", "stderr", "stdin", "stdout"};
 
 const al_platform_import_t *al_platform_imports(size_t *count)
 {
@@ -406,6 +457,7 @@ const char *al_platform_cap_doc(const char *name)
 {
     if (strcmp(name, "args") == 0) return "Read the program's command-line arguments.";
     if (strcmp(name, "clock") == 0) return "Read the monotonic clock.";
+    if (strcmp(name, "event") == 0) return "Use nonblocking Linux event counters.";
     if (strcmp(name, "log") == 0) return "Write to the host log sink.";
     if (strcmp(name, "stderr") == 0) return "Write to the program's standard error.";
     if (strcmp(name, "stdin") == 0) return "Read from the program's standard input.";

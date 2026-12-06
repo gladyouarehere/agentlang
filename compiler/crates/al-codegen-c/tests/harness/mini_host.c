@@ -29,6 +29,7 @@
 #define _DEFAULT_SOURCE /* MAP_ANONYMOUS and MAP_STACK */
 #include "agentlang_guard.h"
 #include "agentlang_host_base.h"
+#include "agentlang_resource.h"
 #include "agentlang_json.h"
 #include "agentlang_mem.h"
 #include "agentlang_platform.h"
@@ -493,6 +494,8 @@ int main(int argc, char **argv)
     r.ctx.imports = r.imports;
     r.ctx.host = &r.hctx;
     r.hctx.domain = r.domain;
+    al_resources_t resources = {0};
+    r.hctx.resources = &resources;
 
     if (r.wait) {
         printf("{\"loaded\":true}\n");
@@ -501,6 +504,7 @@ int main(int argc, char **argv)
         if (!fgets(line, sizeof line, stdin)) return fail("wait", "stdin closed");
     }
     int rc = run_on_cell_thread(&r);
+    al_resources_destroy(&resources);
     if (rc) return fail("thread", strerror(rc));
     if (r.error) return fail("cell", r.error);
     rc = report(&r);

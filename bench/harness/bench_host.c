@@ -28,6 +28,7 @@
 #include "agentlang_guard.h"
 #include "agentlang_host.h"
 #include "agentlang_host_base.h"
+#include "agentlang_resource.h"
 #include "agentlang_mem.h"
 #include "agentlang_platform.h"
 #include "agentlang_reflect.h"
@@ -74,6 +75,7 @@ typedef struct {
     const bench_ref_t *ref;
     al_ctx_t ctx;
     al_ctx_host_t hctx;
+    al_resources_t resources;
     al_host_api_t api;
     al_domain_t *domain;
     al_fnptr_t *imports;
@@ -419,6 +421,7 @@ static bool load_cell(bench_t *b, void *dl, const char **why)
     b->ctx.imports = b->imports;
     b->ctx.host = &b->hctx;
     b->hctx.domain = b->domain;
+    b->hctx.resources = &b->resources;
     return true;
 }
 
@@ -505,6 +508,7 @@ int main(int argc, char **argv)
         print_ns(b.ns, n_ns);
     }
     printf("}\n");
+    al_resources_destroy(&b.resources);
     if (b.domain) al_domain_destroy(b.domain);
     free(b.imports);
     free(b.ns);

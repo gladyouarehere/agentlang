@@ -19,6 +19,11 @@ extern "C" fn al_clock_now_ns() caps [clock] -> u64;
 extern "C" fn al_log_str(in text: str) caps [log] -> void;
 extern "C" fn al_log_i64(record: i64) caps [log] -> void;
 extern "C" fn al_log_f64(record: f64) caps [log] -> void;
+struct EventCounter { unused: u8 }
+extern "C" fn al_event_open() caps [event] -> Handle<EventCounter>;
+extern "C" fn al_event_add(h: Handle<EventCounter>, value: u64) caps [event] -> i64;
+extern "C" fn al_event_take(h: Handle<EventCounter>) caps [event] -> i64;
+extern "C" fn al_event_close(h: Handle<EventCounter>) caps [event] -> bool;
 extern "C" fn al_sqrt_f32(x: f32) -> f32;
 extern "C" fn al_floor_f32(x: f32) -> f32;
 extern "C" fn al_ceil_f32(x: f32) -> f32;
@@ -96,6 +101,26 @@ fn calling_signature_is_checked_independently_of_capabilities() {
     }
 }
 
+#[test]
+fn event_imports_require_c_and_exact_by_value_handle_signatures() {
+    let types = "struct EventCounter { unused: u8 } struct Other { unused: u8 }";
+    for (decl, code, expected) in [
+        (r#"extern "Rust" fn al_event_open() caps [event] -> Handle<EventCounter>;"#,
+            "E_EXTERN_SIG_MISMATCH", json!("fn al_event_open() caps [event] -> Handle<EventCounter>")),
+        (r#"extern "C" fn al_event_open() caps [event] -> Handle<Other>;"#,
+            "E_EXTERN_SIG_MISMATCH", json!("fn al_event_open() caps [event] -> Handle<EventCounter>")),
+        (r#"extern "C" fn al_event_close(in h: Handle<EventCounter>) caps [event] -> bool;"#,
+            "E_EXTERN_SIG_MISMATCH", json!("fn al_event_close(Handle<EventCounter>) caps [event] -> bool")),
+        ("extern \"C\" fn al_event_close(h: Handle< // marker\nEventCounter>) caps [clock] -> bool;",
+            "E_EXTERN_CAP_MISMATCH", json!(["event"])),
+    ] {
+        let diagnostics = errors(&format!("{types}\n{decl}"), Platform::base());
+        let [diagnostic] = diagnostics.as_slice() else { panic!("expected one diagnostic, got {diagnostics:?}"); };
+        assert_eq!(diagnostic.code, code);
+        assert_eq!(diagnostic.details["expected"], expected);
+    }
+}
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -141,7 +166,9 @@ fn override_platform_replaces_the_base_and_rejects_inconsistent_catalogs() {
         ("/imports/0/sig", json!("fn al_probe(in str, usize) caps [inspect] -> i64"), "invalid signature"),
         ("/imports/0/params/0/mode", json!("value"), "invalid parameter"),
         ("/imports/0/params/0/mode", json!("inout"), "invalid parameter"),
-        ("/imports/0/params/1/type", json!("Handle<Node>"), "invalid parameter"),
+        ("/imports/0/params/1", json!({"mode": "in", "type": "Handle<Node>"}), "invalid parameter"),
+        ("/imports/0/params/1/type", json!("Handle<u64>"), "invalid parameter"),
+        ("/imports/0/ret", json!("Handle<Option<Node>>"), "invalid return type"),
         ("/imports/0/ret", json!("str"), "invalid return type"),
     ] {
         let original = std::mem::replace(catalog.pointer_mut(field).unwrap(), invalid);

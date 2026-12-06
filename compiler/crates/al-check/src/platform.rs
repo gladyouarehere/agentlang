@@ -1,7 +1,7 @@
 use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path, sync::OnceLock};
 
 use al_ir::{ABI_VERSION, signature};
-use al_syntax::{Diagnostic, Extern, Mode, Param, Primitive, QName, Signature, Span, Token, TokenKind, Type, TypeKind, lex};
+use al_syntax::{Diagnostic, Extern, Mode, NamedType, Param, Primitive, QName, Signature, Span, Token, TokenKind, Type, TypeKind, lex};
 use serde::{Deserialize, de::value::{Error, StrDeserializer}};
 use serde_json::json;
 
@@ -164,22 +164,33 @@ impl CatalogImport {
         // The canonical signature renderer needs types, not source locations.
         let ty = |kind| Type { kind, span: Span { file: Default::default(), start: 0, end: 0,
             line: 1, col: 1, end_line: 1, end_col: 1 }, focus: None, cap_locations: None, parts: None, trivia: Default::default() };
+        let value_kind = |spelling: &str| {
+            if let Some(name) = spelling.strip_prefix("Handle<").and_then(|s| s.strip_suffix('>')) {
+                let nominal = match name.split_once("::") {
+                    Some((module, item)) => identifier(module) && identifier(item),
+                    None => identifier(name),
+                };
+                nominal.then(|| TypeKind::Handle(Box::new(ty(TypeKind::Named(NamedType { name: name.into(), hash: None })))))
+            } else {
+                primitive(spelling)
+            }
+        };
         let mut canonical = Signature { name: QName { name, member: None }, params: Vec::with_capacity(params.len()),
             caps: cap.as_ref().map(|cap| vec![cap.clone()]), ret: None };
         for p in &params {
-            let invalid = || format!("invalid parameter of import {}: {} {} (expected a by-value scalar, in str, in Bytes or inout Bytes)",
+            let invalid = || format!("invalid parameter of import {}: {} {} (expected a by-value scalar or Handle<Nominal>, in str, in Bytes or inout Bytes)",
                 canonical.name.name, p.mode, p.ty);
             let (mode, kind) = match (p.mode.as_str(), p.ty.as_str()) {
                 ("in", "str") => (Mode::In, TypeKind::Str),
                 ("in", "Bytes") => (Mode::In, TypeKind::Bytes),
                 ("inout", "Bytes") => (Mode::InOut, TypeKind::Bytes),
-                ("value", scalar) => (Mode::Value, primitive(scalar).ok_or_else(invalid)?),
+                ("value", spelling) => (Mode::Value, value_kind(spelling).ok_or_else(invalid)?),
                 _ => return Err(invalid()),
             };
             canonical.params.push(Param { mode, ty: ty(kind), name: String::new() });
         }
         if ret != "void" {
-            canonical.ret = Some(ty(primitive(&ret).ok_or_else(|| format!("invalid return type {ret:?} of import {}", canonical.name.name))?));
+            canonical.ret = Some(ty(value_kind(&ret).ok_or_else(|| format!("invalid return type {ret:?} of import {}", canonical.name.name))?));
         }
         let expected = signature(&canonical);
         if sig != expected {
@@ -194,10 +205,15 @@ impl CatalogImport {
 
 impl Import {
     fn matches_shape(&self, sig: &Signature) -> bool {
+        let same_type = |expected: Option<&TypeKind>, found: Option<&TypeKind>| match (expected, found) {
+            // The pointee is nominal; comments in its spelling aren't part of the ABI.
+            (Some(TypeKind::Handle(a)), Some(TypeKind::Handle(b))) => a.kind == b.kind,
+            _ => expected == found,
+        };
         sig.name.member.is_none()
-            && self.ret.as_ref() == sig.ret.as_ref().map(|ty| &ty.kind)
+            && same_type(self.ret.as_ref(), sig.ret.as_ref().map(|ty| &ty.kind))
             && self.params.len() == sig.params.len()
-            && self.params.iter().zip(&sig.params).all(|((mode, ty), p)| *mode == p.mode && *ty == p.ty.kind)
+            && self.params.iter().zip(&sig.params).all(|((mode, ty), p)| *mode == p.mode && same_type(Some(ty), Some(&p.ty.kind)))
     }
 }
 
