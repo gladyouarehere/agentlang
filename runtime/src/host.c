@@ -536,9 +536,14 @@ static bool granted(const char *const *grants, uint32_t n, const char *cap)
 }
 
 /* Gate 2 (imports and capabilities) against a (provisional) grant set. */
-static bool resolve_into(const al_cell_descriptor_t *d, al_fnptr_t *slots, const char *const *grants,
-                         uint32_t n, bool allow_run_once, al_host_error_t *err)
+static bool resolve_into(al_host_t *host, const al_cell_descriptor_t *d, al_fnptr_t *slots,
+                         const char *const *grants, uint32_t n, bool allow_run_once, al_host_error_t *err)
 {
+    if (host->cfg.controlled && granted(grants, n, "process")) {
+        al_host_error_set(err, "E_CAP_NOT_GRANTED", "native child execution is unavailable on a controlled host");
+        al_host_error_str(err, "cap", "process");
+        return false;
+    }
     al_platform_error_t pe = {0};
     if (!al_platform_resolve(d->imports, d->import_count, grants, n, allow_run_once, slots, &pe)) {
         al_host_error_set(err, pe.code, "import %s: %s", pe.name,
@@ -566,9 +571,9 @@ static bool resolve_into(const al_cell_descriptor_t *d, al_fnptr_t *slots, const
     return true;
 }
 
-static bool resolve_imports(code_t *c, char *const *grants, uint32_t n, al_host_error_t *err)
+static bool resolve_imports(al_host_t *host, code_t *c, char *const *grants, uint32_t n, al_host_error_t *err)
 {
-    return resolve_into(c->d, c->imports, (const char *const *)grants, n, false, err);
+    return resolve_into(host, c->d, c->imports, (const char *const *)grants, n, false, err);
 }
 
 /* ==== Grants ================================================================ */
@@ -1409,7 +1414,7 @@ bool al_host_cell_gates(al_host_t *host, const al_host_image_t *image, const al_
     return abi_gate(d, false, err) &&
            lineage_check(host, d, lineage->ir_hash, lineage->base_ir_hash, lineage->base_ir_hash,
                          lineage->state_type_hash, err) &&
-           resolve_into(d, slots, lineage->grants, lineage->grant_count, false, err);
+           resolve_into(host, d, slots, lineage->grants, lineage->grant_count, false, err);
 }
 
 bool al_host_migrate(al_host_t *host, const al_cell_descriptor_t *desc, const al_fnptr_t *imports,
@@ -1491,7 +1496,7 @@ static bool do_patch(al_host_t *host, const patch_req_t *p, al_host_error_t *err
     if (!t.code) return reject(host, &t, err, p->ir_hash);
     if (!lineage_check(host, t.code->d, p->ir_hash, p->base_ir_hash, host->active.code->ir_hash,
                        host->active.code->state_hash, err) ||
-        !resolve_imports(t.code, t.grants, t.grant_count, err))
+        !resolve_imports(host, t.code, t.grants, t.grant_count, err))
         return reject(host, &t, err, p->ir_hash);
     if (t.code->d->migrate) {
         t.in_place = false;
@@ -2559,7 +2564,7 @@ static bool start_recovered(al_host_t *host, code_t *code, al_host_error_t *err)
         al_host_error_set(err, "E_OOM", "recovered state exceeds the memory limit");
     } else if (rec.grants_set && !copy_grants(host, rec.grants, rec.grant_count, err)) {
         /* err is set */
-    } else if (!resolve_imports(code, host->grants, host->grant_count, err)) {
+    } else if (!resolve_imports(host, code, host->grants, host->grant_count, err)) {
         /* err is set */
     } else if (!al_host_check_invariants(host, d, code->imports, rec.state, rec.domain,
                                          host->cfg.step_deadline_ms, &err->fault)) {
@@ -2658,6 +2663,11 @@ static bool create_steps(al_host_t *h, const al_host_config_t *cfg, al_host_erro
         return false;
     }
     const al_cell_descriptor_t *d = code->d;
+    if (!cfg->grants_set && !cfg->store.load_state && granted(d->caps, d->cap_count, "process")) {
+        al_host_error_set(err, "E_CAP_NOT_GRANTED", "native child execution requires an explicit grant");
+        al_host_error_str(err, "cap", "process");
+        return false;
+    }
     if (!copy_grants(h, cfg->grants_set ? cfg->grants : d->caps,
                      cfg->grants_set ? cfg->grant_count : d->cap_count, err))
         return false;
@@ -2672,7 +2682,7 @@ static bool create_steps(al_host_t *h, const al_host_config_t *cfg, al_host_erro
         }
         /* Synchronous streams must not hold up a live update point or a configured deadline. */
         bool blocking_io = !d->step && !cfg->step_deadline_ms;
-        ok = resolve_into(d, code->imports, (const char *const *)h->grants, h->grant_count, blocking_io, err) &&
+        ok = resolve_into(h, d, code->imports, (const char *const *)h->grants, h->grant_count, blocking_io, err) &&
              start_fresh(h, code, err);
     }
     if (!ok) {
@@ -2708,6 +2718,7 @@ al_host_t *al_host_create(const al_host_config_t *cfg, al_json_t *err_json)
         h->hctx.host = h;
         h->hctx.base.user = h;
         h->hctx.base.resources = &h->resources;
+        h->resources.process_forbidden = cfg->controlled;
         h->next_gen = h->next_seq = 1;
         atomic_init(&h->step_started, 0);
         atomic_init(&h->exit_requested, false);

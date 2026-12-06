@@ -159,6 +159,7 @@ AL_SERVICE static bool stream_range(const al_bytes_t *buf, uint64_t start, uint6
 }
 #include "tcp.inc"
 #include "files.inc"
+#include "process.inc"
 
 
 AL_SERVICE static int64_t al_stdin_read(al_ctx_t *ctx, al_bytes_t *buf, uint64_t start, uint64_t count)
@@ -399,6 +400,7 @@ AL_SERVICE static double al_sqrt_f64(al_ctx_t *ctx, double x) { (void)ctx; retur
 #define EVENT_HANDLE "Handle<EventCounter>"
 #define TCP_LISTENER "Handle<TcpListener>"
 #define TCP_STREAM "Handle<TcpStream>"
+#define CHILD_HANDLE "Handle<Child>"
 
 static const al_platform_import_t imports[] = {
     {"al_clock_now_ns", "fn al_clock_now_ns() caps [clock] -> u64", "clock",
@@ -481,6 +483,24 @@ static const al_platform_import_t imports[] = {
      (al_fnptr_t)al_poll_watch_tcp_write, "Watch a TCP stream for one writable notification.",
      PARAMS({"value", TCP_STREAM}, {"value", "u64"}), "i64", false},
 #include "files_imports.inc"
+    {"al_process_start", "fn al_process_start(in Bytes, in Bytes) caps [process] -> " CHILD_HANDLE, "process",
+     (al_fnptr_t)al_process_start, "Start a child asynchronously using an absolute path and NUL-separated arguments.",
+     PARAMS({"in", "Bytes"}, {"in", "Bytes"}), CHILD_HANDLE, false},
+    {"al_process_status", "fn al_process_status(" CHILD_HANDLE ") caps [process] -> i64", "process",
+     (al_fnptr_t)al_process_status, "Return the child status without blocking.", PARAMS({"value", CHILD_HANDLE}), "i64", false},
+    {"al_process_write", "fn al_process_write(" CHILD_HANDLE ", in Bytes, usize, usize) caps [process] -> i64", "process",
+     (al_fnptr_t)al_process_write, "Write bytes to child standard input without blocking.",
+     PARAMS({"value", CHILD_HANDLE}, {"in", "Bytes"}, {"value", "usize"}, {"value", "usize"}), "i64", false},
+    {"al_process_stdout", "fn al_process_stdout(" CHILD_HANDLE ", inout Bytes, usize, usize) caps [process] -> i64", "process",
+     (al_fnptr_t)al_process_stdout, "Read bytes from child standard output without blocking.",
+     PARAMS({"value", CHILD_HANDLE}, {"inout", "Bytes"}, {"value", "usize"}, {"value", "usize"}), "i64", false},
+    {"al_process_stderr", "fn al_process_stderr(" CHILD_HANDLE ", inout Bytes, usize, usize) caps [process] -> i64", "process",
+     (al_fnptr_t)al_process_stderr, "Read bytes from child standard error without blocking.",
+     PARAMS({"value", CHILD_HANDLE}, {"inout", "Bytes"}, {"value", "usize"}, {"value", "usize"}), "i64", false},
+    {"al_process_close_stdin", "fn al_process_close_stdin(" CHILD_HANDLE ") caps [process] -> i64", "process",
+     (al_fnptr_t)al_process_close_stdin, "Close child standard input.", PARAMS({"value", CHILD_HANDLE}), "i64", false},
+    {"al_process_close", "fn al_process_close(" CHILD_HANDLE ") caps [process] -> bool", "process",
+     (al_fnptr_t)al_process_close, "Close the child and request its termination.", PARAMS({"value", CHILD_HANDLE}), "bool", false},
     MATH_IMPORT(sqrt, f32, "Return the square root."),
     MATH_IMPORT(floor, f32, "Round down to an integer."),
     MATH_IMPORT(ceil, f32, "Round up to an integer."),
@@ -489,7 +509,7 @@ static const al_platform_import_t imports[] = {
     MATH_IMPORT(ceil, f64, "Round up to an integer."),
 };
 
-static const char *const caps[] = {"args", "clock", "event", "files", "log", "poll", "sound", "stderr", "stdin", "stdout", "tcp", "window"};
+static const char *const caps[] = {"args", "clock", "event", "files", "log", "poll", "process", "sound", "stderr", "stdin", "stdout", "tcp", "window"};
 
 const al_platform_import_t *al_platform_imports(size_t *count)
 {
@@ -511,6 +531,7 @@ const char *al_platform_cap_doc(const char *name)
     if (strcmp(name, "files") == 0) return "Access files beneath the configured directory.";
     if (strcmp(name, "log") == 0) return "Write to the host log sink.";
     if (strcmp(name, "poll") == 0) return "Wait for bounded readiness and timer notifications.";
+    if (strcmp(name, "process") == 0) return "Execute native child processes with explicitly granted authority.";
     if (strcmp(name, "sound") == 0) return "Play bounded PCM audio through the Linux sound provider.";
     if (strcmp(name, "stderr") == 0) return "Write to the program's standard error.";
     if (strcmp(name, "stdin") == 0) return "Read from the program's standard input.";

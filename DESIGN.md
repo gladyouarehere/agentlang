@@ -1920,6 +1920,22 @@ This library introduces no new language operation, ABI, capability or checkpoint
 
 
 
+#### 10.6.22 Linux child processes (A83)
+
+A live Linux tool can run a named executable without holding its cell stack while the executable starts, runs, or waits for I/O. The `process` capability is authority to execute native programs with the broker's OS permissions; it is not a sandbox. It requires an explicit standalone grant, even at initial launch. Private-control managed hosts refuse it with `E_CAP_NOT_GRANTED`: the source-only managed contract (§8.5.1) does not admit native execution on the operator's authority.
+
+The operator starts `runtime/build/tools/agentlang_process` and sets `AGENTLANG_PROCESS_SOCKET` to an absolute Unix socket path in a real, owned `0700` directory. The socket is `0600`; both peers check the other's uid. The broker executes an absolute path directly, never through a shell or PATH lookup. The child receives an empty environment and only its three standard descriptors; each is a separate pipe. Its stdin, stdout and stderr are independent. The broker may serve at most 16 children at once.
+
+With nominal marker `Child` and `H = Handle<Child>`, all imports below require `process`. `al_process_start(in path: Bytes, in argv: Bytes) -> H` submits a request without waiting. The path is 1–4096 bytes, begins with `/`, and contains no NUL. The arguments are at most 8192 bytes and 64 NUL-terminated byte strings; zero arguments and empty arguments are valid. The broker supplies the path as `argv[0]`. Invalid inputs, an unavailable broker or an exhausted table return the invalid handle; a successfully submitted request can still fail at `exec`.
+
+`al_process_status(H) -> i64` returns `-EINPROGRESS` while startup is pending, `0` while running, `1 + exit_code` after normal exit, `256 + signal` after signal termination, or a negative Linux errno for a launch or transport error. Terminal results remain readable. `al_process_write(H, in Bytes, start, count)`, `al_process_stdout(H, inout Bytes, start, count)` and `al_process_stderr(H, inout Bytes, start, count)` each perform one nonblocking transfer with the window rules of §10.6.15. They return a byte count, zero for an empty window or EOF, `-EINPROGRESS` before startup, or a negative errno. No transfer grows a buffer. `al_process_close_stdin(H) -> i64` closes the input pipe, returning `0`, `-EPIPE` if already closed, `-EINPROGRESS` before startup, or `-EBADF` for a stale handle. `al_process_close(H) -> bool` invalidates the handle; its connection asks the broker to kill and reap a still-running direct child. Empty valid windows perform no I/O.
+
+After the child exits, its stdout and stderr pipes remain readable until EOF.
+
+Connections and pipe ownership follow §10.6.10: a trial-born child is terminated on rollback; closing a pre-existing child in a trial takes effect on commit. Already executed native code, transferred bytes and closing stdin are external effects and cannot be rolled back. Shutdown closes all connections. The broker kills and reaps direct children on disconnect and orderly broker shutdown; descendants may outlive them, and abrupt broker failure is not a durable supervision guarantee. Checkpoint restore revokes handles, so a restored program must start any child again. A cell can use `al_poll_wait` between activations while the child runs.
+
+**Admission (§2.3).** The existing bounded resource table owns nonblocking descriptors, never cell-state pointers or escaping borrows. Canonical handle and import signatures retain their existing IR and schema. Native execution and nondeterminism require the explicit `process` capability; outputs and failures are values. External effects are not presented as transactional or checkpointed.
+
 ## 11. Amendment Log (Revision 2)
 
 Revision 1 was the initial canon. Revision 2 changed the following. *Verified* means the mechanism or failure was reproduced in a throwaway C experiment with gcc 16 and clang 23 before being written down.
@@ -2008,3 +2024,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A80 | Add a text-key map library and a set built on it (§10.6.19), using ordinary specialized agentlang types and deterministic probing and traversal. | Word counters and other Linux tools need lookup, deletion and durable iteration without implementing ownership and collision handling themselves. |
 | A81 | Admit explicitly rooted, run-once Linux file and directory imports under `files` (§§8.5, 10.6.20). | Command-line tools need binary files and directory operations without silently granting unrestricted paths or allowing filesystem waits to hold a live cell's stack. |
 | A82 | Specify bounded HTTP request parsing as an ordinary library and a two-client loopback example (§10.6.21). | A Linux service needs a reusable, unambiguous request boundary and defined failures for fragmented, malformed and oversized input. |
+| A83 | Admit explicitly granted standalone child processes through a nonblocking, separately supervised Linux provider (§10.6.22); prohibit this authority on source-only controlled hosts. | A live tool needs arguments, separate pipes and exit status without blocking an update point; native child execution would otherwise bypass the managed trust boundary. |

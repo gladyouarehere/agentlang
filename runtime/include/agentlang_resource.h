@@ -5,12 +5,16 @@
 
 #include <poll.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/socket.h>
+#include <sys/uio.h>
+#endif
 
 /* Private host/provider contract. A provider owns a capability and one nonzero
  * kind per nominal handle type. The fd never crosses the import boundary. */
 enum {
     AL_RESOURCE_EVENT = 1, AL_RESOURCE_TCP_LISTENER, AL_RESOURCE_TCP_STREAM,
-    AL_RESOURCE_FILE_DIR, AL_RESOURCE_FILE,
+    AL_RESOURCE_FILE_DIR, AL_RESOURCE_FILE, AL_RESOURCE_PROCESS,
     AL_RESOURCE_LIMIT = 256, AL_POLL_LIMIT = 256
 };
 #define AL_RESOURCE_INDEX_BASE UINT32_C(0x80000000)
@@ -20,6 +24,8 @@ typedef struct {
     uint32_t gen;
     int fd;
     int accept_error, saved_accept_error;
+    int process_fds[3], process_status;
+    bool process_ready;
     bool born, closing;
 } al_resource_slot_t;
 
@@ -42,11 +48,21 @@ typedef struct al_resources {
     al_resource_slot_t slots[AL_RESOURCE_LIMIT];
     unsigned high;
     al_poll_state_t poll, saved_poll;
-    struct pollfd poll_scratch[AL_POLL_LIMIT];
+    union {
+        struct pollfd poll_scratch[AL_POLL_LIMIT];
+#ifdef __linux__
+        struct {
+            struct msghdr msg;
+            struct iovec vec;
+            _Alignas(struct cmsghdr) unsigned char control[CMSG_SPACE(3 * sizeof(int))];
+            int32_t result;
+        } process_scratch;
+#endif
+    };
     char file_names[2][256];
     unsigned char file_entry[280];
     struct stat file_stat;
-    bool trial;
+    bool trial, process_forbidden;
 } al_resources_t;
 
 /* Transfers fd even if no slot is available. The zero handle denotes failure.

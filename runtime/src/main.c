@@ -325,6 +325,7 @@ int main(int argc, char **argv)
         goto out;
     }
     if (status) goto out;
+    run.cfg.controlled = opts.control_fd >= 0;
     if (!al_platform_set_args(opts.arg_count, opts.args)) {
         status = usage_error("--arg", "out of memory");
         goto out;

@@ -19,6 +19,9 @@ AL_SERVICE static void drop_fd(int fd)
 
 AL_SERVICE static void release(al_resource_slot_t *s)
 {
+    if (s->kind == AL_RESOURCE_PROCESS)
+        for (unsigned i = 0; i < 3; i++)
+            if (s->process_fds[i] >= 0) drop_fd(s->process_fds[i]);
     drop_fd(s->fd);
     *s = (al_resource_slot_t){.gen = s->gen};
 }
@@ -31,6 +34,8 @@ AL_SERVICE al_handle_t al_resource_adopt(al_ctx_t *ctx, unsigned kind, int fd)
         al_resource_slot_t *s = &t->slots[i];
         if (s->kind || s->gen == UINT32_MAX - 1) continue;
         *s = (al_resource_slot_t){.kind = kind, .gen = s->gen + 2, .fd = fd, .born = t->trial};
+        if (kind == AL_RESOURCE_PROCESS)
+            for (unsigned j = 0; j < 3; j++) s->process_fds[j] = -1;
         if (i == t->high) t->high++;
         return (al_handle_t){AL_RESOURCE_INDEX_BASE + i, s->gen};
     }
