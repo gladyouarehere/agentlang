@@ -62,6 +62,25 @@ software and machine, not other desktops, GPUs or production traffic. The benchm
 before/after speedup claim: retain the JSON from both runs and compare their output hashes and
 recorded conditions before tuning or claiming an improvement.
 
+## Game timing and load
+
+The 50 ms target was met on the reference workstation in the qualifying run. Five standalone
+runs after an earlier miss, at a reported load average of about 2, had p95 of 16.2–16.4 ms
+and maximum at most 16.8 ms. The miss occurred during concurrent builds, at a reported load
+average of about 6: two of 24 samples took roughly 64–66 ms and missed the p95 target.
+These are observed conditions, not a guarantee based on the machine-wide load average.
+
+The game measurement includes the pixel oracle. If its first check precedes the new frame, the
+oracle sleeps 50 ms before checking again, even if the frame appears immediately afterwards.
+This can add nearly 50 ms to the measured latency; it is consistent with the observed tail, but
+the recorded runs have no stage timestamps to distinguish that wait from provider or scheduler
+delay. The 16 ms provider poll and CPU contention can also affect the result.
+
+For comparison with the qualifying run, measure without competing CPU-intensive work on the
+selected CPU, record the load and inspect the distribution rather than treating the p95 as a
+worst-case bound. With 24 samples, two observations over 50 ms are enough to miss the p95 target.
+The benchmark does not establish a bound under concurrent load or for a physical display.
+
 ## Byte-buffer initialization
 
 The HTTP parser initializes an 8,192-byte request buffer by repeatedly appending a literal byte.
