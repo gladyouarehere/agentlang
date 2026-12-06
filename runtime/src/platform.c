@@ -158,6 +158,7 @@ AL_SERVICE static bool stream_range(const al_bytes_t *buf, uint64_t start, uint6
     return start <= buf->len && count <= buf->len - start;
 }
 #include "tcp.inc"
+#include "files.inc"
 
 
 AL_SERVICE static int64_t al_stdin_read(al_ctx_t *ctx, al_bytes_t *buf, uint64_t start, uint64_t count)
@@ -479,6 +480,7 @@ static const al_platform_import_t imports[] = {
     {"al_poll_watch_tcp_write", "fn al_poll_watch_tcp_write(" TCP_STREAM ", u64) caps [tcp] -> i64", "tcp",
      (al_fnptr_t)al_poll_watch_tcp_write, "Watch a TCP stream for one writable notification.",
      PARAMS({"value", TCP_STREAM}, {"value", "u64"}), "i64", false},
+#include "files_imports.inc"
     MATH_IMPORT(sqrt, f32, "Return the square root."),
     MATH_IMPORT(floor, f32, "Round down to an integer."),
     MATH_IMPORT(ceil, f32, "Round up to an integer."),
@@ -487,7 +489,7 @@ static const al_platform_import_t imports[] = {
     MATH_IMPORT(ceil, f64, "Round up to an integer."),
 };
 
-static const char *const caps[] = {"args", "clock", "event", "log", "poll", "sound", "stderr", "stdin", "stdout", "tcp", "window"};
+static const char *const caps[] = {"args", "clock", "event", "files", "log", "poll", "sound", "stderr", "stdin", "stdout", "tcp", "window"};
 
 const al_platform_import_t *al_platform_imports(size_t *count)
 {
@@ -506,6 +508,7 @@ const char *al_platform_cap_doc(const char *name)
     if (strcmp(name, "args") == 0) return "Read the program's command-line arguments.";
     if (strcmp(name, "clock") == 0) return "Read the monotonic clock.";
     if (strcmp(name, "event") == 0) return "Use nonblocking Linux event counters.";
+    if (strcmp(name, "files") == 0) return "Access files beneath the configured directory.";
     if (strcmp(name, "log") == 0) return "Write to the host log sink.";
     if (strcmp(name, "poll") == 0) return "Wait for bounded readiness and timer notifications.";
     if (strcmp(name, "sound") == 0) return "Play bounded PCM audio through the Linux sound provider.";

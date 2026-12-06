@@ -24,7 +24,6 @@
 
 #define RECORD_FORMAT "agentlang-host-profile 1"
 #define MAX_OBJECTS 32
-#define MAX_SERVICES 64
 #define ID_CHARS 129 /* up to 64 bytes of build ID in hex */
 #define NAME_CHARS 256
 
@@ -176,7 +175,8 @@ bool al_native_profile_admit(al_host_error_t *err)
     memset(&loaded, 0, sizeof loaded);
     dl_iterate_phdr(collect, &loaded);
 
-    static char services[MAX_SERVICES][NAME_CHARS];
+    size_t max_services = required_count();
+    char services[max_services][NAME_CHARS];
     char line[600];
     bool seen[MAX_OBJECTS] = {0}, format_ok = false, host_ok = false, limit_ok = false;
     size_t service_count = 0;
@@ -212,7 +212,7 @@ bool al_native_profile_admit(al_host_error_t *err)
             unsigned long long cap = strcmp(a, "dispatch") == 0 ? AL_STACK_FRAME_MAX : AL_STACK_HOST_MAX;
             bool dup = false;
             for (size_t i = 0; i < service_count; i++) dup |= strcmp(services[i], a) == 0;
-            if (*end || end == b || b[0] == '-' || !required(a) || dup || service_count == MAX_SERVICES) {
+            if (*end || end == b || b[0] == '-' || !required(a) || dup || service_count == max_services) {
                 reason = "profile_incomplete";
                 snprintf(detail, sizeof detail, "unexpected service entry %s", a);
             } else if (bytes > cap) {
@@ -237,7 +237,7 @@ bool al_native_profile_admit(al_host_error_t *err)
             return refuse(err, "profile_mismatch", detail);
         }
     }
-    if (service_count != required_count())
+    if (service_count != max_services)
         return refuse(err, "profile_incomplete", "a service of this host has no bound");
     if (!bound_here("memcpy", (al_fnptr_t)memcpy) || !bound_here("memmove", (al_fnptr_t)memmove) ||
         !bound_here("memset", (al_fnptr_t)memset) || !bound_here("memcmp", (al_fnptr_t)memcmp) ||

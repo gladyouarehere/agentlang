@@ -357,7 +357,7 @@ static void shuffled_imports(void) {
     size_t count = 0;
     const al_platform_import_t *registry = al_platform_imports(&count);
     assert(count > 0 && count <= UINT32_MAX);
-    const char *const grants[] = {"args", "clock", "event", "log", "poll", "sound", "stderr", "stdin", "stdout", "tcp", "window"};
+    const char *const grants[] = {"args", "clock", "event", "files", "log", "poll", "sound", "stderr", "stdin", "stdout", "tcp", "window"};
     size_t cap_count;
     const char *const *caps = al_platform_caps(&cap_count);
     assert(cap_count == sizeof grants / sizeof grants[0]);

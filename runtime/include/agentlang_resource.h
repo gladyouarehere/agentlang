@@ -4,11 +4,13 @@
 #include "agentlang_rt.h"
 
 #include <poll.h>
+#include <sys/stat.h>
 
 /* Private host/provider contract. A provider owns a capability and one nonzero
  * kind per nominal handle type. The fd never crosses the import boundary. */
 enum {
     AL_RESOURCE_EVENT = 1, AL_RESOURCE_TCP_LISTENER, AL_RESOURCE_TCP_STREAM,
+    AL_RESOURCE_FILE_DIR, AL_RESOURCE_FILE,
     AL_RESOURCE_LIMIT = 256, AL_POLL_LIMIT = 256
 };
 #define AL_RESOURCE_INDEX_BASE UINT32_C(0x80000000)
@@ -41,6 +43,9 @@ typedef struct al_resources {
     unsigned high;
     al_poll_state_t poll, saved_poll;
     struct pollfd poll_scratch[AL_POLL_LIMIT];
+    char file_names[2][256];
+    unsigned char file_entry[280];
+    struct stat file_stat;
     bool trial;
 } al_resources_t;
 
