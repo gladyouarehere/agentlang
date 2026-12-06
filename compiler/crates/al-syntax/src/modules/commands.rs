@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-use super::{diagnostic, parse_program};
+use super::diagnostic;
+use crate::parser::parse_program;
 use crate::ast::*;
 use crate::diag::Diagnostic;
 use serde_json::json;
