@@ -11,7 +11,7 @@ use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 
-use al_syntax::ProjectUnit;
+use al_syntax::{ProjectUnit, TypeKind, parse_type};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 
@@ -39,10 +39,16 @@ struct Manifest<'a> {
     libraries: Option<Vec<&'a RawValue>>,
     #[serde(default, deserialize_with = "present_bool")]
     commands: Option<bool>,
+    #[serde(default, deserialize_with = "present_string")]
+    element_type: Option<String>,
 }
 
 fn present_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
     bool::deserialize(d).map(Some)
+}
+
+fn present_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
 }
 
 /// A decoded project manifest: member spellings, the library name, and listed library paths.
@@ -51,6 +57,7 @@ struct Descriptor {
     name: Option<String>,
     libraries: Vec<String>,
     commands: bool,
+    element_type: Option<TypeKind>,
 }
 
 fn invalid(path: &str, reason: &str, message: impl Display) -> Failure {
@@ -106,6 +113,24 @@ fn descriptor(path: &str, bytes: &[u8]) -> Result<Descriptor, Failure> {
     if manifest.commands.is_some() && !(v2 && manifest.name.is_some()) {
         return Err(invalid(path, "schema", "commands is only valid on a named v2 library"));
     }
+    let element_type = if let Some(name) = manifest.element_type {
+        if !(v2 && manifest.name.is_some()) {
+            return Err(invalid(path, "schema", "element_type is only valid on a named v2 library"));
+        }
+        let invalid_type = || invalid(path, "schema", "element_type must name a scalar, Bytes or a concrete named type");
+        if name.len() > 128 {
+            return Err(limit(path, "element_type_bytes", "element_type exceeds 128 bytes"));
+        }
+        let (ty, _) = parse_type(&name, path);
+        let ty = ty.ok_or_else(invalid_type)?.kind;
+        match &ty {
+            TypeKind::Primitive(p) if name == p.spelling() => {}
+            TypeKind::Bytes if name == "Bytes" => {}
+            TypeKind::Named(n) if n.name == name && n.hash.is_none() && name != "Element" => {}
+            _ => return Err(invalid_type()),
+        }
+        Some(ty)
+    } else { None };
     let count = manifest.sources.len();
     if !(1..=MAX_SOURCES).contains(&count) {
         let error = limit(path, "source_count", format_args!("expected 1–{MAX_SOURCES} sources"));
@@ -147,7 +172,7 @@ fn descriptor(path: &str, bytes: &[u8]) -> Result<Descriptor, Failure> {
         }
     }
     duplicates(path, "libraries", &libraries)?;
-    Ok(Descriptor { sources, name, libraries, commands: manifest.commands.unwrap_or(false) })
+    Ok(Descriptor { sources, name, libraries, commands: manifest.commands.unwrap_or(false), element_type })
 }
 
 fn open_at(dir: &File, name: &str, flags: libc::c_int) -> io::Result<File> {
@@ -276,7 +301,7 @@ impl<R: FnMut(&str, Metadata)> Reader<'_, R> {
         if bytes.len() > MAX_MANIFEST_BYTES {
             return Err(limit(path, "manifest_bytes", format_args!("manifest exceeds {MAX_MANIFEST_BYTES} bytes")));
         }
-        let descriptor = descriptor(path, &bytes)?;
+        let mut descriptor = descriptor(path, &bytes)?;
         let id = (metadata.dev(), metadata.ino());
         (self.record)(path, metadata);
         let mut members = Vec::with_capacity(descriptor.sources.len());
@@ -292,7 +317,8 @@ impl<R: FnMut(&str, Metadata)> Reader<'_, R> {
             (self.record)(&label, metadata);
             members.push((label, bytes));
         }
-        self.units.push(ProjectUnit { name: None, members, libraries: Vec::new(), commands: descriptor.commands });
+        self.units.push(ProjectUnit { name: None, members, libraries: Vec::new(), commands: descriptor.commands,
+            element_type: descriptor.element_type.take() });
         self.labels.push(path.to_owned());
         self.files.push(id);
         Ok((descriptor, self.units.len() - 1))
