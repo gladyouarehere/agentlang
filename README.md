@@ -30,16 +30,167 @@ The 1.0 target is a general-purpose Linux language. Write a command-line tool, a
 
 ## Install
 
-From a checkout with Rust, a C17 compiler (gcc or clang) and Python 3, install the toolchain into a user-owned prefix and run a one-line program from anywhere:
+This walkthrough starts in a checkout and uses a private, short-lived working directory. It installs into a user-owned prefix, runs a program outside the checkout, packages a CLI, connects to a server and changes a running game. Run the blocks in order in the same shell.
 
+The supported target is x86-64 Linux/glibc. Building from source needs Rust and Cargo, a C17 compiler, make, Python 3 and binutils; running source still needs the C compiler. The host must pass its native-stack qualification for the installed compiler and libraries: an unsupported profile is refused, not bypassed. The game also needs `pkg-config`, SDL2 and PulseAudio development files, and a working SDL display. The optional audible playback requires a running PulseAudio-compatible server. See the [provider contracts](DESIGN.md#10613-linux-pcm-sound-a74) and [installation layout](DESIGN.md#1061-first-program-the-main-block-a61).
+
+From the checkout root, install the toolchain. `PREFIX` must be an absolute path; it defaults to `~/.local`. A local standalone launch grants the program's requested capabilities by default. The private runtime directory keeps this walkthrough's cell names separate from other processes.
+
+<!-- guide: linux-setup -->
 ```sh
-make install                      # PREFIX=~/.local by default; PREFIX=DIR or DESTDIR=STAGE for packages
-export PATH="$HOME/.local/bin:$PATH"
-cd "$(mktemp -d)" && printf 'println("Hello, world!");\n' > hello.al && agentlang run hello.al
-make -C /path/to/agentlang uninstall   # removes only the files the install wrote, while unchanged
+root=$(pwd -P)
+prefix=${PREFIX:-"$HOME/.local"}
+make install PREFIX="$prefix"
+PATH="$prefix/bin:$PATH"
+export PATH
+work=$(mktemp -d /tmp/al-guide.XXXXXX)
+AGENTLANG_RUNTIME_DIR="$work/rt"
+export AGENTLANG_RUNTIME_DIR
+mkdir -m 700 "$AGENTLANG_RUNTIME_DIR"
+mkdir "$work/project"
+cd "$work/project"
+field() {
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["result"][sys.argv[1]])' "$1"
+}
 ```
 
-The layout and uninstall rules are in [DESIGN.md §10.6.1](DESIGN.md#1061-first-program-the-main-block-a61); `sh tests/e2e/linux-language/install.sh` verifies them.
+### Diagnose and run a first program
+
+`printn` is deliberately misspelled. The error identifies `E_UNKNOWN_NAME` at `hello.al:1:1`; replacing it with `println` prints exactly `Hello, world!`. With `--json`, the CLI reserves stdout for its envelope and sends the program's output to stderr.
+
+<!-- guide: linux-error -->
+```sh
+printf 'printn("Hello, world!");\n' > hello.al
+error_status=0
+if agentlang run hello.al >"$work/broken.out" 2>"$work/error.txt"; then
+    echo 'Expected a source error' >&2
+else
+    error_status=$?
+    cat "$work/error.txt"
+fi
+printf 'println("Hello, world!");\n' > hello.al
+agentlang run hello.al >"$work/hello.out"
+cat "$work/hello.out"
+```
+
+### Build a command-line tool
+
+The [word counter](examples/word-count/) is written in agentlang. Package and install it beside the toolchain, then use it from the fresh directory. Both inputs produce `apple<TAB>1` and `café<TAB>2`. The missing file exits 1 with an error.
+
+<!-- guide: linux-count -->
+```sh
+cd "$root"
+sh examples/word-count/install.sh "$prefix"
+cd "$work/project"
+printf 'café apple café\n' | word-count >"$work/stdin-count.txt"
+cat "$work/stdin-count.txt"
+mkdir notes
+printf 'café apple café\n' > notes/input.txt
+AGENTLANG_FILES_ROOT="$PWD" word-count notes/input.txt >"$work/file-count.txt"
+cat "$work/file-count.txt"
+missing_status=0
+if AGENTLANG_FILES_ROOT="$PWD" word-count notes/missing.txt >"$work/missing.out" 2>"$work/missing.err"; then
+    echo 'Expected a missing-file error' >&2
+else
+    missing_status=$?
+    cat "$work/missing.err"
+fi
+```
+
+Input is case-sensitive UTF-8, split on Unicode whitespace and sorted by UTF-8 bytes; invalid UTF-8 is an error. File paths are relative to the explicit `AGENTLANG_FILES_ROOT`; symlinks, `.` and `..` are refused. This root is a capability grant, not an OS sandbox: hard links and concurrent directory moves still matter. The installed package runs without the checkout.
+
+### Connect to a live HTTP server
+
+The [server](examples/http-server.al) selects an ephemeral IPv4 loopback port. Read the port from its live state and send a request; the response is `200` and `ok`. The detached process remains alive until stopped.
+
+<!-- guide: linux-server -->
+```sh
+cd "$root"
+agentlang --json run examples/http-server.alproj --grant tcp,poll --detach >"$work/server.json"
+server_id=$(field id <"$work/server.json")
+port=$(agentlang --json state "$server_id" --path port | field value)
+python3 - "$port" <<'PY' >"$work/http.txt"
+import http.client, sys
+connection = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=5)
+connection.request("GET", "/", headers={"Host": "localhost"})
+response = connection.getresponse()
+print(response.status)
+print(response.read().decode("ascii"), end="")
+connection.close()
+PY
+cat "$work/http.txt"
+agentlang --json state "$server_id" --path requests >"$work/server-requests.json"
+```
+
+It accepts at most two simultaneous connections and one request per connection. Headers are limited to 8192 bytes; request bodies are not supported. It is a loopback example, not a public HTTP server. The [server test](tests/e2e/linux-language/server.sh) also changes its handler and migrates its counter while clients are connected.
+
+<!-- guide: linux-server-stop -->
+```sh
+agentlang --json stop "$server_id" >"$work/server-stopped.json"
+```
+
+### Play and change a game
+
+The [grid runner](examples/grid-runner/) keeps its player, score and window across a live edit. The providers are separate processes; their private socket paths must fit the Linux Unix-socket limit. This walkthrough captures the scoring sound to `score.pcm`, so it is silent and needs no audio server. For audible playback, remove `--capture "$work/score.pcm"` from the sound-provider command.
+
+<!-- guide: linux-game -->
+```sh
+cd "$root"
+make -C providers/window
+make -C providers/sound
+AGENTLANG_WINDOW_SOCKET="$work/window.sock"
+AGENTLANG_SOUND_SOCKET="$work/sound.sock"
+export AGENTLANG_WINDOW_SOCKET AGENTLANG_SOUND_SOCKET
+providers/window/build/agentlang-window >"$work/window.log" 2>&1 & window_pid=$!
+providers/sound/build/agentlang-sound --capture "$work/score.pcm" >"$work/sound.log" 2>&1 & sound_pid=$!
+i=0
+while [ ! -S "$AGENTLANG_WINDOW_SOCKET" ] || [ ! -S "$AGENTLANG_SOUND_SOCKET" ]; do
+    i=$((i + 1))
+    [ "$i" -lt 100 ] || break
+    sleep .05
+done
+if [ -S "$AGENTLANG_WINDOW_SOCKET" ] && [ -S "$AGENTLANG_SOUND_SOCKET" ]; then
+    agentlang --json run examples/grid-runner/game.al --tick-ms 100 --grant window,sound --detach >"$work/game.json"
+    game_id=$(field id <"$work/game.json")
+    printf 'Game: %s\n' "$game_id"
+else
+    cat "$work/window.log" "$work/sound.log" >&2
+fi
+```
+
+In the window, press Right three times: the green player reaches the yellow square and the red score strip shows one point. Leave the window open. Pause, capture the running hash and state, and apply the supplied speed patch with zero probation ticks. The printed player and score remain unchanged; after resuming, each arrow press moves two squares, checking the intermediate squares too.
+
+<!-- guide: linux-game-edit -->
+```sh
+agentlang --json pause "$game_id" >"$work/game-paused.json"
+agentlang --json state "$game_id" >"$work/game-before.json"
+agentlang --json inspect "$game_id" --brief >"$work/game-inspect.json"
+base=$(field ir_hash <"$work/game-inspect.json")
+sed "s/{{ir_hash}}/$base/g" "$root/examples/grid-runner/speed.al" >"$work/speed.al"
+agentlang --json patch "$game_id" "$work/speed.al" --probation-ticks 0 >"$work/patch.json"
+agentlang --json state "$game_id" >"$work/game-after.json"
+python3 - "$work/game-before.json" "$work/game-after.json" <<'PY'
+import json, sys
+for path in sys.argv[1:]:
+    state = json.load(open(path))["result"]["value"]
+    print("player:", state["player"], "score:", state["score"])
+PY
+agentlang --json resume "$game_id" >"$work/game-resumed.json"
+```
+
+Closing the window releases its resources but does not stop the cell. Stop the game and providers when finished. A memory rollback cannot retract displayed frames, sent bytes or played sound.
+
+<!-- guide: linux-cleanup -->
+```sh
+agentlang --json stop "$game_id"
+kill "$window_pid" "$sound_pid" 2>/dev/null || :
+wait "$window_pid" "$sound_pid" 2>/dev/null || :
+cd "$root"
+rm -rf "$work"
+unset AGENTLANG_RUNTIME_DIR AGENTLANG_WINDOW_SOCKET AGENTLANG_SOUND_SOCKET
+```
+
+`sh tests/e2e/linux-language/guide.sh` executes these blocks with a fresh home and prefix, a private Xvfb display and a silent PCM capture. It requires Xvfb and X11/XTest development files in addition to the dependencies above. The toolchain's `make uninstall PREFIX="$prefix"` removes only its unchanged installed files; the separately installed `word-count` package and launcher are not part of that uninstall.
 
 ## Quickstart
 
