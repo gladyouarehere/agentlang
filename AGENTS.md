@@ -10,7 +10,7 @@
 
 ## Git commits and pushes
 
-Use `Joe Schmoe <example@email.com>` as both author and committer for every commit, including merge commits, unless the user explicitly specifies another identity. Apply the identity per command with `git -c user.name='Joe Schmoe' -c user.email='example@email.com' commit ...`.
+Use `Joe Schmoe <joe.schmoe@example.invalid>` as both author and committer for every commit, including merge commits, unless the user explicitly specifies another identity. Apply the identity per command with `git -c user.name='Joe Schmoe' -c user.email='joe.schmoe@example.invalid' commit ...`.
 
 Immediately after each commit, verify the author and committer of every outgoing commit and push the current branch to its upstream. If the branch has no upstream yet, set it with `git push -u origin HEAD` on the first push.
 
