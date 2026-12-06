@@ -9,7 +9,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
 | [tk-4aec06](.tickets/tk-4aec06.md) | open | high | bug | bench&#95;host.c does not build after the al&#95;platform&#95;resolve signature change (tk-5a6d09) |  |
-| [tk-01c8e4](.tickets/tk-01c8e4.md) | open | medium | task | Remove a measured bottleneck from a 1.0 workload |  |
 | [tk-64cf92](.tickets/tk-64cf92.md) | open | medium | task | Qualify the Linux language 1.0 release |  |
 | [tk-3cd2e8](.tickets/tk-3cd2e8.md) | open | medium | idea | Run ordinary project functions during a build and reuse their results in a live program |  |
 | [tk-41e2a7](.tickets/tk-41e2a7.md) | open | medium | idea | Inspect declared fields at compile time to generate a typed property editor |  |
@@ -226,6 +225,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-942b99](.tickets/tk-942b99.md) | done | medium | bug | Report missing source during live managed review as store corruption |  |
 | [tk-459421](.tickets/tk-459421.md) | done | medium | bug | Reject an empty prepare migration path before opening inputs |  |
 | [tk-dced2b](.tickets/tk-dced2b.md) | done | medium | task | Prove a checkpointed live edit survives an orderly guest shutdown and cold boot |  |
+| [tk-01c8e4](.tickets/tk-01c8e4.md) | done | medium | task | Remove a measured bottleneck from a 1.0 workload |  |
 | [tk-037869](.tickets/tk-037869.md) | done | medium | task | Recover interactively from a domain error |  |
 | [tk-0da902](.tickets/tk-0da902.md) | done | medium | task | Wait for Linux I/O between cell invocations |  |
 | [tk-11ee88](.tickets/tk-11ee88.md) | done | medium | task | Measure the speed of real Linux applications |  |
