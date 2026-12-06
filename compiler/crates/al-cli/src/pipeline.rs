@@ -15,6 +15,7 @@ use al_syntax::{Diagnostic, FileKind, Patch, Program, diag::Severity};
 use serde_json::{Value, json};
 
 use crate::output::{Ctx, EXIT_DIAGNOSTICS, EXIT_TARGET, Failure};
+use crate::project_input::Project;
 
 /// A source file and the label its diagnostics carry.
 pub struct Source {
@@ -82,16 +83,19 @@ fn parse_input(ctx: &mut Ctx, path: &str, mut inputs: Option<&mut Vec<(PathBuf, 
         let src = read_source_recorded(ctx, path, PathBuf::from(path), inputs)?;
         return parse(ctx, &src);
     }
-    let units = crate::project_input::read_project_recorded(path, |label, metadata| {
+    let project = crate::project_input::read_project_recorded(path, |label, metadata| {
         if let Some(inputs) = inputs.as_deref_mut() { inputs.push((PathBuf::from(label), metadata)); }
     })?;
-    // The program and every library it imports compose into one program (DESIGN.md §10.6.6).
-    let result = al_syntax::parse_modules(&units, 0);
+    parse_project(ctx, &project)
+}
+
+/// The program and every library it imports compose into one program (DESIGN.md §10.6.6); unit 0
+/// is the program.
+pub fn parse_project(ctx: &mut Ctx, project: &Project) -> Result<Program, Failure> {
+    let result = al_syntax::parse_modules(&project.units, 0);
     if !ctx.json {
-        ctx.sources.extend(units.into_iter().flat_map(|unit| unit.members).map(|(label, bytes)| {
-            let text = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-            (label, text)
-        }));
+        ctx.sources.extend(project.units.iter().flat_map(|unit| unit.members.iter())
+            .map(|(label, bytes)| (label.clone(), String::from_utf8_lossy(bytes).into_owned())));
     }
     parsed(ctx, result)
 }
@@ -155,6 +159,24 @@ pub fn build_file(ctx: &mut Ctx, path: &str, out_dir: &Path) -> Result<BundleRep
     build_bundle_preserving(&ir, Platform::base(), out_dir, &BuildOptions::default(), &inputs).map_err(codegen_failure)
 }
 
+/// Rebuild the program of a package from its recorded inputs (DESIGN.md §10.6.9).
+pub fn build_package(ctx: &mut Ctx, dir: &Path, out_dir: &Path) -> Result<BundleReport, Failure> {
+    let parent = out_dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let resolved = match out_dir.canonicalize() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && out_dir.file_name().is_some() =>
+            parent.canonicalize().map(|p| p.join(out_dir.file_name().unwrap())),
+        result => result,
+    }.map_err(|e| Failure::io(out_dir, "resolve rebuild destination", &e))?;
+    if resolved.starts_with(dir.canonicalize().map_err(|e| Failure::io(dir, "resolve package", &e))?) {
+        return Err(Failure::usage(format!("{} is the package or lies inside it; build it elsewhere", out_dir.display()),
+            "agentlang build <package> [-o out.albundle]"));
+    }
+    let project = crate::package::read(dir)?;
+    let ast = parse_project(ctx, &project)?;
+    let ir = check(ctx, ast)?;
+    build(&ir, out_dir)
+}
+
 pub fn build(ir: &ProgramIr, out_dir: &Path) -> Result<BundleReport, Failure> {
     build_bundle(ir, Platform::base(), out_dir, &BuildOptions::default()).map_err(codegen_failure)
 }
@@ -184,6 +206,10 @@ static SCRATCH: AtomicU64 = AtomicU64::new(0);
 impl Scratch {
     pub fn new(what: &str) -> Result<Self, Failure> {
         let base = std::path::absolute(std::env::temp_dir()).map_err(|e| Failure::io(".", "resolve", &e))?;
+        Self::in_dir(what, &base)
+    }
+
+    pub fn in_dir(what: &str, base: &Path) -> Result<Self, Failure> {
         for _ in 0..100 {
             let n = SCRATCH.fetch_add(1, Ordering::Relaxed);
             let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());

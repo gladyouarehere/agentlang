@@ -10,7 +10,7 @@ use crate::pipeline;
 pub const COMMAND: Command = Command {
     name: "build",
     summary: "compile a cell bundle",
-    spec: Spec { usage: "agentlang build <file.al | project.alproj> [-o out.albundle]", valued: &["-o", "--out"], flags: &[], positional: (1, 1) },
+    spec: Spec { usage: "agentlang build <file.al | project.alproj | package> [-o out.albundle]", valued: &["-o", "--out"], flags: &[], positional: (1, 1) },
     run,
 };
 
@@ -24,7 +24,11 @@ pub fn default_out(path: &str) -> PathBuf {
 fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     let path = &args.pos[0];
     let out = args.get("-o").or(args.get("--out")).map(PathBuf::from).unwrap_or_else(|| default_out(path));
-    let report = pipeline::build_file(ctx, path, &out)?;
+    let report = if Path::new(path).is_dir() {
+        pipeline::build_package(ctx, Path::new(path), &out)?
+    } else {
+        pipeline::build_file(ctx, path, &out)?
+    };
     let result = pipeline::bundle_facts(&report);
     let human = format!("built {} #{} → {}\n  binary {}\n  bundle_hash {}", report.manifest.cell_name, report.manifest.ir_hash,
         report.dir.display(), report.binary.display(), report.bundle_hash);

@@ -22,7 +22,7 @@ pub const COMMAND: Command = Command {
     name: "run",
     summary: "build if needed and start agentlang-host (foreground, or --detach)",
     spec: Spec {
-        usage: "agentlang run <file.al | project.alproj | bundle | cell.so | cell-name> [--detach] [--paused] [--tick-ms N] [--dt nominal|measured] \
+        usage: "agentlang run <file.al | project.alproj | package | bundle | cell.so | cell-name> [--detach] [--paused] [--tick-ms N] [--dt nominal|measured] \
 [--max-ticks N] [--socket-dir DIR] [--grant a,b] [--step-deadline-ms N] [--on-fault park|exit|restore] \
 [--check-invariants never|tick|N] [--snapshots N] [--mem-limit BYTES] [--request-timeout-ms N] \
 [--store [DIR] | --store=DIR] [--restore] [--checkpoint-every N] [-- ARG...]  (a cell-name needs --store: it runs the stored head; \
@@ -89,7 +89,9 @@ fn run(ctx: &mut Ctx, args: &Args) -> Outcome {
     let p = Path::new(target.as_str());
     let source = (stored.is_none() && (pipeline::is_project(target) || (!p.is_dir() && !target.ends_with(".so"))))
         .then(|| pipeline::check_file(ctx, target)).transpose()?;
-    let run_once = source.as_ref().is_some_and(|ir| al_ir::is_run_once(&ir.ast));
+    // A package records whether its program runs once (DESIGN.md §10.6.9); a bundle or binary does not say.
+    let packaged = crate::package::descriptor(p)?.is_some_and(|package| package.run_once);
+    let run_once = packaged || source.as_ref().is_some_and(|ir| al_ir::is_run_once(&ir.ast));
     if run_once { refuse_run_once_flags(args)?; }
     let host = launcher::find_host()?;
     let (so, facts, scratch) = match &stored {
