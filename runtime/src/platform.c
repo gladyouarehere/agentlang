@@ -14,6 +14,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../../providers/sound/client.inc"
+
 /* Every provider is reachable from cell code. Its native stack use must be
  * boundable from machine code; staged records never call the external sink
  * on the cell stack. */
@@ -395,6 +397,7 @@ static const al_platform_import_t imports[] = {
     {"al_event_close", "fn al_event_close(" EVENT_HANDLE ") caps [event] -> bool", "event",
      (al_fnptr_t)al_event_close, "Close an event counter; return false if the handle is stale.",
      PARAMS({"value", EVENT_HANDLE}), "bool", false},
+#include "../../providers/sound/imports.inc"
     MATH_IMPORT(sqrt, f32, "Return the square root."),
     MATH_IMPORT(floor, f32, "Round down to an integer."),
     MATH_IMPORT(ceil, f32, "Round up to an integer."),
@@ -403,7 +406,7 @@ static const al_platform_import_t imports[] = {
     MATH_IMPORT(ceil, f64, "Round up to an integer."),
 };
 
-static const char *const caps[] = {"args", "clock", "event", "log", "stderr", "stdin", "stdout"};
+static const char *const caps[] = {"args", "clock", "event", "log", "sound", "stderr", "stdin", "stdout"};
 
 const al_platform_import_t *al_platform_imports(size_t *count)
 {
@@ -423,6 +426,7 @@ const char *al_platform_cap_doc(const char *name)
     if (strcmp(name, "clock") == 0) return "Read the monotonic clock.";
     if (strcmp(name, "event") == 0) return "Use nonblocking Linux event counters.";
     if (strcmp(name, "log") == 0) return "Write to the host log sink.";
+    if (strcmp(name, "sound") == 0) return "Play bounded PCM audio through the Linux sound provider.";
     if (strcmp(name, "stderr") == 0) return "Write to the program's standard error.";
     if (strcmp(name, "stdin") == 0) return "Read from the program's standard input.";
     if (strcmp(name, "stdout") == 0) return "Write to the program's standard output.";

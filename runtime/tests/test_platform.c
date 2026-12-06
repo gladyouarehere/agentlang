@@ -329,9 +329,9 @@ static void invoke_event_counters(al_ctx_t *ctx, const al_import_t *wanted, uint
 static void shuffled_imports(void) {
     size_t count = 0;
     const al_platform_import_t *registry = al_platform_imports(&count);
-    enum { SLOTS = 24 };
+    enum { SLOTS = 32 };
     assert(count <= SLOTS);
-    const char *const grants[] = {"args", "clock", "event", "log", "stderr", "stdin", "stdout"};
+    const char *const grants[] = {"args", "clock", "event", "log", "sound", "stderr", "stdin", "stdout"};
     size_t cap_count;
     const char *const *caps = al_platform_caps(&cap_count);
     assert(cap_count == sizeof grants / sizeof grants[0]);
@@ -373,7 +373,8 @@ static void shuffled_imports(void) {
         al_platform_set_log_sink(ordered_log, &got);
         for (uint32_t k = 0; k < count; ++k) {
             const uint32_t i = (uint32_t)((count + (uint32_t)round - k) % count);
-            if (!registry[perm[i]].run_once && strncmp(wanted[i].name, "al_event_", 9) != 0)
+            if (!registry[perm[i]].run_once && strncmp(wanted[i].name, "al_event_", 9) != 0 &&
+                strncmp(wanted[i].name, "al_sound_", 9) != 0)
                 invoke_resolved(&ctx, i, wanted[i].name, &expected);
         }
         invoke_event_counters(&ctx, wanted, (uint32_t)count);

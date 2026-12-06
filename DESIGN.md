@@ -1211,6 +1211,7 @@ Each compiler crate publishes its codes in a table (code, title, explanation, mi
 | `al_stderr_write(in Bytes, usize, usize) -> i64` (§10.6.4) | `stderr` |
 | `al_arg_count() -> usize`, `al_arg_len(usize) -> usize`, `al_arg_byte(usize, usize) -> u8` (the lowering of `arg_count` and `arg`, §10.6.5) | `args` |
 | `al_event_open`, `al_event_add`, `al_event_take`, `al_event_close` (nonblocking Linux event counter, §10.6.10) | `event` |
+| `al_sound_open`, `al_sound_write`, `al_sound_close` (bounded Linux PCM output, §10.6.13) | `sound` |
 
 **Log delivery.** A log import never calls the external sink on the cell stack: the sink formats and writes (stdio, or a replaceable callback), which has no native stack bound (§7.4, A28). Each call instead appends one record to a fixed 64 KiB staging buffer of the executing cell thread. A record costs 5 bytes plus its payload (the string's bytes, or 8 for a number) and is committed atomically with respect to a trap or a tier-2 landing: an interrupted call leaves no partial record. The host delivers the staged records after **every** guarded activation (`init`, `step`, `migrate`, invariant checks, `destroy`, `eval` / `exec` units), on return, trap, timeout and native signal alike, and before it acts on the outcome (history entry, park, rollback, reply). Then the buffer is empty for the next activation.
 
@@ -1760,6 +1761,16 @@ A Linux program can share one collection definition and algorithm across element
 
 **Admission (§2.3).** Specialization emits only ordinary types and verified functions: no collector, stored borrow, new operation, runtime dispatch, ambient effect or change to checkpoint encoding. Move, borrow, capability, trap and migration rules apply after substitution. A package rebuild binds the argument from its recorded library manifest.
 
+#### 10.6.13 Linux PCM sound (A74)
+
+The separately built `providers/sound` process plays interleaved signed 16-bit little-endian stereo at 48 kHz through the local PulseAudio-compatible server. Build it with `make -C providers/sound` and start `providers/sound/build/agentlang-sound` before the host. Both use `AGENTLANG_SOUND_SOCKET`, or `$XDG_RUNTIME_DIR/agentlang-sound.sock` when it is unset. The path must be absolute, fit a Unix socket address and have an owned, private parent directory; the provider refuses to replace an existing path and checks each peer's uid. The host checks the provider's uid. `--capture FILE` writes the exact PCM to a file instead of opening a sound device, for deterministic sink tests.
+
+After starting the provider, `agentlang run providers/sound/tone.al --tick-ms 16 --max-ticks 30 --grant sound` plays a short generated tone.
+
+All three imports require `sound`. With `H = Handle<SoundStream>`, `al_sound_open() -> H` opens a nonblocking, close-on-exec connection to the provider, or returns the invalid handle. `al_sound_write(H, in Bytes, usize, usize) -> i64` queues one complete packet and returns its byte count, or negative errno. The last two arguments select a range in the buffer. A packet is at most 4096 bytes and a multiple of the four-byte frame; invalid ranges, oversized packets and partial frames give `-EINVAL`. A zero-length valid range returns zero. A stale or wrong-kind handle gives `-EBADF`; a full queue gives `-EAGAIN` without accepting the packet. Playback/device failure closes the connection; a later write reports the connection error. A successful write means queued, not that sound has reached the device. `al_sound_close(H) -> bool` invalidates the handle and its aliases under the resource transaction rules of §10.6.10. On ordinary close the provider drains accepted frames before releasing the device; a failed provider or device can lose them.
+
+Each connection has a bounded kernel send buffer (requested 8192 bytes), at most one 4096-byte packet in the provider and a bounded 16384-byte audio-server buffer. The provider serves at most 16 streams at once. The cell never waits for playback or calls the audio library. A write is an external effect: an already queued frame is not recalled on rollback, while resource opens and closes follow §10.6.10. Restored handles are invalid and must be reopened. No additional state layout, escaping borrow, ambient import or checkpoint format is introduced; all failures are values and the external effect is explicit in `caps`.
+
 ## 11. Amendment Log (Revision 2)
 
 Revision 1 was the initial canon. Revision 2 changed the following. *Verified* means the mechanism or failure was reproduced in a throwaway C experiment with gcc 16 and clang 23 before being written down.
@@ -1839,3 +1850,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A71 | Admit typed, host-owned Linux descriptors, probation/exec ownership transactions, deterministic revocation on checkpoint restore, and the `event` provider (§§4.3, 8.5, 10.6.10). | Code edits must preserve a live kernel resource without saving a raw fd that could name a different object after restart. |
 | A72 | Admit closed callable families with explicitly owned captures and a symbolic `dispatch` function body (§10.6.11); register `E_DISPATCH_LIMIT` (§8.4). | A mapper or handler table can keep its callback across a live edit or checkpoint. Forwarding through an exhaustive, statically checked match keeps native addresses out of data and uses the existing capture migration rules. |
 | A73 | Admit explicit, single-element library specialization (§10.6.12). | The same sequence algorithm and container source can serve distinct element types across modules without type erasure or duplicated implementations. |
+| A74 | Admit a separately linked, bounded Linux PCM sound provider and its nonblocking capability imports (§§8.5, 10.6.13). | A live game needs to generate short effects without blocking the cell stack or adding an audio library to the core runtime. |
