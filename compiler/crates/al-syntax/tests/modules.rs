@@ -8,6 +8,7 @@ fn unit(name: Option<&str>, members: &[(&str, &str)], libraries: &[usize]) -> Pr
         name: name.map(str::to_owned),
         members: members.iter().map(|(label, text)| (label.to_string(), text.as_bytes().to_vec())).collect(),
         libraries: libraries.to_vec(),
+        commands: false,
     }
 }
 

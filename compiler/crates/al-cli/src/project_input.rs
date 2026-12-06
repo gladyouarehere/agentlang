@@ -37,6 +37,12 @@ struct Manifest<'a> {
     name: Option<&'a RawValue>,
     #[serde(default, borrow)]
     libraries: Option<Vec<&'a RawValue>>,
+    #[serde(default, deserialize_with = "present_bool")]
+    commands: Option<bool>,
+}
+
+fn present_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(d).map(Some)
 }
 
 /// A decoded project manifest: member spellings, the library name, and listed library paths.
@@ -44,6 +50,7 @@ struct Descriptor {
     sources: Vec<String>,
     name: Option<String>,
     libraries: Vec<String>,
+    commands: bool,
 }
 
 fn invalid(path: &str, reason: &str, message: impl Display) -> Failure {
@@ -96,6 +103,9 @@ fn descriptor(path: &str, bytes: &[u8]) -> Result<Descriptor, Failure> {
     if !v2 && (manifest.name.is_some() || manifest.libraries.is_some()) {
         return Err(invalid(path, "schema", format_args!("name and libraries require format {FORMAT_V2}")));
     }
+    if manifest.commands.is_some() && !(v2 && manifest.name.is_some()) {
+        return Err(invalid(path, "schema", "commands is only valid on a named v2 library"));
+    }
     let count = manifest.sources.len();
     if !(1..=MAX_SOURCES).contains(&count) {
         let error = limit(path, "source_count", format_args!("expected 1–{MAX_SOURCES} sources"));
@@ -137,7 +147,7 @@ fn descriptor(path: &str, bytes: &[u8]) -> Result<Descriptor, Failure> {
         }
     }
     duplicates(path, "libraries", &libraries)?;
-    Ok(Descriptor { sources, name, libraries })
+    Ok(Descriptor { sources, name, libraries, commands: manifest.commands.unwrap_or(false) })
 }
 
 fn open_at(dir: &File, name: &str, flags: libc::c_int) -> io::Result<File> {
@@ -282,7 +292,7 @@ impl<R: FnMut(&str, Metadata)> Reader<'_, R> {
             (self.record)(&label, metadata);
             members.push((label, bytes));
         }
-        self.units.push(ProjectUnit { name: None, members, libraries: Vec::new() });
+        self.units.push(ProjectUnit { name: None, members, libraries: Vec::new(), commands: descriptor.commands });
         self.labels.push(path.to_owned());
         self.files.push(id);
         Ok((descriptor, self.units.len() - 1))

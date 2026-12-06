@@ -25,7 +25,7 @@ where
     B: AsRef<[u8]>,
 {
     let members = members.into_iter().map(|(file, source)| (file.as_ref().to_owned(), source.as_ref().to_vec())).collect();
-    parse_modules(&[ProjectUnit { name: None, members, libraries: Vec::new() }], 0)
+    parse_modules(&[ProjectUnit { name: None, members, libraries: Vec::new(), commands: false }], 0)
 }
 
 /// Compose independently parsed fragments, in order, into one program.

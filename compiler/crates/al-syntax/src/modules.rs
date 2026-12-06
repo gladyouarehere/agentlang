@@ -9,6 +9,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::take;
 
+mod commands;
+
 use serde_json::json;
 
 use crate::ast::*;
@@ -23,6 +25,7 @@ pub struct ProjectUnit {
     pub name: Option<String>,
     pub members: Vec<(String, Vec<u8>)>,
     pub libraries: Vec<usize>,
+    pub commands: bool,
 }
 
 /// A mutable reference site visited by [`walk_item`].
@@ -197,6 +200,12 @@ pub fn parse_modules(units: &[ProjectUnit], root: usize) -> (Option<Program>, Ve
         let imported: HashSet<&str> = imports.iter().map(|(name, _)| name.as_str()).chain(module).collect();
         let mut fragments = fragments;
         qualify(module, &imported, &known, &mut fragments, &mut diagnostics);
+        if units[unit].commands && let Some(module) = module && diagnostics.is_empty() {
+            match commands::dispatcher(module, &fragments) {
+                Ok(dispatch) => fragments.push(dispatch),
+                Err(errors) => diagnostics.extend(errors),
+            }
+        }
         for fragment in fragments { composer.append(fragment); }
     }
     if !diagnostics.is_empty() { return (None, diagnostics); }
