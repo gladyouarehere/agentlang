@@ -114,7 +114,8 @@ pub fn read(dir: &Path) -> Result<Project, Failure> {
         project.manifests.push((label, bytes));
         project.versions.push(manifest.version);
         project.requires.push(manifest.requires);
-        project.units.push(ProjectUnit { name: manifest.name, members, libraries: unit.libraries, commands: manifest.commands });
+        project.units.push(ProjectUnit { name: manifest.name, members, libraries: unit.libraries, commands: manifest.commands,
+            element_type: manifest.element_type });
     }
     crate::project_input::check_versions(&project)?;
     Ok(project)

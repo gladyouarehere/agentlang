@@ -15,7 +15,7 @@ use serde_json::json;
 
 use crate::ast::*;
 use crate::diag::{Diagnostic, Span};
-use crate::parser::parse_program;
+use crate::parser::parse_member;
 
 /// One project of a library graph: the root program (`name: None`) or a named library. Members
 /// are `(diagnostic label, raw bytes)` in manifest order; `libraries` indexes the projects its
@@ -26,6 +26,8 @@ pub struct ProjectUnit {
     pub members: Vec<(String, Vec<u8>)>,
     pub libraries: Vec<usize>,
     pub commands: bool,
+    /// Concrete atomic type bound to `Element` in this library's type annotations.
+    pub element_type: Option<TypeKind>,
 }
 
 /// A mutable reference site visited by [`walk_item`].
@@ -199,7 +201,7 @@ pub fn parse_modules(units: &[ProjectUnit], root: usize) -> (Option<Program>, Ve
         let module = units[unit].name.as_deref();
         let imported: HashSet<&str> = imports.iter().map(|(name, _)| name.as_str()).chain(module).collect();
         let mut fragments = fragments;
-        qualify(module, &imported, &known, &mut fragments, &mut diagnostics);
+        qualify(module, &imported, &known, &mut fragments, units[unit].element_type.is_some(), &mut diagnostics);
         if units[unit].commands && let Some(module) = module && diagnostics.is_empty() {
             match commands::dispatcher(module, &fragments) {
                 Ok(dispatch) => fragments.push(dispatch),
@@ -229,7 +231,7 @@ impl Graph<'_> {
         let mut fragments = Vec::new();
         let mut errors = false;
         for (label, bytes) in &self.units[unit].members {
-            match parse_program(bytes, label) {
+            match parse_member(bytes, label, self.units[unit].element_type.as_ref()) {
                 (Some(Node { kind: FileKind::Patch(patch), .. }), _) => {
                     self.diagnostics.push(crate::project::patch_member(&patch));
                     errors = true;
@@ -279,7 +281,7 @@ impl Graph<'_> {
 
 /// Check the member rules of one module or of the root and qualify a library's names in place.
 fn qualify(module: Option<&str>, imported: &HashSet<&str>, known: &BTreeSet<&str>, fragments: &mut [Program],
-    diagnostics: &mut Vec<Diagnostic>)
+    specialized: bool, diagnostics: &mut Vec<Diagnostic>)
 {
     let mut types = HashSet::new();
     let mut functions = HashSet::new();
@@ -308,6 +310,11 @@ fn qualify(module: Option<&str>, imported: &HashSet<&str>, known: &BTreeSet<&str
                 ItemKind::Function(f) => Some(("fn", &f.signature.name.name)),
                 _ => None,
             };
+            if specialized && matches!(declared, Some(("struct" | "enum", name)) if name == "Element") {
+                diagnostics.push(diagnostic("E_DUPLICATE_DEF", item.diagnostic_span(),
+                    "Element is the library's type parameter".into(), json!({"module": module, "name": "Element"})));
+                continue;
+            }
             if let Some((kind, name)) = declared && name.contains("::") {
                 diagnostics.push(diagnostic("E_MODULE_ITEM", item.diagnostic_span(),
                     format!("A project member cannot declare the qualified name {name}; a library's name qualifies its declarations"),

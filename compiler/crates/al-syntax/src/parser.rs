@@ -13,7 +13,15 @@ const MAX_DISPATCH_PARAM_NAME_BYTES: usize = 256;
 
 /// Parse a complete program or a single patch. An erroneous file yields diagnostics but no tree.
 pub fn parse_program(src: impl AsRef<[u8]>, file: &str) -> (Option<Program>, Vec<Diagnostic>) {
-    parse(src.as_ref(), file, |parser| Ok(parser.program()))
+    parse_member(src.as_ref(), file, None)
+}
+
+/// Bind only type annotations; value names, fields, comments and string literals are untouched.
+pub(crate) fn parse_member(src: &[u8], file: &str, element: Option<&TypeKind>) -> (Option<Program>, Vec<Diagnostic>) {
+    parse(src, file, |parser| {
+        parser.element = element.cloned();
+        Ok(parser.program())
+    })
 }
 
 /// Parse one expression, as used by `eval`.
@@ -72,6 +80,7 @@ struct Parser<'s> {
     last: Span,
     loose: Vec<Comment>,
     errors: Vec<Diagnostic>,
+    element: Option<TypeKind>,
     /// Name locations of the signature being parsed.
     params: Vec<Span>,
     /// Name location of the binding introduced by the statement or pattern just parsed.
@@ -96,7 +105,7 @@ impl<'s> Parser<'s> {
             }
         }).collect();
         let last = tokens[0].token.span.at_start();
-        Self { src, tokens, idx: 0, last, loose: Vec::new(), errors: Vec::new(), params: Vec::new(), binding: None }
+        Self { src, tokens, idx: 0, last, loose: Vec::new(), errors: Vec::new(), element: None, params: Vec::new(), binding: None }
     }
 
     fn file_span(&self) -> Span {
@@ -684,7 +693,14 @@ impl<'s> Parser<'s> {
                 K::Primitive(p) => { let p = *p; self.bump(); TypeKind::Primitive(p) }
                 K::Str => { self.bump(); TypeKind::Str }
                 K::Bytes => { self.bump(); TypeKind::Bytes }
-                K::Ident(_) => TypeKind::Named(self.named_type()?),
+                K::Ident(_) => {
+                    let named = self.named_type()?;
+                    if named.name == "Element" && named.hash.is_none() && let Some(element) = &self.element {
+                        element.clone()
+                    } else {
+                        TypeKind::Named(named)
+                    }
+                }
                 K::Arena | K::Seq | K::Handle | K::Option | K::LBracket => {
                     let ctor = self.bump();
                     if ctor != K::LBracket { self.expect(K::Lt, "<")?; }
