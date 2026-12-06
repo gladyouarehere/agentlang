@@ -18,8 +18,8 @@
 #   guide              tests/e2e/linux-language/guide.sh: the documented walkthrough (install,
 #                      diagnostic, packaged word counter outside the checkout, HTTP server, playing
 #                      the game and changing its rule with window, player and score intact)
-#   package            package.sh with the installed toolchain: packaged CLI rebuilt and run from a
-#                      clean prefix with the source fixture deleted and the checkout hidden
+#   package            package.sh with the installed CLI: packaged CLI rebuilt and run from its own
+#                      clean recipient prefix with the source fixture deleted and the checkout hidden
 #   game               game.sh with the installed toolchain: recorded input, rule change, migration
 #   server             server.sh with the installed toolchain: handler change and state migration
 #                      under traffic with an established client still connected
@@ -150,6 +150,13 @@ installed() {
         sh "$root/tests/e2e/linux-language/$1"
 }
 
+# installed_cli SCRIPT: with the installed CLI only. package.sh installs its own recipient prefix
+# from the built runtime directory, which carries the host's qualification evidence.
+installed_cli() {
+    [ -x "$prefix/bin/agentlang" ] || { echo 'install gate did not complete'; return 1; }
+    AGENTLANG=$prefix/bin/agentlang sh "$root/tests/e2e/linux-language/$1"
+}
+
 budgets() {
     sh "$root/tests/e2e/linux-language/perf.sh" >"$out/perf.json" || return $?
     python3 -IB - "$out/perf.json" "$root/bench/linux-application-reference.json" <<'PY'
@@ -160,7 +167,7 @@ with open(sys.argv[2]) as f:
     reference = json.load(f)
 conditions = ("system", "cpu_model", "cpu", "original_affinity", "cc", "rustc", "python", "build")
 same = [key for key in conditions if run["machine"].get(key) == reference["machine"].get(key)]
-metrics = {k: v for k, v in run.items() if k not in ("budgets", "dataset", "machine", "observed")}
+metrics = {k: v for k, v in run.items() if k not in ("budgets", "dataset", "machine", "observed", "within_budget")}
 print(json.dumps({"metrics": metrics, "within_budget": run["within_budget"],
                   "reference_machine": len(same) == len(conditions),
                   "differs_from_reference": [k for k in conditions if k not in same]}, sort_keys=True))
@@ -215,29 +222,32 @@ print(json.dumps({
 PY
 }
 
-revision=$(git -C "$root" rev-parse HEAD)
-started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-printf 'release: candidate %s\n' "$revision" >&2
-tools >"$out/tools.json"
+# The whole sequence is one function, parsed before it starts: editing this file during a run
+# cannot change the gates that are running.
+main() {
+    revision=$(git -C "$root" rev-parse HEAD)
+    started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    printf 'release: candidate %s\n' "$revision" >&2
+    tools >"$out/tools.json"
 
-gate preflight preflight
-gate clean_before clean_tree
-gate install install_candidate
-gate first_program first_program
-gate guide sh "$root/tests/e2e/linux-language/guide.sh"
-gate package installed package.sh
-gate game installed game.sh
-gate server installed server.sh
-gate rejected_edit installed rejected-edit.sh
-gate budgets budgets
-gate make_test make_gate test
-gate make_test_summary e2e_summary_clean make_test
-gate make_asan make_gate asan
-gate make_asan_summary e2e_summary_clean make_asan
-gate evidence python3 -B "$root/tests/verification/check_evidence.py"
-gate clean_after clean_tree
+    gate preflight preflight
+    gate clean_before clean_tree
+    gate install install_candidate
+    gate first_program first_program
+    gate guide sh "$root/tests/e2e/linux-language/guide.sh"
+    gate package installed_cli package.sh
+    gate game installed game.sh
+    gate server installed server.sh
+    gate rejected_edit installed rejected-edit.sh
+    gate budgets budgets
+    gate make_test make_gate test
+    gate make_test_summary e2e_summary_clean make_test
+    gate make_asan make_gate asan
+    gate make_asan_summary e2e_summary_clean make_asan
+    gate evidence python3 -B "$root/tests/verification/check_evidence.py"
+    gate clean_after clean_tree
 
-python3 -IB - "$out" "$revision" "$started_at" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" <<'PY'
+    python3 -IB - "$out" "$revision" "$started_at" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" <<'PY'
 import json, pathlib, sys
 out, revision, started, finished = sys.argv[1:]
 out = pathlib.Path(out)
@@ -257,3 +267,7 @@ record = {
 print(json.dumps(record, sort_keys=True))
 sys.exit(1 if failed else 0)
 PY
+}
+
+main "$@"
+exit $?
