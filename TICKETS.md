@@ -8,7 +8,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
-| [tk-a1cf85](.tickets/tk-a1cf85.md) | open | high | bug | Xvfb-based tests and the application benchmark can select the desktop's display :0 and lose their game window |  |
 | [tk-4aec06](.tickets/tk-4aec06.md) | open | high | bug | bench&#95;host.c does not build after the al&#95;platform&#95;resolve signature change (tk-5a6d09) |  |
 | [tk-3cd2e8](.tickets/tk-3cd2e8.md) | open | medium | idea | Run ordinary project functions during a build and reuse their results in a live program |  |
 | [tk-41e2a7](.tickets/tk-41e2a7.md) | open | medium | idea | Inspect declared fields at compile time to generate a typed property editor |  |
@@ -149,6 +148,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-73f187](.tickets/tk-73f187.md) | done | high | bug | Link the event provider into compiler and benchmark test hosts |  |
 | [tk-2369c6](.tickets/tk-2369c6.md) | done | high | task | Restore short PCM playback after an idle stream |  |
 | [tk-5f176c](.tickets/tk-5f176c.md) | done | high | bug | linux-language guide.sh resolves the repository root from the working directory and fails under the e2e runner |  |
+| [tk-a1cf85](.tickets/tk-a1cf85.md) | done | high | bug | Xvfb-based tests and the application benchmark can select the desktop's display :0 and lose their game window |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |

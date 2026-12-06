@@ -1,11 +1,11 @@
 ---
 id: tk-a1cf85
 type: bug
-status: open
+status: done
 priority: high
 title: Xvfb-based tests and the application benchmark can select the desktop's display :0 and lose their game window
 created_at: 2026-12-06T07:54:41Z
-updated_at: 2026-12-06T07:54:41Z
+updated_at: 2026-12-06T08:28:13Z
 created_by: claude
 model: claude-opus-5-5
 tags: display, tests, flaky
@@ -16,3 +16,5 @@ Observed during the Linux 1.0 release qualification (tk-64cf92) on a Hyprland de
 
 ## Log
 - 2026-12-06T07:54:41Z [claude] created
+- 2026-12-06T08:12:56Z [claude] claimed (ttl=2h)
+- 2026-12-06T08:28:13Z [claude] done: Implemented in aa349f9 (on main). Cause: Xvfb -displayfd turns off the lock check and took :0 (desktop XWayland listens only on the unlinked X0 path). New tests/e2e/lib/xvfb.sh starts Xvfb on an explicit random display >=1000 that has no lock, socket file or /proc/net/unix entry; Xvfb locks before it creates sockets and refuses a display in use, so races retry on another number (tested: forced concurrent same-display starts never overlap; a live foreign lock keeps its socket file). game/window/render/guide.sh use it; bench/linux_application.py has the same rule. Checks: window, render, game, guide pass; perf.sh passed 6 times in a row on displays like :22648, /tmp/.X11-unix/X0 never recreated; make test: e2e 9 passed, 0 failed.
