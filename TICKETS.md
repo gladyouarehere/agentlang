@@ -28,7 +28,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-99f5df](.tickets/tk-99f5df.md) | open | medium | task | Build a reusable local package and distribute an application |  |
 | [tk-a357be](.tickets/tk-a357be.md) | open | medium | task | Play short PCM effects on Linux |  |
 | [tk-b4460c](.tickets/tk-b4460c.md) | open | medium | task | Draw frames and retain the window across a patch |  |
-| [tk-df4f0f](.tickets/tk-df4f0f.md) | open | medium | task | Generate checked command registrations from one definition |  |
 | [tk-e643da](.tickets/tk-e643da.md) | open | medium | task | Use files and directories from a Linux program |  |
 | [tk-e8ba97](.tickets/tk-e8ba97.md) | open | medium | task | Grow and iterate typed sequences |  |
 | [tk-ee86bc](.tickets/tk-ee86bc.md) | open | medium | task | Open a Linux window and receive keyboard input |  |
@@ -251,6 +250,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-89bcd8](.tickets/tk-89bcd8.md) | cancelled | medium | task | Close the Common Lisp application capability matrix |  |
 | [tk-ae7737](.tickets/tk-ae7737.md) | cancelled | medium | task | Establish an executable Common Lisp comparison corpus |  |
 | [tk-daf635](.tickets/tk-daf635.md) | cancelled | medium | task | Support extensible generic dispatch in live programs |  |
+| [tk-df4f0f](.tickets/tk-df4f0f.md) | done | medium | task | Generate checked command registrations from one definition |  |
 | [tk-fe7c79](.tickets/tk-fe7c79.md) | cancelled | medium | task | Supply exact arithmetic for Lisp workloads |  |
 | [tk-0355a2](.tickets/tk-0355a2.md) | cancelled | low | idea | Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | cancelled | low | idea | Language: modules, generics &#38; second-class closures |  |
