@@ -50,7 +50,7 @@ profile := $(if $(host),$(BUILD)/agentlang-host.profile)
 host_rt := $(if $(SANITIZE),$(patsubst %.c,$(BUILD)/host/%.o,$(rt_sources)) $(host_provider),$(archive))
 objects += $(if $(SANITIZE),$(patsubst %.c,$(BUILD)/host/%.o,$(rt_sources)) $(host_provider))
 
-.PHONY: all test asan check-compilers clean
+.PHONY: all test asan check-compilers clean FORCE
 all: $(archive) $(host) $(tools) $(profile)
 
 test: all $(tests) $(fixtures) $(fixture_host)
@@ -68,6 +68,8 @@ test: all $(tests) $(fixtures) $(fixture_host)
 	"$(BUILD)/tools/print_platform" > "$$actual"; \
 	cmp platform/base.alplatform.json "$$actual"
 	@if command -v python3 >/dev/null 2>&1; then cd qualification && python3 -m unittest -q test_check; fi
+	@echo "repeated build of $(BUILD) by its absolute path"; \
+	$(MAKE) --no-print-directory BUILD='$(abspath $(BUILD))' all > /dev/null
 
 asan:
 	$(MAKE) BUILD=build/asan SANITIZE='$(san_flags)' test
@@ -90,12 +92,19 @@ $(BUILD)/src/platform.o $(BUILD)/host/src/platform.o: object_cflags := -fno-math
 # The sanitizer host's allocator is cell-reachable as a whole, including the
 # inline helpers of agentlang_rt.h it instantiates.
 $(BUILD)/host/src/arena.o $(BUILD)/host/src/bytes.o $(BUILD)/host/src/domain.o: object_cflags := -fno-sanitize=all
-$(provider): ../providers/event/event.c ../providers/event/event.h ../providers/event/Makefile Makefile
+# The provider's own Makefile tracks its sources and the runtime headers they
+# include, so it is consulted on every build; its dependency files name paths
+# relative to providers/event and are never included here. A change to this
+# Makefile, which sets the provider's flags, rebuilds it.
+$(provider) $(host_provider): FORCE
+$(provider): Makefile
 	$(MAKE) -C ../providers/event BUILD="$(abspath $(BUILD))/providers/event" CC="$(CC)" AR="$(AR)" \
-		CFLAGS="$(CFLAGS)" CPPFLAGS="$(CPPFLAGS)" SANITIZE="$(SANITIZE)"
-$(host_provider): ../providers/event/event.c ../providers/event/event.h ../providers/event/Makefile Makefile
+		CFLAGS="$(CFLAGS)" CPPFLAGS="$(CPPFLAGS)" SANITIZE="$(SANITIZE)" $(if $(filter Makefile,$?),-B)
+$(host_provider): Makefile
 	$(MAKE) -C ../providers/event BUILD="$(abspath $(BUILD))/host/providers/event" CC="$(CC)" AR="$(AR)" \
-		CFLAGS="$(CFLAGS)" CPPFLAGS="$(CPPFLAGS) -DAL_SANITIZED_SERVICES" SANITIZE="$(SANITIZE)"
+		CFLAGS="$(CFLAGS)" CPPFLAGS="$(CPPFLAGS) -DAL_SANITIZED_SERVICES" SANITIZE="$(SANITIZE)" \
+		$(if $(filter Makefile,$?),-B)
+FORCE:
 $(BUILD)/host/%.o: %.c Makefile
 	@mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) -Iinclude $(CFLAGS) $(strict_cflags) -pthread $(SANITIZE) -DAL_SANITIZED_SERVICES $(object_cflags) \
@@ -148,7 +157,7 @@ $(BUILD)/tests/fixtures/%.so: tests/fixtures/%.c Makefile
 	$(CC) $(CPPFLAGS) -Iinclude $(strict_cflags) $(fixture_cflags) $(SANITIZE) \
 		$(LDFLAGS) -shared -MMD -MP -MF $@.d -MT $@ $< -o $@
 
--include $(objects:.o=.d) $(addsuffix .d,$(fixtures))
+-include $(patsubst %.o,%.d,$(filter-out $(provider) $(host_provider),$(objects))) $(addsuffix .d,$(fixtures))
 
 clean:
 	$(RM) -r build
