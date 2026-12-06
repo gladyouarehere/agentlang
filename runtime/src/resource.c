@@ -215,6 +215,8 @@ size_t al_resources_poll_fds(al_resources_t *t, struct pollfd *fds, uint64_t *de
 
 void al_resources_begin(al_resources_t *t)
 {
+    for (unsigned i = 0; i < t->high; i++)
+        t->slots[i].saved_accept_error = t->slots[i].accept_error;
     t->saved_poll = t->poll;
     t->trial = true;
 }
@@ -224,7 +226,10 @@ void al_resources_finish(al_resources_t *t, bool commit)
     for (unsigned i = 0; i < t->high; i++) {
         al_resource_slot_t *s = &t->slots[i];
         if (commit ? s->closing : s->born) release(s);
-        else s->closing = s->born = false;
+        else {
+            if (!commit) s->accept_error = s->saved_accept_error;
+            s->closing = s->born = false;
+        }
     }
     if (!commit) t->poll = t->saved_poll;
     t->trial = false;

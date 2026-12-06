@@ -1214,6 +1214,7 @@ Each compiler crate publishes its codes in a table (code, title, explanation, mi
 | `al_sound_open`, `al_sound_write`, `al_sound_close` (bounded Linux PCM output, §10.6.13) | `sound` |
 | `al_poll_watch_event(Handle<EventCounter>, u64) -> i64` (§10.6.14) | `event` |
 | `al_poll_timer(u64, u32) -> i64`, `al_poll_cancel(u64) -> bool`, `al_poll_next() -> i64`, `al_poll_wait(u32) -> void` (§10.6.14) | `poll` |
+| `al_tcp_*`, `al_poll_watch_tcp_*` (nonblocking IPv4 loopback TCP, §10.6.15) | `tcp` |
 
 **Log delivery.** A log import never calls the external sink on the cell stack: the sink formats and writes (stdio, or a replaceable callback), which has no native stack bound (§7.4, A28). Each call instead appends one record to a fixed 64 KiB staging buffer of the executing cell thread. A record costs 5 bytes plus its payload (the string's bytes, or 8 for a number) and is committed atomically with respect to a trap or a tier-2 landing: an interrupted call leaves no partial record. The host delivers the staged records after **every** guarded activation (`init`, `step`, `migrate`, invariant checks, `destroy`, `eval` / `exec` units), on return, trap, timeout and native signal alike, and before it acts on the outcome (history entry, park, rollback, reply). Then the buffer is empty for the next activation.
 
@@ -1785,6 +1786,18 @@ Registrations and pending waits made during probation or `exec` commit or roll b
 
 **Admission (§2.3).** The bounded table adds no collector, stored borrow, native address or update point. Existing scalar IDs and handles keep their IR and schema; all time and readiness observations require `poll` or the resource's explicit capability. Errors are values, waits are interruptible by the control plane, and deterministic replay uses the recorded external observations.
 
+#### 10.6.15 Loopback TCP server (A76)
+
+The `tcp` capability permits listening only on IPv4 loopback and serving accepted connections. With nominal markers `TcpListener` and `TcpStream`, `al_tcp_listen(port: u16) -> Handle<TcpListener>` creates a nonblocking, close-on-exec listener on `127.0.0.1`; port 0 requests an ephemeral port. It returns an invalid handle on failure. `al_tcp_port(listener) -> i64` returns the assigned port or a negative Linux errno.
+
+`al_tcp_accept(listener) -> Handle<TcpStream>` performs one nonblocking accept. Immediately afterwards `al_tcp_accept_error(listener) -> i64` returns 0 for success or the negative errno (`-EAGAIN` when none is pending, `-EMFILE` when the cell's resource table is full, `-EBADF` for a stale or wrong-kind listener). On failure the handle is invalid. The initial result is 0; another accept replaces it. Accepted streams are nonblocking and close-on-exec. No native descriptor enters cell state.
+
+`al_tcp_read(stream, inout Bytes, start: usize, count: usize) -> i64` and `al_tcp_write(stream, in Bytes, start: usize, count: usize) -> i64` perform one nonblocking transfer. A valid window satisfies `start <= len` and `count <= len - start`. A stale or wrong-kind stream returns `-EBADF`; an invalid window returns `-EINVAL`; an empty valid window returns 0. Otherwise the result is the transferred byte count, possibly short, or a negative Linux errno, including `-EAGAIN` for backpressure. A zero-byte read is EOF. Reads overwrite only the returned prefix without changing the buffer length. Writes never raise SIGPIPE, and bytes already sent cannot be retracted.
+
+`al_tcp_close_listener(listener) -> bool` and `al_tcp_close(stream) -> bool` close the respective resource, returning false for a stale or wrong-kind handle. `al_poll_watch_tcp_listener(listener, id)`, `al_poll_watch_tcp_read(stream, id)` and `al_poll_watch_tcp_write(stream, id)` require `tcp` and register the existing one-shot readiness notifications (§10.6.14), including errors and hangup. The caller consumes them with `al_poll_next` and may request an interruptible wait with `al_poll_wait` under `poll`; it must rearm each watch. Closing cancels watches. Opens, closes, watches and the saved accept result follow the resource trial and rollback rules (§10.6.10); a connection accepted in a failed trial is closed. Network I/O and peer-visible effects themselves cannot be rolled back. Checkpoints invalidate these handles, so restart requires reacquisition.
+
+**Admission (§2.3).** Existing host-owned handles, bounded resource/watch tables, `Bytes`, canonical import signatures and checkpoint encoding are reused. No borrow survives an invocation or wait. All network authority and nondeterminism pass through `tcp`, and every operation returns a value or a synchronous error without blocking the cell stack. The echo example and its real-socket test exercise two clients, partial transfers, backpressure, EOF, cleanup and live inspection.
+
 
 ## 11. Amendment Log (Revision 2)
 
@@ -1867,3 +1880,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A73 | Admit explicit, single-element library specialization (§10.6.12). | The same sequence algorithm and container source can serve distinct element types across modules without type erasure or duplicated implementations. |
 | A74 | Admit a separately linked, bounded Linux PCM sound provider and its nonblocking capability imports (§§8.5, 10.6.13). | A live game needs to generate short effects without blocking the cell stack or adding an audio library to the core runtime. |
 | A75 | Admit bounded one-shot readiness watches, monotonic timers and an interruptible wait between cell invocations (§§8.5, 10.6.14). | A Linux server or game must wait for I/O without holding the cell stack or blocking live edits. |
+| A76 | Admit nonblocking IPv4 loopback TCP listeners, streams and readiness watches (§§8.5, 10.6.15). | A live Linux service must handle several clients and backpressure without blocking update points or exposing native descriptors. |
