@@ -384,8 +384,9 @@ AL_PRIVATE_INLINE void al_private_string_tick(al_ctx_t *ctx, uint32_t site, size
     }
 }
 
-AL_PRIVATE_INLINE int al_private_string_memcmp(al_ctx_t *ctx, const uint8_t *a, const uint8_t *b,
-                                              size_t n, uint32_t site)
+/* Preserve the ordering result so Clang cannot replace memcmp with disallowed bcmp. */
+static __attribute__((__unused__, __noinline__)) int
+al_private_string_memcmp(al_ctx_t *ctx, const uint8_t *a, const uint8_t *b, size_t n, uint32_t site)
 {
     while (n) {
         size_t chunk = al_private_string_chunk(n);

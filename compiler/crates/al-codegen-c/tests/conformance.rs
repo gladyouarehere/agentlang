@@ -137,6 +137,14 @@ fn run_corpus_clang() {
 }
 
 #[test]
+fn string_search_clang_o2() {
+    if !have("clang") { eprintln!("notice: clang not found; skipped"); return; }
+    mini_host(false);
+    let path = repo().join("tests/conformance/run/string_join_and_search.al");
+    if let Some(failure) = run_case(&path, "clang", "-O2", false) { panic!("{failure}"); }
+}
+
+#[test]
 fn run_corpus_gcc_o0() {
     if !have("gcc") { eprintln!("notice: gcc not found; skipped"); return; }
     run_all("gcc", "-O0", false);
