@@ -159,7 +159,8 @@ with connect() as sock:
     expect(sock, b'')
 wait_state(lambda s: s['active'] == 0)
 exchange(b'GET / HTTP/1.1\r\nHost: after-eof\r\n\r\n', OK)
-wait_state(lambda s: s['active'] == 0)
+final = wait_state(lambda s: s['active'] == 0)
+assert final['requests'] == 12, final
 PY
 
 e2e_stop "$E2E_ID"

@@ -1,5 +1,6 @@
 // Run with `agentlang run examples/http-server.alproj --detach`; inspect `http_server`
 // to find its loopback port. Each connection serves one bounded request.
+// Live-edit templates are in examples/http-server/; fill their hashes from `agentlang inspect`.
 import http;
 
 struct TcpListener { unused: u8 }
@@ -34,6 +35,7 @@ struct Server {
     active: usize,
     accepted: u64,
     completed: u64,
+    requests: u64,
     peers: [Peer; 2],
 }
 
@@ -59,6 +61,7 @@ fn http_server.init() caps [tcp, poll] -> Server {
         active: 0,
         accepted: 0,
         completed: 0,
+        requests: 0,
         peers: [empty_peer(), empty_peer()],
     };
 }
@@ -95,9 +98,13 @@ fn accept_peer(inout s: Server) caps [tcp, poll] -> void {
     assert false;
 }
 
+fn ok_response() -> Bytes {
+    return string_to_bytes(in string_from("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nok\n"));
+}
+
 fn response(code: u32) -> Bytes {
     if code == 200 {
-        return string_to_bytes(in string_from("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nok\n"));
+        return ok_response();
     }
     if code == 404 {
         return string_to_bytes(in string_from("HTTP/1.1 404 Not Found\r\nContent-Length: 10\r\nConnection: close\r\n\r\nnot found\n"));
@@ -111,7 +118,7 @@ fn response(code: u32) -> Bytes {
     return string_to_bytes(in string_from("HTTP/1.1 400 Bad Request\r\nContent-Length: 12\r\nConnection: close\r\n\r\nbad request\n"));
 }
 
-fn serve_peer(inout peer: Peer, stream: Handle<TcpStream>, id: u64) caps [tcp] -> bool {
+fn serve_peer(inout peer: Peer, inout requests: u64, stream: Handle<TcpStream>, id: u64) caps [tcp] -> bool {
     if bytes_len(in peer.response) == 0 {
         let count = al_tcp_read(stream, inout peer.request.data, peer.request.used, 8192usize - peer.request.used);
         if retry_io(count) {
@@ -130,6 +137,7 @@ fn serve_peer(inout peer: Peer, stream: Handle<TcpStream>, id: u64) caps [tcp] -
             http::Parse::Invalid => { peer.response = response(400); },
             http::Parse::TooLarge => { peer.response = response(431); },
             http::Parse::Ready => {
+                requests += 1;
                 if !peer.request.is_get {
                     peer.response = response(405);
                 } else if peer.request.target_end == peer.request.target_start + 1 {
@@ -169,7 +177,7 @@ fn http_server.step(inout s: Server, _dt: f64) caps [tcp, poll] -> void {
         if ready[i] {
             match s.peers[i].stream {
                 Some(stream) => {
-                    if !serve_peer(inout s.peers[i], stream, cast<u64>(i) + 1) {
+                    if !serve_peer(inout s.peers[i], inout s.requests, stream, cast<u64>(i) + 1) {
                         assert al_tcp_close(stream);
                         s.peers[i].stream = None;
                         s.active -= 1;
