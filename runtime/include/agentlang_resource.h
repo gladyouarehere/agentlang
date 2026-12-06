@@ -7,13 +7,17 @@
 
 /* Private host/provider contract. A provider owns a capability and one nonzero
  * kind per nominal handle type. The fd never crosses the import boundary. */
-enum { AL_RESOURCE_EVENT = 1, AL_RESOURCE_LIMIT = 256, AL_POLL_LIMIT = 256 };
+enum {
+    AL_RESOURCE_EVENT = 1, AL_RESOURCE_TCP_LISTENER, AL_RESOURCE_TCP_STREAM,
+    AL_RESOURCE_LIMIT = 256, AL_POLL_LIMIT = 256
+};
 #define AL_RESOURCE_INDEX_BASE UINT32_C(0x80000000)
 
 typedef struct {
     unsigned kind; /* zero is free; generation survives release */
     uint32_t gen;
     int fd;
+    int accept_error, saved_accept_error;
     bool born, closing;
 } al_resource_slot_t;
 

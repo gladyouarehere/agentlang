@@ -156,6 +156,8 @@ AL_SERVICE static bool stream_range(const al_bytes_t *buf, uint64_t start, uint6
 {
     return start <= buf->len && count <= buf->len - start;
 }
+#include "tcp.inc"
+
 
 AL_SERVICE static int64_t al_stdin_read(al_ctx_t *ctx, al_bytes_t *buf, uint64_t start, uint64_t count)
 {
@@ -393,6 +395,8 @@ AL_SERVICE static double al_sqrt_f64(al_ctx_t *ctx, double x) { (void)ctx; retur
      #stream, (al_fnptr_t)al_##stream##_##op, doc, PARAMS({mode, "Bytes"}, {"value", "usize"}, {"value", "usize"}), \
      "i64", true}
 #define EVENT_HANDLE "Handle<EventCounter>"
+#define TCP_LISTENER "Handle<TcpListener>"
+#define TCP_STREAM "Handle<TcpStream>"
 
 static const al_platform_import_t imports[] = {
     {"al_clock_now_ns", "fn al_clock_now_ns() caps [clock] -> u64", "clock",
@@ -440,6 +444,39 @@ static const al_platform_import_t imports[] = {
      (al_fnptr_t)al_poll_wait, "Wait between activations for readiness or a timeout.",
      PARAMS({"value", "u32"}), "void", false},
 #include "../../providers/sound/imports.inc"
+    {"al_tcp_listen", "fn al_tcp_listen(u16) caps [tcp] -> " TCP_LISTENER, "tcp",
+     (al_fnptr_t)al_tcp_listen, "Listen on loopback, or return an invalid handle.",
+     PARAMS({"value", "u16"}), TCP_LISTENER, false},
+    {"al_tcp_port", "fn al_tcp_port(" TCP_LISTENER ") caps [tcp] -> i64", "tcp",
+     (al_fnptr_t)al_tcp_port, "Return the listener's port, or a negative errno.",
+     PARAMS({"value", TCP_LISTENER}), "i64", false},
+    {"al_tcp_accept", "fn al_tcp_accept(" TCP_LISTENER ") caps [tcp] -> " TCP_STREAM, "tcp",
+     (al_fnptr_t)al_tcp_accept, "Accept one connection, or return an invalid handle.",
+     PARAMS({"value", TCP_LISTENER}), TCP_STREAM, false},
+    {"al_tcp_accept_error", "fn al_tcp_accept_error(" TCP_LISTENER ") caps [tcp] -> i64", "tcp",
+     (al_fnptr_t)al_tcp_accept_error, "Return the last accept result, or a negative errno.",
+     PARAMS({"value", TCP_LISTENER}), "i64", false},
+    {"al_tcp_read", "fn al_tcp_read(" TCP_STREAM ", inout Bytes, usize, usize) caps [tcp] -> i64", "tcp",
+     (al_fnptr_t)al_tcp_read, "Read bytes from a TCP stream without blocking.",
+     PARAMS({"value", TCP_STREAM}, {"inout", "Bytes"}, {"value", "usize"}, {"value", "usize"}), "i64", false},
+    {"al_tcp_write", "fn al_tcp_write(" TCP_STREAM ", in Bytes, usize, usize) caps [tcp] -> i64", "tcp",
+     (al_fnptr_t)al_tcp_write, "Write bytes to a TCP stream without blocking.",
+     PARAMS({"value", TCP_STREAM}, {"in", "Bytes"}, {"value", "usize"}, {"value", "usize"}), "i64", false},
+    {"al_tcp_close_listener", "fn al_tcp_close_listener(" TCP_LISTENER ") caps [tcp] -> bool", "tcp",
+     (al_fnptr_t)al_tcp_close_listener, "Close a TCP listener; return false if the handle is stale.",
+     PARAMS({"value", TCP_LISTENER}), "bool", false},
+    {"al_tcp_close", "fn al_tcp_close(" TCP_STREAM ") caps [tcp] -> bool", "tcp",
+     (al_fnptr_t)al_tcp_close, "Close a TCP stream; return false if the handle is stale.",
+     PARAMS({"value", TCP_STREAM}), "bool", false},
+    {"al_poll_watch_tcp_listener", "fn al_poll_watch_tcp_listener(" TCP_LISTENER ", u64) caps [tcp] -> i64", "tcp",
+     (al_fnptr_t)al_poll_watch_tcp_listener, "Watch a TCP listener for one readable notification.",
+     PARAMS({"value", TCP_LISTENER}, {"value", "u64"}), "i64", false},
+    {"al_poll_watch_tcp_read", "fn al_poll_watch_tcp_read(" TCP_STREAM ", u64) caps [tcp] -> i64", "tcp",
+     (al_fnptr_t)al_poll_watch_tcp_read, "Watch a TCP stream for one readable notification.",
+     PARAMS({"value", TCP_STREAM}, {"value", "u64"}), "i64", false},
+    {"al_poll_watch_tcp_write", "fn al_poll_watch_tcp_write(" TCP_STREAM ", u64) caps [tcp] -> i64", "tcp",
+     (al_fnptr_t)al_poll_watch_tcp_write, "Watch a TCP stream for one writable notification.",
+     PARAMS({"value", TCP_STREAM}, {"value", "u64"}), "i64", false},
     MATH_IMPORT(sqrt, f32, "Return the square root."),
     MATH_IMPORT(floor, f32, "Round down to an integer."),
     MATH_IMPORT(ceil, f32, "Round up to an integer."),
@@ -448,7 +485,7 @@ static const al_platform_import_t imports[] = {
     MATH_IMPORT(ceil, f64, "Round up to an integer."),
 };
 
-static const char *const caps[] = {"args", "clock", "event", "log", "poll", "sound", "stderr", "stdin", "stdout"};
+static const char *const caps[] = {"args", "clock", "event", "log", "poll", "sound", "stderr", "stdin", "stdout", "tcp"};
 
 const al_platform_import_t *al_platform_imports(size_t *count)
 {
@@ -473,6 +510,7 @@ const char *al_platform_cap_doc(const char *name)
     if (strcmp(name, "stderr") == 0) return "Write to the program's standard error.";
     if (strcmp(name, "stdin") == 0) return "Read from the program's standard input.";
     if (strcmp(name, "stdout") == 0) return "Write to the program's standard output.";
+    if (strcmp(name, "tcp") == 0) return "Serve nonblocking TCP connections on IPv4 loopback.";
     return NULL;
 }
 
