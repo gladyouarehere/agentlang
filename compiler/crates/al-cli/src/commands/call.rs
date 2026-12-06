@@ -43,7 +43,7 @@ fn contains_handles<'a>(types: &'a TypeTable, root: &'a str) -> bool {
     while let Some(name) = pending.pop() {
         if !seen.insert(name) { continue; }
         if let Some(t) = types.get(name) {
-            if matches!(t.kind.as_str(), "handle" | "arena" | "bytes" | "seq") { return true; }
+            if matches!(t.kind.as_str(), "handle" | "arena" | "bytes" | "seq" | "string") { return true; }
             pending.extend(t.elem.as_deref());
             pending.extend(t.fields.iter().map(|f| f.ty.as_str()));
         }

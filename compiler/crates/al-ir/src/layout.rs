@@ -53,6 +53,8 @@ pub const BYTES: &str = "Bytes";
 pub const BYTES_SIZE: u32 = 16;
 /// The largest number of bytes one buffer holds (A62): its length is a `u32`.
 pub const BYTES_MAX: u64 = u32::MAX as u64;
+/// The canonical spelling of owned UTF-8 text (A79); it has the representation of `Bytes`.
+pub const STRING: &str = "String";
 
 pub(crate) fn scalar_hash(name: &str) -> String {
     hash(&json!({"agentlang": "type/v1", "kind": "primitive", "name": name}))
@@ -74,6 +76,7 @@ enum Shape<'a> {
     Arena(Edge<'a>),
     Seq(Edge<'a>),
     Bytes,
+    String,
 }
 
 impl<'a> Shape<'a> {
@@ -113,9 +116,10 @@ impl<'a> Shape<'a> {
                     let preimage = json!({"agentlang": "type/v1", "kind": "enum", "name": name, "variants": layout.variants});
                     (layout, preimage)
                 }
-                Self::Bytes => {
-                    let layout = TypeLayout::new(name, "bytes", BYTES_SIZE, 8, false);
-                    (layout, json!({"agentlang": "type/v1", "kind": "bytes"}))
+                Self::Bytes | Self::String => {
+                    let kind = if matches!(self, Self::Bytes) { "bytes" } else { "string" };
+                    let layout = TypeLayout::new(name, kind, BYTES_SIZE, 8, false);
+                    (layout, json!({"agentlang": "type/v1", "kind": kind}))
                 }
                 Self::PayloadEnum(variants) => {
                     // Tag `u32` at 0; every payload starts at the common `payload_offset`.
@@ -305,6 +309,7 @@ impl<'a> Graph<'a> {
             TypeKind::Arena(elem) => Some(Shape::Arena(self.ty(elem)?)),
             TypeKind::Seq(elem) => Some(Shape::Seq(self.ty(elem)?)),
             TypeKind::Bytes => Some(Shape::Bytes),
+            TypeKind::String => Some(Shape::String),
         };
         let name = type_name(ty);
         if let Some(shape) = shape {

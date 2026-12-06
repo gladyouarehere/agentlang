@@ -303,6 +303,8 @@ pub enum TypeKind {
     Seq(Box<Type>),
     /// The owned growable byte buffer (Linux 1.0, A62).
     Bytes,
+    /// Owned, always well-formed UTF-8 text (A79).
+    String,
     Handle(Box<Type>),
     Option(Box<Type>),
 }

@@ -408,6 +408,7 @@ impl<'a> Formatter<'a> {
             TypeKind::Primitive(primitive) => f.text(primitive.spelling()),
             TypeKind::Str => f.text("str"),
             TypeKind::Bytes => f.text("Bytes"),
+            TypeKind::String => f.text("String"),
             TypeKind::Named(name) => f.named_type(name),
             TypeKind::Array(element, len) => {
                 f.text("[");

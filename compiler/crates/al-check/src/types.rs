@@ -18,6 +18,8 @@ pub(crate) enum Ty {
     Option(Box<Ty>),
     /// The owned growable byte buffer (A62).
     Bytes,
+    /// Owned, always well-formed UTF-8 text (A79).
+    String,
     Str,
     Void,
     /// Poison: an error was already reported, so nothing derived from it is reported again.
@@ -50,6 +52,7 @@ impl Ty {
             Ty::Handle(t) => format!("Handle<{}>", t.render(hashes)),
             Ty::Option(t) => format!("Option<{}>", t.render(hashes)),
             Ty::Bytes => al_ir::BYTES.into(),
+            Ty::String => al_ir::STRING.into(),
             Ty::Str => "str".into(),
             Ty::Void => "void".into(),
             Ty::Error => "{error}".into(),
@@ -184,6 +187,7 @@ impl Model {
             TypeKind::Handle(t) => Ty::Handle(Box::new(self.resolve(t))),
             TypeKind::Option(t) => Ty::Option(Box::new(self.resolve(t))),
             TypeKind::Bytes => Ty::Bytes,
+            TypeKind::String => Ty::String,
         };
         self.valid(resolved)
     }
@@ -195,7 +199,7 @@ impl Model {
 
     pub(crate) fn is_copy(&self, ty: &Ty) -> bool {
         match ty {
-            Ty::Arena(_) | Ty::Seq(_) | Ty::Bytes => false,
+            Ty::Arena(_) | Ty::Seq(_) | Ty::Bytes | Ty::String => false,
             Ty::Array(t, _) | Ty::Option(t) => self.is_copy(t),
             Ty::Named { name, .. } => self.types.get(name).is_none_or(|t| t.copy),
             _ => true,
@@ -245,6 +249,7 @@ pub(crate) fn ast_type(ty: &Ty) -> Option<Type> {
         Ty::Handle(t) => TypeKind::Handle(wrap(t)?),
         Ty::Option(t) => TypeKind::Option(wrap(t)?),
         Ty::Bytes => TypeKind::Bytes,
+        Ty::String => TypeKind::String,
         _ => return None,
     };
     Some(node(kind))

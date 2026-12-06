@@ -10,7 +10,7 @@ mod wire;
 
 pub use canonical::{PrefixError, parse_json, resolve_prefix};
 use canonical::{canonical, digest, hash};
-pub use layout::{ArrayCountError, BYTES, BYTES_MAX, BYTES_SIZE, FieldLayout, TypeLayout, TypeTable, array_count, intern_type, layouts};
+pub use layout::{ArrayCountError, BYTES, BYTES_MAX, BYTES_SIZE, STRING, FieldLayout, TypeLayout, TypeTable, array_count, intern_type, layouts};
 pub use lower::{FrameSlot, lower, qname, signature, type_name};
 pub use manifest::*;
 pub use migrate::{MigrateFn, lower_migrate};

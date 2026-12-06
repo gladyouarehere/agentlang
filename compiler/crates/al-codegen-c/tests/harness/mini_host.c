@@ -310,7 +310,8 @@ static uint64_t digest_value(uint64_t h, const al_type_desc_t *types, uint32_t t
         }
         return h;
     }
-    case AL_K_BYTES: {
+    case AL_K_BYTES:
+    case AL_K_STRING: {
         const al_bytes_t *b = (const al_bytes_t *)(const void *)p;
         return b->cap ? fnv(h, b->data, b->cap) : h;
     }

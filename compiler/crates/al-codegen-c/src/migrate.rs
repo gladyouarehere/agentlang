@@ -441,7 +441,7 @@ impl<'s, 'p, 'a> Emitter<'s, 'p, 'a> {
                 writeln!(b, "    ctx->api->arena_clone_shape(ctx, old, out, {}u, {}u, {site}u);", elem.size, elem.align).unwrap();
                 b.push_str(&slot_loop(site, &format!("*({ec} *)al_arena_slot(out, i) = *(const {ec} *)al_arena_slot(old, i);")));
             }
-            "bytes" => {
+            "bytes" | "string" => {
                 let site = self.site(n);
                 writeln!(b, "    ctx->api->bytes_clone(ctx, old, out, {site}u);").unwrap();
             }

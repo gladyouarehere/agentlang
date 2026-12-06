@@ -26,6 +26,9 @@ pub(crate) const BUILTINS: &[&str] = &[
     "bytes_new", "bytes_push", "bytes_len", "bytes_get", "bytes_set", "bytes_clear",
     "seq_new", "seq_push", "seq_len", "seq_get", "seq_remove",
     "arg_count", "arg", "exit",
+    "string_new", "string_from", "string_len", "string_char_count", "string_byte", "string_char_at", "string_next",
+    "string_push_str", "string_append", "string_push_char", "string_slice", "string_find", "string_eq", "string_cmp",
+    "string_clear", "string_push_utf8", "string_push_utf8_lossy", "string_to_bytes",
 ];
 
 fn builtin_modes(name: &str) -> &'static [Mode] {
@@ -40,7 +43,16 @@ fn builtin_modes(name: &str) -> &'static [Mode] {
         "bytes_push" => &[InOut, Value],
         "bytes_get" => &[In, Value],
         "bytes_set" => &[InOut, Value, Value],
-        "bytes_clear" => &[InOut],
+        "bytes_clear" | "string_clear" => &[InOut],
+        "string_new" => &[],
+        "string_from" => &[Value],
+        "string_len" | "string_char_count" | "string_to_bytes" => &[In],
+        "string_byte" | "string_char_at" | "string_next" => &[In, Value],
+        "string_push_str" | "string_push_char" => &[InOut, Value],
+        "string_append" | "string_push_utf8" | "string_push_utf8_lossy" => &[InOut, In],
+        "string_slice" => &[In, Value, Value],
+        "string_find" => &[In, In, Value],
+        "string_eq" | "string_cmp" => &[In, In],
         "is_some" | "is_none" | "unwrap" | "println" => &[Value],
         "swap" => &[InOut, InOut],
         _ => &[Value, Value],
@@ -813,6 +825,7 @@ impl<'a> Body<'a> {
             TypeKind::Option(t) => Ty::Option(Box::new(elem(self, t, "E_OPTION_ELEM_NOT_COPY", "Option"))),
             TypeKind::Handle(t) => Ty::Handle(Box::new(self.written(t))),
             TypeKind::Bytes => Ty::Bytes,
+            TypeKind::String => Ty::String,
         };
         self.inferred(resolved, &ty.span)
     }
@@ -837,7 +850,7 @@ impl<'a> Body<'a> {
             ExprKind::String(_) => {
                 self.set(e, &Ty::Str);
                 if allow_str { return Ty::Str; }
-                self.report("E_STR_NOT_STORABLE", &e.span, "A string literal can only be passed to an in str parameter of a platform import",
+                self.report("E_STR_NOT_STORABLE", &e.span, "A string literal can only be passed to an in str parameter of a platform import or a text built-in; store text as a String (string_from)",
                     json!({"expected": expected.map(Ty::spelling)}));
                 return Ty::Error;
             }
@@ -1521,6 +1534,8 @@ impl<'a> Body<'a> {
         }
         let modes: Vec<Mode> = match &callee {
             Some(c) => c.params.iter().map(|(m, _)| *m).collect(),
+            // `println(in t)` borrows a String; `println(s)` takes a literal.
+            None if name == al_ir::PRINTLN && args.len() == 1 && args[0].mode == Mode::In => vec![Mode::In],
             None => builtin_modes(&name).to_vec(),
         };
         if modes.len() != args.len() {
@@ -1551,16 +1566,14 @@ impl<'a> Body<'a> {
             let arg = &args[i];
             let wanted = match &callee {
                 Some(c) => Some(c.params[i].1.clone()),
+                None if name == al_ir::PRINTLN && modes[i] == Mode::In => Some(Ty::String),
                 None => builtin_expected(&name, i, &tys, expected),
             };
             let mode = modes[i];
             tys[i] = match mode {
-                Mode::Value if builtin && name == al_ir::PRINTLN => {
-                    // The text is passed like an `in str` import argument (DESIGN.md §10.6.1).
+                Mode::Value if builtin && wanted == Some(Ty::Str) => {
                     self.in_str = true;
-                    let ty = self.value(&arg.value, wanted.as_ref(), STORE);
-                    self.in_str = false;
-                    ty
+                    self.value(&arg.value, wanted.as_ref(), STORE)
                 }
                 Mode::Value | Mode::Move => self.value(&arg.value, wanted.as_ref(), STORE),
                 _ if is_place(&arg.value) && !self.is_extent(&arg.value) => {
@@ -1743,6 +1756,21 @@ impl<'a> Body<'a> {
                 },
                 _ => need(self, 0, "a Bytes buffer"),
             },
+            "string_new" | "string_from" => self.inferred(Ty::String, &e.span),
+            n if n.starts_with("string_") => match &tys[0] {
+                Ty::String => match n {
+                    "string_len" | "string_char_count" | "string_next" | "string_push_utf8_lossy" => Ty::USIZE,
+                    "string_byte" => Ty::Prim(Primitive::U8),
+                    "string_char_at" => Ty::U32,
+                    "string_eq" | "string_push_utf8" => Ty::BOOL,
+                    "string_cmp" => Ty::Prim(Primitive::I32),
+                    "string_slice" => self.inferred(Ty::String, &e.span),
+                    "string_to_bytes" => self.inferred(Ty::Bytes, &e.span),
+                    "string_find" => self.inferred(Ty::Option(Box::new(Ty::USIZE)), &e.span),
+                    _ => Ty::Void,
+                },
+                _ => need(self, 0, "a String"),
+            },
             "is_some" | "is_none" => match &tys[0] { Ty::Option(_) => Ty::BOOL, _ => need(self, 0, "an Option") },
             "unwrap" | "unwrap_or" => match &tys[0] { Ty::Option(t) => (**t).clone(), _ => need(self, 0, "an Option") },
             "swap" | "println" => Ty::Void,
@@ -1769,6 +1797,11 @@ fn builtin_expected(name: &str, i: usize, tys: &[Ty], expected: Option<&Ty>) -> 
         ("println", 0) => Some(Ty::Str),
         ("arg", 0) => Some(Ty::USIZE),
         ("exit", 0) => Some(Ty::Prim(Primitive::U8)),
+        ("string_from", 0) | ("string_push_str", 1) => Some(Ty::Str),
+        ("string_byte" | "string_char_at" | "string_next" | "string_slice", 1) | ("string_slice" | "string_find", 2) => Some(Ty::USIZE),
+        ("string_push_char", 1) => Some(Ty::U32),
+        ("string_append" | "string_find" | "string_eq" | "string_cmp", 1) => Some(Ty::String),
+        ("string_push_utf8" | "string_push_utf8_lossy", 1) => Some(Ty::Bytes),
         (n, _) if n.starts_with("wrapping_") => Some(tys[1 - i].clone()).filter(|t| !t.is_error()).or_else(|| expected.cloned()),
         _ => None,
     }
