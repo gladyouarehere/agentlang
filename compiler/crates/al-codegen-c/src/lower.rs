@@ -127,6 +127,8 @@ enum ArgVal {
     Place(Plan, Mode, String),
     /// An `in` argument that is not a place, evaluated into an addressable temporary.
     InTemp(String, String),
+    /// The UTF-8 view borrowed by `println(in t)`, with an owned temporary if `t` is not a place.
+    View(Plan, Option<String>),
 }
 
 /// What a function returns in C.
@@ -1161,6 +1163,10 @@ impl<'p, 'a> FnLower<'p, 'a> {
             let later_i = later || args[i + 1..].iter().any(|a| mutates(&a.value));
             vals.push(match mode {
                 Mode::Value | Mode::Move => ArgVal::Value(self.value(&arg.value, later_i)),
+                Mode::In if pty == "str" && self.ty(&arg.value) == al_ir::STRING => {
+                    let (plan, owned) = self.builtin_receiver(&arg.value, al_ir::STRING);
+                    ArgVal::View(plan, owned)
+                }
                 Mode::In if pty == "str" => ArgVal::Value(self.value(&arg.value, later_i)),
                 Mode::In | Mode::InOut if is_place(&arg.value) => ArgVal::Place(self.plan(&arg.value), *mode, pty.clone()),
                 _ if ct.is_aggregate(pty) => {
@@ -1183,6 +1189,11 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 ArgVal::InTemp(t, ty) => {
                     if !ct.is_copy(ty) { owned_temps.push((t.clone(), ty.clone())); }
                     format!("&{t}")
+                }
+                ArgVal::View(plan, owned) => {
+                    let lv = self.resolve(plan);
+                    if let Some(t) = owned { owned_temps.push((t.clone(), al_ir::STRING.into())); }
+                    format!("al_string_view(&({lv}))")
                 }
             });
         }
@@ -1225,6 +1236,74 @@ impl<'p, 'a> FnLower<'p, 'a> {
             self.build(e, &t);
             (Plan { root: t.clone(), projs: Vec::new(), drops: Vec::new() }, Some(t))
         }
+    }
+
+    /// Evaluate arguments left to right, then resolve borrowed places immediately before the call
+    /// (DESIGN.md §§4.7, 10.6.18).
+    fn string_builtin(&mut self, e: &Expr, name: &str, args: &[Arg], later: bool, dest: Option<&str>) -> Option<String> {
+        let ty = self.ty(e);
+        let ct = self.ct();
+        let arg_later = |i: usize| later || args[i + 1..].iter().any(|a| mutates(&a.value));
+        if matches!(name, "string_new" | "string_from") {
+            let lit = (name == "string_from").then(|| self.value(&args[0].value, later));
+            let d = match dest { Some(d) => d.to_string(), None => self.decl_temp(&ty) };
+            self.line(&format!("{d} = (al_bytes_t){{0}};"));
+            if let Some(lit) = lit {
+                let site = self.site(&e.span);
+                self.line(&format!("al_string_push_str(ctx, &({d}), {lit}, {site}u);"));
+            }
+            return Some(d);
+        }
+        let mut plans = Vec::new();
+        let mut a = Vec::with_capacity(args.len());
+        for (i, arg) in args.iter().enumerate() {
+            if arg.mode == Mode::Value {
+                a.push(self.value(&arg.value, arg_later(i)));
+            } else {
+                let ty = self.ty(&arg.value);
+                let (plan, owned) = self.builtin_receiver(&arg.value, &ty);
+                plans.push((i, plan, owned.map(|t| ct.drop_stmt(&ty, &t))));
+                a.push(String::new());
+            }
+        }
+        for (i, plan, _) in &plans {
+            a[*i] = format!("&({})", self.resolve(plan));
+        }
+        let site = self.site(&e.span);
+        let result = match name {
+            "string_len" => Some(self.let_temp("usize", &format!("al_string_len({})", a[0]))),
+            "string_char_count" => Some(self.let_temp("usize", &format!("al_string_char_count(ctx, {}, {site}u)", a[0]))),
+            "string_eq" => Some(self.let_temp("bool", &format!("al_string_eq(ctx, {}, {}, {site}u)", a[0], a[1]))),
+            "string_cmp" => Some(self.let_temp("i32", &format!("al_string_cmp(ctx, {}, {}, {site}u)", a[0], a[1]))),
+            "string_byte" => Some(self.let_temp("u8", &format!("al_string_byte(ctx, {}, {}, {site}u)", a[0], a[1]))),
+            "string_char_at" => Some(self.let_temp("u32", &format!("al_string_char_at(ctx, {}, {}, {site}u)", a[0], a[1]))),
+            "string_next" => Some(self.let_temp("usize", &format!("al_string_next(ctx, {}, {}, {site}u)", a[0], a[1]))),
+            "string_push_utf8" => Some(self.let_temp("bool", &format!("al_string_push_utf8(ctx, {}, {}, {site}u)", a[0], a[1]))),
+            "string_push_utf8_lossy" => Some(self.let_temp("usize", &format!("al_string_push_utf8_lossy(ctx, {}, {}, {site}u)", a[0], a[1]))),
+            "string_clear" => { self.line(&format!("al_string_clear({});", a[0])); None }
+            "string_push_str" | "string_append" | "string_push_char" => {
+                self.line(&format!("al_{name}(ctx, {}, {}, {site}u);", a[0], a[1]));
+                None
+            }
+            "string_slice" | "string_to_bytes" => {
+                let d = match dest { Some(d) => d.to_string(), None => self.decl_temp(&ty) };
+                let extra = if name == "string_slice" { format!("{}, {}, ", a[1], a[2]) } else { String::new() };
+                self.line(&format!("al_{name}(ctx, {}, {extra}&({d}), {site}u);", a[0]));
+                Some(d)
+            }
+            "string_find" => {
+                let d = match dest { Some(d) => d.to_string(), None => self.decl_temp(&ty) };
+                let at = self.let_temp("usize", "0");
+                self.line(&format!("{d}.tag = al_string_find(ctx, {}, {}, {}, &{at}, {site}u) ? 1 : 0;", a[0], a[1], a[2]));
+                self.line(&format!("{d}.value = {at};"));
+                Some(d)
+            }
+            _ => { self.prog.fail(format!("unknown built-in {name}")); None }
+        };
+        for (_, _, drop) in plans {
+            if let Some(stmt) = drop { self.line(&stmt); }
+        }
+        result
     }
 
     fn builtin(&mut self, e: &Expr, name: &str, args: &[Arg], later: bool, dest: Option<&str>) -> Option<String> {
@@ -1357,6 +1436,7 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 }
                 result
             }
+            n if n.starts_with("string_") => self.string_builtin(e, n, args, later, dest),
             "is_some" | "is_none" => {
                 let o = self.value(&args[0].value, later);
                 let rel = if name == "is_some" { "!=" } else { "==" };
@@ -1400,6 +1480,9 @@ pub const BUILTINS: &[&str] = &[
     "unwrap", "unwrap_or", "wrapping_add", "wrapping_sub", "wrapping_mul", "swap",
     "bytes_new", "bytes_push", "bytes_len", "bytes_get", "bytes_set", "bytes_clear", "arg",
     "seq_new", "seq_push", "seq_len", "seq_get", "seq_remove",
+    "string_new", "string_from", "string_len", "string_char_count", "string_byte", "string_char_at", "string_next",
+    "string_push_str", "string_append", "string_push_char", "string_slice", "string_find", "string_eq", "string_cmp",
+    "string_clear", "string_push_utf8", "string_push_utf8_lossy", "string_to_bytes",
 ];
 
 pub fn is_place(e: &Expr) -> bool {

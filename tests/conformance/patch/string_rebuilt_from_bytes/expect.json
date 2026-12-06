@@ -1,0 +1,15 @@
+{
+  "ticks_before": 2,
+  "request": {},
+  "verify": "ok",
+  "apply": {
+    "ok": true,
+    "state_after": {
+      "data": {
+        "chars": 3,
+        "text": "hé�"
+      },
+      "ticks": 102
+    }
+  }
+}

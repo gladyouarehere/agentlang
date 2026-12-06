@@ -181,6 +181,7 @@ Everything outside this section is deferred (§10). Section 4.5 is the complete 
 - **`Option<T>`** — `Some(v)` / `None`; `T` must be `Copy` in v0.1. Layout `{ u8 tag; T value; }` with C padding.
 - **`Bytes`** — owned, growable sequence of `u8` values (§10.6.2, A62). `Owned`; it may be a struct field, an array element or a local, but not an arena element or an option payload.
 - **`Seq<T>`** — an owned, ordered, growable sequence of storable `T`, including owned elements (§10.6.8).
+- **`String`** — owned, growable, always well-formed UTF-8 text (§10.6.18, A79), with the storage rules of `Bytes`. Its built-ins are listed in §10.6.18.
 - **`str`** — immutable UTF-8 text. In v0.1 it exists only as string literals passed to `in str` parameters of platform imports (logging). It cannot be stored.
 
 A handle does not record *which* arena it came from. Using a handle with a different arena of the same element type is memory-safe (the generation check still applies) but is a logic error the compiler does not detect in v0.1.
@@ -251,7 +252,7 @@ To stop a `step` that does not return, the host raises `TRAP_INTERRUPT` / `TRAP_
 
 #### Lexical structure
 - Source is UTF-8. Identifiers: `[A-Za-z_][A-Za-z0-9_]*`, except the single character `_`, which is its own token (the wildcard pattern) and never an identifier.
-- Reserved words: `struct enum cell fn extern patch migrate in inout move let mut if else while for match return break continue assert true false cast truncate Some None void update_point`, plus all primitive type names and `Arena Bytes Handle Option Seq str`.
+- Reserved words: `struct enum cell fn extern patch migrate in inout move let mut if else while for match return break continue assert true false cast truncate Some None void update_point`, plus all primitive type names and `Arena Bytes Handle Option Seq String str`.
 - Contextual words — special only in the positions the grammar gives them, ordinary identifiers everywhere else (so a field may be called `state` or `base`): `state caps invariant invariants base remove handles`. Built-in function names (§4.7) and `handles` cannot be used for user functions (`E_RESERVED_NAME`).
 - In a type, `>>` closes two angle brackets (`Option<Handle<Node>>`): the parser splits the token when it expects `>`.
 - Integer literals: decimal `42`, hex `0x2A`, binary `0b101010`, optional type suffix (`42u8`). Decimal float literals have a fractional part (`1.0`), an exponent (`1E+3`), or both (`2.5e-10`), with an optional suffix (`1.5f32`). Exponents use `e` or `E`, an optional `+` or `-`, then digits. In integers and floats, `_` may separate digits within any digit run. A fractional part needs a digit immediately after the dot: `0..10` is a range, and `1.` is an integer followed by a dot. In `return 1.;` the parser expects a field name and reports `E_PARSE_UNEXPECTED_TOKEN` at `;`.
@@ -297,7 +298,7 @@ patch_item     := "pub"? (struct_decl | enum_decl | fn_decl) | extern_decl
 migrate_decl   := "migrate" decl_name HASH "->" decl_name "(" IDENT ")" block ;
 remove_item    := "remove" ("fn" qname | "struct" decl_name | "enum" decl_name | "extern" IDENT | "invariants") ";" ;
 
-type           := PRIM | "str" | "Bytes" | decl_name HASH?
+type           := PRIM | "str" | "Bytes" | "String" | decl_name HASH?
                 | "[" type ";" INT "]"
                 | ("Arena" | "Handle" | "Option" | "Seq") "<" type ">" ;
 
@@ -472,6 +473,7 @@ Ownership rules for `Owned` values (arenas, byte buffers, sequences and aggregat
 | `seq_get(in s, i)` | `usize -> T` | reads a `Copy` element; `E_PARTIAL_MOVE` for an owned element |
 | `seq_remove(inout s, i)` | `usize -> T` | removes and returns the element; shifts the suffix left, preserving order |
 | `println(s)` | `str -> void` | writes `s` and one line feed to standard output; requires capability `stdout` (§10.6.1) |
+| `string_*`, `println(in t)` | | UTF-8 text built-ins, §10.6.18 |
 | `arg_count()` | `-> usize` | the number of program arguments; requires capability `args` (§10.6.5) |
 | `arg(i)` | `usize -> Bytes` | a new buffer with the bytes of program argument `i`; `TRAP_INDEX_OOB` when `i >= arg_count()`; requires capability `args` (§10.6.5) |
 | `exit(code)` | `u8 -> void` | ends the main block with exit status `code`; only in the main block (`E_EXIT_OUTSIDE_MAIN`, §10.6.5) |
@@ -994,6 +996,7 @@ An arena begins with `u32 high, free_head` (`NIL = 0xffffffff`). For each slot b
 `len` is the number of occupied slots. Capacity is 0 for `high == 0`; otherwise start at 8 and double, saturating at `0xfffffffe`, until capacity covers `high` (ABI 1 growth schedule). Slots at or above `high` start with generation zero. Stride and alignment come only from the element descriptor (§7.1). Never write either buffer pointer, spare slots, free-slot tails, struct padding or inactive payloads. Two states differing only in those bytes or addresses have identical encodings under the same anchor.
 
 A byte buffer (A62) is a `u32 len` followed by exactly `len` raw bytes. Capacity and spare bytes are never written; the restored buffer has capacity `len` (no allocation for 0). Decoding checks `len <= remaining_bytes` before allocating and charges `len` bytes to the domain quota like an arena buffer.
+A string (§10.6.18) uses the same byte length and encoding, but decoding also rejects ill-formed UTF-8 with `E_CHECKPOINT_INVALID`.
 A sequence (§10.6.8) uses the same length prefix in elements, followed by their recursive encodings in index order. Restore validates the length and element encodings and charges the backing allocation to the domain; capacity is not serialized.
 
 **Decode order.**
@@ -1342,13 +1345,14 @@ One normative encoding of values is used by `state`, `eval`, and checkpoint meta
 | `Option<T>` | `null` or `{"some": v}` |
 | `Handle<T>` | `{"index": i, "gen": g}` |
 | `Bytes` | `{"len": n, "hex": h}`. `h` is the lowercase hexadecimal spelling of the bytes of the requested page, two digits per byte. A buffer is a container: offsets and limits count bytes. |
+| `String` | `{"chars": n, "text": t}`. `n` counts the code points of the whole string; `t` is the JSON string of the requested page. A string is a container: offsets and limits count code points (§10.6.18). |
 | `Arena<T>` | `{"len": n, "slots": s, "items": [ {"handle": {…}, "value": v}, … ]}`. `len` counts occupied slots; `slots` is the high watermark (zero if never used, otherwise one past the highest index ever used), not allocated capacity. `items` lists occupied slots in index order, paginated. |
 
 In typed `call` arguments, object fields may arrive in any order, but each decoded name must occur exactly once. Duplicate struct fields or `some` members at any depth are `E_CALL_ARG` before entry dispatch, including equivalent JSON escapes; there is no last-value-wins rule.
 
-Every `state` reply states the value's type name and `type_hash`. The first array, arena, byte buffer or sequence visited in declaration order supplies `total` and takes the requested `offset` and `limit`. Arena offsets count **occupied values**, not slot indices or holes. Later containers, including nested ones, start at offset 0 with the default limit of 64.
+Every `state` reply states the value's type name and `type_hash`. The first array, arena, byte buffer, sequence or string visited in declaration order supplies `total` and takes the requested `offset` and `limit`. Arena offsets count **occupied values**, not slot indices or holes. Later containers, including nested ones, start at offset 0 with the default limit of 64.
 
-At remaining `depth` zero, emit `null` instead of expanding a struct, array, arena, byte buffer, sequence or `Some` value. Set `truncated` if depth cut any value or any container returned fewer than its total items. A last page that omits earlier items, and an empty page beyond the end of a nonempty container, are therefore both truncated.
+At remaining `depth` zero, emit `null` instead of expanding a struct, array, arena, byte buffer, sequence, string or `Some` value. Set `truncated` if depth cut any value or any container returned fewer than its total items. A last page that omits earlier items, and an empty page beyond the end of a nonempty container, are therefore both truncated.
 
 ---
 
@@ -1518,6 +1522,8 @@ The first ready task delivers the one-line program. Each later ticket must name 
 
 **`println(s)`.** A reserved built-in with one by-value argument of type `str`, written without a marker; in 1.0 a `str` value is a string literal. It returns `void` and writes the UTF-8 bytes of `s`, then one LF, to the program's standard output. It is an effect with capability `stdout`: a function that calls it declares `caps [stdout]` (`E_CAP_MISSING` with the usual fix otherwise); invariants, migrations and `eval` units reject it with their impurity codes; an `exec` unit needs `stdout` in the cell's ceiling. `println` lowers to the platform import `al_stdout_line(in str) caps [stdout] -> void` (§8.5). The manifest lists that import whenever a program calls `println`; an explicit `extern` of the same import is still accepted.
 
+The distinct `println(in t)` accepts a stored `String` under the same capability (§10.6.18).
+
 **Effects and canonical lowering.** The main block has no `caps` clause. Its requested capabilities are exactly the union of the capabilities of the effectful calls written directly in it: `println` contributes `stdout`, a user function its declared `caps`, an import its capability. A callee's own effects are already bounded by its declaration. In `ir/v1` the main block is one item, `{"main": <block>}`, at its source position (an additive item tag); expression preorder follows item order and the canonical source is the block as formatted, without an implicit declaration. The compiler lowers a program with a main block to a **run-once program**: an implicit cell named `main` whose manifest `caps` are the inferred set, whose state is the program's exit status, a `u8` (0 unless `exit(code)` ends the block, no invariants; A66 replaced the placeholder `bool`), whose `init` hook runs the main block, and which has no `step` or `destroy` (descriptor `step == NULL`, ABI 1). The `ir_hash` covers the main block and therefore determines the inferred capabilities.
 
 **Grant.** The standalone default grant is the requested ceiling (§8.5), so a local launch grants `stdout` exactly to a program that prints. Nothing writes to standard output without that capability; `--grant ''` refuses the program at gate 2 with `E_CAP_NOT_GRANTED` before any statement runs.
@@ -1564,7 +1570,7 @@ fn describe(r: ParseResult) -> i64 {
 }
 ```
 
-**Declaration.** `variant := IDENT ("(" type ")")?` (§4.5). A variant without parentheses is a *unit variant*. A payload is exactly one storable type: a primitive, struct, enum, array, `Option`, `Handle`, `Arena` or `Bytes` (`E_STR_NOT_STORABLE` for `str`). Several fields are carried by a struct payload. Containing the enum itself by value through a payload is `E_LAYOUT_CYCLE`; use a handle. Variant names are unique (`E_DUPLICATE_DEF`). An enum with at least one payload variant is a payload enum; an enum of unit variants only keeps the representation, hash and rules of §4.1 unchanged. A payload enum is `Copy` iff every payload type is `Copy`, otherwise `Owned`.
+**Declaration.** `variant := IDENT ("(" type ")")?` (§4.5). A variant without parentheses is a *unit variant*. A payload is exactly one storable type: a primitive, struct, enum, array, `Option`, `Handle`, `Arena`, `Bytes`, `Seq` or `String` (`E_STR_NOT_STORABLE` for `str`). Several fields are carried by a struct payload. Containing the enum itself by value through a payload is `E_LAYOUT_CYCLE`; use a handle. Variant names are unique (`E_DUPLICATE_DEF`). An enum with at least one payload variant is a payload enum; an enum of unit variants only keeps the representation, hash and rules of §4.1 unchanged. A payload enum is `Copy` iff every payload type is `Copy`, otherwise `Owned`.
 
 **Construction.** `Name::V(e)` constructs a payload variant; `Name::U` a unit variant. `e` is checked against the declared payload type like a by-value argument: literals take that type, and an `Owned` place is written `move p` (`E_MOVE_REQUIRED` otherwise). Writing a payload for a unit variant, or omitting the payload of a payload variant, is `E_VARIANT_PAYLOAD` with `details: {"enum", "variant", "payload": <declared payload type or null>}`; a payload of another type is `E_TYPE_MISMATCH`. Inside a `migrate` body, `Name#hash::V(e)` names an old variant as in §4.9.
 
@@ -1819,6 +1825,61 @@ The provider displays queued frames in order, scales the latest with nearest-nei
 
 **Admission (§2.3).** The bounded packet uses existing `Bytes`, handle layout and canonical import signatures; the borrow ends at the call. `window` exposes the effect, errors are returned as values, and no display-library call or wait runs on the cell stack. State checkpoints remain unchanged; replay records external observations as for other window effects.
 
+#### 10.6.18 UTF-8 text (A79)
+
+**Program.** A tool joins a user's name with a greeting, finds a word in it and prints the result; a live service keeps the text it was given in its state:
+
+```text
+let mut t = string_from("Grüße, ");
+string_push_str(inout t, "Zoë 🙂");
+let at = string_find(in t, in string_from("Zoë"), 0);
+assert unwrap(at) == 9;
+assert string_len(in t) == 18;
+assert string_char_count(in t) == 12;
+println(in t);
+```
+
+**Type.** `String` is a reserved type name: an owned, growable sequence of bytes that is always well-formed UTF-8 (Unicode §3.9, Table 3-7: no overlong forms, no surrogates, nothing above U+10FFFF). Its `ir/v1` type node is `{"type_kind": "string"}` (an additive tag). Its layout kind is `string`: 16 bytes, alignment 8, not `Copy`, with the `type_hash` of `{"agentlang": "type/v1", "kind": "string"}`, identical in every program. It has the representation of `Bytes` (`al_bytes_t`, §10.6.2) and every storage, ownership and growth rule of §10.6.2: field, array element, local, parameter (`in`, `inout`, `move`) or return value; not an arena element (`E_ARENA_ELEM_NOT_COPY`) or option payload (`E_OPTION_ELEM_NOT_COPY`); `E_EVAL_RESULT_NOT_COPY` and `E_CALL_ARG_UNSUPPORTED`; at most 4,294,967,295 bytes; capacity 0, 16, then doubling; a growth that the limit, the domain quota or the allocator refuses raises `TRAP_OOM` and leaves the string unchanged. `String` and `Bytes` are distinct types with distinct hashes; `str` remains the type of string literals and cannot be stored.
+
+**Bytes and code points.** A *byte offset* indexes the UTF-8 encoding; a *code point* is one Unicode scalar value. A *boundary* is an offset `i <= len` where `i == len` or byte `i` is not a continuation byte (`0x80..=0xBF`). Every length, offset and index of a `String` built-in is a byte offset in `usize`; only `string_char_count`, `string_char_at` and `string_push_char` speak about code points. The empty string has length 0 and no code points; it allocates nothing. U+0000 is an ordinary code point: a string has no terminator, `"\0"` and `string_push_char(inout t, 0)` store one zero byte, and every operation, the inspection encoding and the checkpoint carry it. No operation normalizes, case-folds or segments text; equality and order compare bytes, which for UTF-8 is code point order.
+
+**Operations.** The `string_*` built-ins are pure; `println(in t)` requires `stdout`. Literal arguments (`str`) are written without a marker, like `println`.
+
+| Built-in | Type | Notes |
+|---|---|---|
+| `string_new()` | `-> String` | empty; allocates nothing |
+| `string_from(s)` | `str -> String` | a copy of the literal |
+| `string_len(in t)` | `-> usize` | number of bytes |
+| `string_char_count(in t)` | `-> usize` | number of code points |
+| `string_byte(in t, i)` | `usize -> u8` | `TRAP_INDEX_OOB` if `i >= len` |
+| `string_char_at(in t, i)` | `usize -> u32` | the code point starting at `i`; `TRAP_INDEX_OOB` if `i >= len` or `i` is not a boundary |
+| `string_next(in t, i)` | `usize -> usize` | the boundary after that code point; same traps |
+| `string_push_str(inout t, s)` | `str -> void` | appends the literal |
+| `string_append(inout t, in u)` | `-> void` | appends `u`; `t` and `u` are disjoint places (§5.3) |
+| `string_push_char(inout t, c)` | `u32 -> void` | appends the UTF-8 encoding of `c`; `TRAP_CAST_RANGE` if `c` is a surrogate (`0xD800..=0xDFFF`) or above `0x10FFFF` |
+| `string_slice(in t, start, end)` | `usize, usize -> String` | a copy of bytes `[start, end)`; `TRAP_INDEX_OOB` unless `start <= end <= len` and both are boundaries |
+| `string_find(in t, in p, from)` | `usize -> Option<usize>` | the smallest boundary `i >= from` at which the bytes of `p` occur; `None` if there is none or `from > len`. An empty `p` finds the first boundary `>= from` |
+| `string_eq(in a, in b)` | `-> bool` | same bytes |
+| `string_cmp(in a, in b)` | `-> i32` | `-1`, `0` or `1` in lexicographic byte order (a proper prefix orders first) |
+| `string_clear(inout t)` | `-> void` | length 0; keeps the capacity |
+| `string_push_utf8(inout t, in b)` | `Bytes -> bool` | appends `b` if it is well-formed UTF-8 and returns `true`; otherwise returns `false` and leaves `t` unchanged |
+| `string_push_utf8_lossy(inout t, in b)` | `Bytes -> usize` | appends `b`, replacing each maximal subpart of an ill-formed subsequence (Unicode §3.9, "U+FFFD Substitution of Maximal Subparts") with U+FFFD; returns the number of replacements |
+| `string_to_bytes(in t)` | `-> Bytes` | a copy of the UTF-8 bytes, using the ordinary `Bytes` growth schedule |
+| `println(in t)` | `String -> void` | the `stdout` effect of §10.6.1 on the bytes of `t` |
+
+Every operation that writes checks its traps before it changes the logical string: a trapping append, slice or push leaves its contents unchanged. A string built-in's generated scanning, searching, copying and comparison loops poll at its call site before each chunk of at most 4096 bytes or iterations (§7.4); an interrupt or deadline cannot publish a partially updated string. Allocation and growth use the existing `Bytes` native services. `string_find` and the validating operations run in time linear in their inputs and use constant extra space. Text arriving as bytes, from standard input, a file or a socket, becomes a `String` only through `string_push_utf8` or `string_push_utf8_lossy`; invalid input is therefore a value (`false`) or a visible U+FFFD, never a trap and never an invalid `String`.
+
+**Representation.** A `String` is an `al_bytes_t` in the state's allocation domain, grown, destroyed and cloned by the services of §10.6.2; generated code reaches it only through the inline `al_string_*` helpers of `agentlang_rt.h`. The reflection kind is `AL_K_STRING` (22, after `AL_K_SEQ`); the layout of `al_type_desc_t` is unchanged and a host older than this amendment refuses such a bundle as an unknown kind (`E_LOAD_FAILED`). The reflective walker treats a string like a byte buffer when it clones, reclaims and collects, and its validation additionally requires well-formed UTF-8.
+
+**Inspection and checkpoints.** `state` encodes a string as `{"chars": n, "text": t}` (§8.7): `n` counts the code points of the whole string and `t` is the JSON string of the requested page. A string is a container whose offsets and limits count code points, so a page never splits one. ALSTATE1 stores the `u32` byte length and the exact bytes (§7.8); a decoded string that is not well-formed UTF-8 is `E_CHECKPOINT_INVALID`. Capacity is not part of the value.
+
+**Migration.** Every string has the same type hash, so a derived conversion is the identity copy of §10.6.2 (rule 2 of §4.9). A change between `String` and `Bytes` is not derived (`E_MIGRATE_UNDERIVABLE`, or `E_PATCH_MISSING_MIGRATE` for the root state): a user migration reads `in old.f` and builds the new value, for example with `string_push_utf8_lossy`. A trap rejects the patch and the old generation keeps its complete text; `rollback` restores the snapshot, including every string, exactly.
+
+**Canonical form.** A string literal's IR value is its decoded text, so `"é"`, `"\u{E9}"` and `"\xC3\xA9"` are one literal with one `ir_hash`; the canonical source prints it with the escapes of §4.5. The built-ins are ordinary call nodes of their reserved names.
+
+**Admission (§2.3).** (1) Region allocation in the state's domain; the services of `Bytes`. (2) Reached only through second-class `in` and `inout` borrows. (3) One canonical type node and the fixed manifest layout `string`. (4) Pure; output goes through `println` and its `stdout` capability. (5) Existing registered diagnostics. (6) Every operation yields a value, `TRAP_INDEX_OOB`, `TRAP_CAST_RANGE` or `TRAP_OOM`; invalid input is a value. (7) Checkpoints carry exactly the bytes; no address enters an encoding.
+
+
 
 ## 11. Amendment Log (Revision 2)
 
@@ -1904,3 +1965,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A76 | Admit nonblocking IPv4 loopback TCP listeners, streams and readiness watches (§§8.5, 10.6.15). | A live Linux service must handle several clients and backpressure without blocking update points or exposing native descriptors. |
 | A77 | Admit a separately linked SDL2 window provider and nonblocking window/input imports (§§8.5, 10.6.16). | A live game needs a visible window and keyboard events without display-library calls or blocking waits on the cell stack. |
 | A78 | Admit bounded, nonblocking RGBA window frames through the existing window provider (§§8.5, 10.6.17). | A live game must draw application-generated pixels without retaining a borrow or calling display libraries on a cell stack. |
+| A79 | Admit `String`, owned always-well-formed UTF-8 text with the representation and storage rules of `Bytes`: the `string_*` built-ins, `println(in t)`, layout kind `string`, reflection kind `AL_K_STRING`, the `{"chars", "text"}` inspection encoding paginated by code points, ALSTATE1 validation and identity migration (§§4.1, 4.7, 8.7, 10.6.18). | Everyday tools, servers and games store, join, search and print text. Byte buffers carry no encoding, so every program would re-implement UTF-8 decoding and could store invalid text; code point and byte operations must be distinguished explicitly, and invalid input must arrive as a value rather than a trap. |

@@ -90,10 +90,10 @@ typedef struct al_alstate_reader {
 typedef struct al_alstate_decode_opts {
     size_t mem_limit; /* quota of the fresh domain; 0: unlimited */
     /* Test hook (NULL in production): consulted before each native allocation,
-     * in order: index 0 the root block, then two per arena in encoding order
-     * (slots, then gens) for arenas whose capacity is nonzero, and one per
-     * nonempty byte buffer (A62), all in encoding order. Returning false
-     * makes that allocation fail as an allocation failure (E_OOM). */
+     * in encoding order: index 0 the root block, then two per arena with nonzero
+     * capacity (slots, then gens) and one per nonempty byte buffer, string or sequence;
+     * sequence elements are visited after the sequence allocation. Returning
+     * false makes that allocation fail with E_OOM. */
     bool (*may_alloc)(void *user, uint32_t index, size_t bytes);
     void *user;
 } al_alstate_decode_opts_t;

@@ -67,7 +67,7 @@ impl<'a> CTypes<'a> {
             "handle" => "al_handle_t".into(),
             "arena" => "al_arena_t".into(),
             "seq" => "al_seq_t".into(),
-            "bytes" => "al_bytes_t".into(),
+            "bytes" | "string" => "al_bytes_t".into(),
             _ => format!("al_g_t{}", self.tag(name)),
         }
     }
@@ -75,7 +75,7 @@ impl<'a> CTypes<'a> {
     /// Whether the type is passed and returned as a C aggregate (by pointer for `in`, `inout` and
     /// results). Handles are 8-byte structs but behave as scalars.
     pub fn is_aggregate(&self, name: &str) -> bool {
-        self.try_layout(name).is_some_and(|t| matches!(t.kind.as_str(), "struct" | "array" | "option" | "arena" | "seq" | "bytes" | "payload_enum"))
+        self.try_layout(name).is_some_and(|t| matches!(t.kind.as_str(), "struct" | "array" | "option" | "arena" | "seq" | "bytes" | "string" | "payload_enum"))
     }
 
     pub fn is_copy(&self, name: &str) -> bool { self.try_layout(name).is_none_or(|t| t.copy) }
@@ -216,6 +216,7 @@ impl<'a> CTypes<'a> {
                 "arena" => ("AL_K_ARENA", index(t.elem.as_deref().unwrap()), 0, 0),
                 "seq" => ("AL_K_SEQ", index(t.elem.as_deref().unwrap()), 0, 0),
                 "bytes" => ("AL_K_BYTES", 0, 0, 0),
+                "string" => ("AL_K_STRING", 0, 0, 0),
                 "payload_enum" => ("AL_K_PAYLOAD_ENUM", 0, t.variants.len() as u32, t.payload_offset.unwrap_or(0)),
                 other => panic!("unknown layout kind {other}"),
             };
@@ -311,7 +312,7 @@ impl<'a> CTypes<'a> {
         let kind = self.layout(name).kind.as_str();
         if kind == "arena" {
             format!("ctx->api->arena_destroy(ctx, &({lv}));")
-        } else if kind == "bytes" {
+        } else if matches!(kind, "bytes" | "string") {
             format!("ctx->api->bytes_destroy(ctx, &({lv}));")
         } else if kind == "seq" && self.is_copy(self.elem(name)) {
             format!("if (({lv}).data != NULL) ctx->api->bytes_destroy(ctx, &({lv}));")

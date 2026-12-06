@@ -693,6 +693,7 @@ impl<'s> Parser<'s> {
                 K::Primitive(p) => { let p = *p; self.bump(); TypeKind::Primitive(p) }
                 K::Str => { self.bump(); TypeKind::Str }
                 K::Bytes => { self.bump(); TypeKind::Bytes }
+                K::StringType => { self.bump(); TypeKind::String }
                 K::Ident(_) => {
                     let named = self.named_type()?;
                     if named.name == "Element" && named.hash.is_none() && let Some(element) = &self.element {

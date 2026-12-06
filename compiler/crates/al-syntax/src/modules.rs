@@ -67,7 +67,7 @@ fn walk_type(ty: &mut Type, f: &mut impl FnMut(Site<'_>)) {
         TypeKind::Named(named) => f(Site::Type(&mut named.name, &ty.span)),
         TypeKind::Array(inner, _) | TypeKind::Arena(inner) | TypeKind::Seq(inner) | TypeKind::Handle(inner) | TypeKind::Option(inner) =>
             walk_type(inner, f),
-        TypeKind::Primitive(_) | TypeKind::Str | TypeKind::Bytes => {}
+        TypeKind::Primitive(_) | TypeKind::Str | TypeKind::Bytes | TypeKind::String => {}
     }
 }
 

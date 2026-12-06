@@ -295,14 +295,14 @@ fn validate_layout_kind(ty: &ManifestType) -> Result<(), String> {
         "array" => (false, false, true, true, false),
         "option" => (false, false, true, false, true),
         "handle" | "arena" | "seq" => (false, false, true, false, false),
-        "primitive" | "bytes" => (false, false, false, false, false),
+        "primitive" | "bytes" | "string" => (false, false, false, false, false),
         _ => return Err(format!("unknown type layout kind {}", ty.kind)),
     };
     if fields == ty.fields.is_empty() || variants == ty.variants.is_empty()
         || elem != ty.elem.is_some() || count != ty.count.is_some()
         || payload != ty.payload_offset.is_some() || ty.count == Some(0)
         || ty.size == 0 || !ty.align.is_power_of_two() || ty.size % ty.align != 0
-        || (ty.kind == "seq" && (ty.copy || ty.size != crate::BYTES_SIZE || ty.align != 8))
+        || (matches!(ty.kind.as_str(), "seq" | "string") && (ty.copy || ty.size != crate::BYTES_SIZE || ty.align != 8))
     {
         return Err(format!("invalid {} layout for {}", ty.kind, ty.name));
     }

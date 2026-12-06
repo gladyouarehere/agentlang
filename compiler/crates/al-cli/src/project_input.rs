@@ -167,12 +167,13 @@ pub(crate) fn descriptor(path: &str, bytes: &[u8]) -> Result<Descriptor, Failure
         if name.len() > 128 {
             return Err(limit(path, "element_type_bytes", "element_type exceeds 128 bytes"));
         }
-        let invalid_type = || invalid(path, "schema", "element_type must name a scalar, Bytes or a concrete named type");
+        let invalid_type = || invalid(path, "schema", "element_type must name a scalar, Bytes, String or a concrete named type");
         let (ty, _) = parse_type(&name, path);
         let ty = ty.ok_or_else(invalid_type)?.kind;
         match &ty {
             TypeKind::Primitive(p) if name == p.spelling() => {}
             TypeKind::Bytes if name == "Bytes" => {}
+            TypeKind::String if name == al_ir::STRING => {}
             TypeKind::Named(n) if n.name == name && n.hash.is_none() && name != "Element" => {}
             _ => return Err(invalid_type()),
         }
