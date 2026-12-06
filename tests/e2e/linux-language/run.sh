@@ -6,7 +6,7 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 status=0
 for script in "$here"/*.sh; do
-    [ "$(basename "$script")" = run.sh ] && continue
+    case $(basename "$script") in run.sh|release.sh) continue ;; esac
     sh "$script"
     rc=$?
     [ "$rc" -eq 77 ] && [ "$status" -eq 0 ] && status=77
