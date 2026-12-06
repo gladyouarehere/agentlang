@@ -1,0 +1,15 @@
+# key X11-key SDL-scancode player-x player-y score collisions-after-migration
+key Left 80 1 6 0 -
+key Left 80 1 6 0 -
+key Right 79 2 6 0 -
+key Right 79 3 6 0 -
+key Right 79 4 6 0 -
+key Right 79 5 6 1 -
+speed
+key Right 79 7 6 1 -
+migrate
+key Up 82 7 4 1 0
+key Up 82 7 2 1 0
+key Up 82 7 2 1 1
+broken
+key Right 79 9 2 1 1
