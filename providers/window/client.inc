@@ -4,6 +4,7 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <sys/uio.h>
 #ifndef SO_PEERCRED
 #define SO_PEERCRED 17
 #endif
@@ -72,6 +73,20 @@ AL_SERVICE static int64_t al_window_next(al_ctx_t *ctx, al_handle_t h)
     return (int64_t)(((uint64_t)event[0] << 48) | ((uint64_t)event[1] << 24) | event[2]);
 }
 
+AL_SERVICE static int64_t al_window_present(al_ctx_t *ctx, al_handle_t h, const al_bytes_t *pixels,
+                                            uint32_t width, uint32_t height)
+{
+    int fd = al_resource_fd(ctx, AL_RESOURCE_WINDOW, h);
+    if (fd < 0) return -EBADF;
+    if (!width || width > 128 || !height || height > 128 || pixels->len != width * height * 4u)
+        return -EINVAL;
+    uint32_t header[3] = {6, width, height};
+    struct iovec vectors[2] = {{header, sizeof header}, {pixels->data, pixels->len}};
+    struct msghdr message = {.msg_iov = vectors, .msg_iovlen = 2};
+    long n = syscall(SYS_sendmsg, fd, &message, MSG_DONTWAIT | MSG_NOSIGNAL);
+    return n < 0 ? -(int64_t)errno : n == (long)(sizeof header + pixels->len) ? 0 : -EIO;
+}
+
 AL_SERVICE static int64_t al_window_watch(al_ctx_t *ctx, al_handle_t h, uint64_t id)
 {
     return al_resources_poll_watch(ctx, AL_RESOURCE_WINDOW, h, id, POLLIN);
@@ -86,6 +101,9 @@ AL_SERVICE static al_handle_t al_window_open(al_ctx_t *ctx, uint32_t width, uint
 { (void)ctx; (void)width; (void)height; return (al_handle_t){0}; }
 AL_SERVICE static int64_t al_window_next(al_ctx_t *ctx, al_handle_t h)
 { (void)ctx; (void)h; return -EBADF; }
+AL_SERVICE static int64_t al_window_present(al_ctx_t *ctx, al_handle_t h, const al_bytes_t *pixels,
+                                            uint32_t width, uint32_t height)
+{ (void)ctx; (void)h; (void)pixels; (void)width; (void)height; return -EBADF; }
 AL_SERVICE static int64_t al_window_watch(al_ctx_t *ctx, al_handle_t h, uint64_t id)
 { (void)ctx; (void)h; (void)id; return -EBADF; }
 AL_SERVICE static bool al_window_close(al_ctx_t *ctx, al_handle_t h)

@@ -20,9 +20,11 @@
 
 #define CLIENTS_MAX 16
 #define OPEN_DIM_MAX 8192
+#define FRAME_DIM_MAX 128
+#define FRAME_BYTES_MAX (FRAME_DIM_MAX * FRAME_DIM_MAX * 4)
 #define EVENT_ARG_MAX 0xffffffu
 
-enum { WINDOW_OPEN, WINDOW_PRESS, WINDOW_RELEASE, WINDOW_RESIZE, WINDOW_CLOSE, WINDOW_ERROR };
+enum { WINDOW_OPEN, WINDOW_PRESS, WINDOW_RELEASE, WINDOW_RESIZE, WINDOW_CLOSE, WINDOW_ERROR, WINDOW_FRAME };
 typedef uint32_t packet_t[3];
 typedef struct { int fd; SDL_atomic_t redraw; } window_peer_t;
 
@@ -77,6 +79,14 @@ static SDL_Window *open_window(int fd, uint32_t width, uint32_t height)
     return window;
 }
 
+static bool draw_frame(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) < 0 || SDL_RenderClear(renderer) < 0 ||
+        (texture && SDL_RenderCopy(renderer, texture, NULL, NULL) < 0)) return false;
+    SDL_RenderPresent(renderer);
+    return true;
+}
+
 static void serve(int fd)
 {
     struct pollfd pfd = {fd, POLLIN, 0};
@@ -95,24 +105,55 @@ static void serve(int fd)
     SDL_Window *window = open_window(fd, request[1], request[2]);
     if (window) {
         SDL_Renderer *renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
-        if (!renderer || SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) < 0 ||
-            SDL_RenderClear(renderer) < 0) {
+        if (!renderer || !draw_frame(renderer, NULL)) {
             fprintf(stderr, "window SDL renderer: %s\n", SDL_GetError());
             (void)send_event(fd, WINDOW_ERROR, EIO, 0);
         } else {
             window_peer_t peer = {.fd = fd};
+            SDL_Texture *texture = NULL;
+            uint32_t width = 0, height = 0;
+            struct { packet_t header; uint8_t pixels[FRAME_BYTES_MAX]; } frame;
+            SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
             SDL_SetEventFilter(forward_event, &peer);
             SDL_ShowWindow(window);
-            SDL_RenderPresent(renderer);
-            /* SDL owns the display fd; poll the peer between nonblocking event pumps. */
-            while (poll(&pfd, 1, 16) == 0) {
+            while (true) {
+                int ready = poll(&pfd, 1, 16);
+                if (ready < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
                 SDL_PumpEvents();
-                if (SDL_AtomicSet(&peer.redraw, 0)) {
-                    if (SDL_RenderClear(renderer) < 0) break;
-                    SDL_RenderPresent(renderer);
+                if (ready > 0) {
+                    if (!(pfd.revents & POLLIN)) break;
+                    ssize_t received = recv(fd, &frame, sizeof frame, MSG_TRUNC);
+                    if (received < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+                    if (received < (ssize_t)sizeof frame.header) break;
+                    uint32_t w = frame.header[1], h = frame.header[2];
+                    if (frame.header[0] != WINDOW_FRAME || !w || w > FRAME_DIM_MAX ||
+                        !h || h > FRAME_DIM_MAX ||
+                        received != (ssize_t)(sizeof frame.header + w * h * 4u)) break;
+                    if (!texture || w != width || h != height) {
+                        SDL_Texture *next = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
+                                                              SDL_TEXTUREACCESS_STREAMING, (int)w, (int)h);
+                        if (!next) break;
+                        if (SDL_SetTextureBlendMode(next, SDL_BLENDMODE_NONE) < 0) {
+                            SDL_DestroyTexture(next);
+                            break;
+                        }
+                        SDL_DestroyTexture(texture);
+                        texture = next;
+                        width = w;
+                        height = h;
+                    }
+                    (void)SDL_AtomicSet(&peer.redraw, 0);
+                    if (SDL_UpdateTexture(texture, NULL, frame.pixels, (int)(w * 4u)) < 0 ||
+                        !draw_frame(renderer, texture)) break;
+                } else if (SDL_AtomicSet(&peer.redraw, 0) && !draw_frame(renderer, texture)) {
+                    break;
                 }
             }
             SDL_SetEventFilter(NULL, NULL);
+            SDL_DestroyTexture(texture);
         }
         if (renderer) SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);
