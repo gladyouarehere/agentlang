@@ -563,7 +563,13 @@ impl<'a> Formatter<'a> {
                 self.text(";");
             }
             StmtKind::Call(expr) => {
-                self.expr(expr, 0, false);
+                if let ExprKind::Call(name, args) = &expr.kind {
+                    // A singleton module call needs a comma to distinguish it from a payload constructor.
+                    let tail = if name.name.contains("::") && matches!(args.as_slice(), [Arg { mode: Mode::Value, .. }]) { "," } else { "" };
+                    self.mark(expr, SpanKind::Expression, |f| f.call(name, args, tail));
+                } else {
+                    self.expr(expr, 0, false);
+                }
                 self.text(";");
             }
         }
@@ -657,14 +663,7 @@ impl<'a> Formatter<'a> {
             ExprKind::String(value) => self.string(value),
             ExprKind::Bool(value) => self.text(if *value { "true" } else { "false" }),
             ExprKind::Name(name) => self.text(name.as_str()),
-            ExprKind::Call(name, args) => {
-                self.qname(name);
-                self.text("(");
-                self.list(args, ")", "", None, |f, arg| {
-                    f.mode(arg.mode);
-                    f.expr(&arg.value, 0, false);
-                });
-            }
+            ExprKind::Call(name, args) => self.call(name, args, ""),
             ExprKind::Variant(name, variant) => self.variant(name, variant),
             ExprKind::VariantPayload(name, variant, value) => {
                 self.variant(name, variant);
@@ -675,7 +674,7 @@ impl<'a> Formatter<'a> {
             ExprKind::Struct { name, fields, rest } => {
                 self.text(name.as_str());
                 self.text(" {");
-                self.list(fields, "}", " ", rest.as_deref(), |f, (name, value)| {
+                self.list(fields, "}", (" ", " "), rest.as_deref(), |f, (name, value)| {
                     f.text(name.as_str());
                     f.text(": ");
                     f.expr(value, 0, false);
@@ -683,7 +682,7 @@ impl<'a> Formatter<'a> {
             }
             ExprKind::Array(values) => {
                 self.text("[");
-                self.list(values, "]", "", None, |f, value| f.expr(value, 0, false));
+                self.list(values, "]", ("", ""), None, |f, value| f.expr(value, 0, false));
             }
             ExprKind::Repeat(value, len) => {
                 self.text("[");
@@ -754,6 +753,15 @@ impl<'a> Formatter<'a> {
         }
     }
 
+    fn call(&mut self, name: &'a QName, args: &'a [Arg], tail: &'static str) {
+        self.qname(name);
+        self.text("(");
+        self.list(args, ")", ("", tail), None, |f, arg| {
+            f.mode(arg.mode);
+            f.expr(&arg.value, 0, false);
+        });
+    }
+
     fn soft_line(&mut self, inline: &'static str, suffix: &'static str) {
         self.flat_width += inline.len();
         self.pieces.push(Piece::SoftLine { inline, suffix });
@@ -763,7 +771,7 @@ impl<'a> Formatter<'a> {
         &mut self,
         values: &'a [T],
         close: &'static str,
-        padding: &'static str,
+        padding: (&'static str, &'static str),
         rest: Option<&'a str>,
         mut element: impl FnMut(&mut Self, &'a T),
     ) {
@@ -776,7 +784,7 @@ impl<'a> Formatter<'a> {
         let start = self.flat_width;
         self.pieces.push(Piece::Group { end: 0, width: 0 });
         self.pieces.push(Piece::Indent);
-        self.soft_line(padding, "");
+        self.soft_line(padding.0, "");
         for (i, value) in values.iter().enumerate() {
             if i != 0 {
                 self.soft_line(", ", ",");
@@ -792,7 +800,7 @@ impl<'a> Formatter<'a> {
         }
         self.pieces.push(Piece::Dedent);
         // Unlike regular elements, struct update syntax allows no comma after `..old`.
-        self.soft_line(padding, if rest.is_some() { "" } else { "," });
+        self.soft_line(padding.1, if rest.is_some() { "" } else { "," });
         self.text(close);
         self.pieces[begin] = Piece::Group {
             end: self.pieces.len(),

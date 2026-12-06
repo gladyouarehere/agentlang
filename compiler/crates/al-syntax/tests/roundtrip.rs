@@ -1,5 +1,5 @@
 use al_syntax::{
-    BinaryOp, Comment, ExprKind, FileKind, ItemKind, Program, StmtKind, UnaryOp, fmt_expr,
+    BinaryOp, Comment, ExprKind, FileKind, ItemKind, Mode, Program, Span, StmtKind, UnaryOp, fmt_expr,
     fmt_program, parse_expr, parse_program,
 };
 
@@ -16,6 +16,80 @@ fn roundtrip(source: &str) -> String {
     assert_eq!(reparsed, original, "{formatted}");
     assert_eq!(fmt_program(&reparsed), formatted);
     formatted
+}
+
+#[test]
+fn dispatch_expands_to_a_match_with_forwarded_modes_and_authored_spans() {
+    let source = r#"fn apply(in cb: ops::Transform, x: i64, move data: Bytes, inout out: i64) caps [log] -> i64
+// before dispatch
+dispatch cb. // selector
+target { // before arm
+    /// arm docs
+    ops::Targets::Add => // before target
+        add // arm tail
+    // before comma
+    , // after comma
+    Targets::Sub => ops::sub,
+    // before close
+} // function tail
+"#;
+    let expected = r#"fn apply(in cb: ops::Transform, x: i64, move data: Bytes, inout out: i64) caps [log] -> i64 {
+    // before dispatch
+    // selector
+    match cb.target {
+        // before arm
+        /// arm docs
+        // before target
+        ops::Targets::Add => {
+            return add(in cb, x, move data, inout out);
+        }, // arm tail
+        // before comma
+        // after comma
+        Targets::Sub => {
+            return ops::sub(in cb, x, move data, inout out);
+        },
+        // before close
+    }
+} // function tail
+"#;
+    assert_eq!(roundtrip(source), expected);
+
+    let program = parse(source);
+    let FileKind::Program(items) = &program.kind else { panic!("program") };
+    let ItemKind::Function(function) = &items[0].kind else { panic!("function") };
+    let StmtKind::Match { value, arms } = &function.body.kind[0].kind else { panic!("match") };
+    let text = |span: &Span| &source[span.start..span.end];
+    assert_eq!(text(&value.span), "cb. // selector\ntarget");
+    let arm = &arms.kind[1];
+    assert_eq!(text(&arm.span), "Targets::Sub => ops::sub");
+    let StmtKind::Return(Some(call)) = &arm.kind.1.kind[0].kind else { panic!("return") };
+    assert_eq!(text(&call.span), "ops::sub");
+    let ExprKind::Call(_, args) = &call.kind else { panic!("call") };
+    let ExprKind::Move(place) = &args[2].value.kind else { panic!("move expression") };
+    assert_eq!(text(&place.span), "data");
+    for (i, (name, mode)) in [("cb", Mode::In), ("x", Mode::Value), ("data", Mode::Value), ("out", Mode::InOut)].into_iter().enumerate() {
+        assert_eq!(args[i].mode, mode);
+        assert_eq!(text(&args[i].value.span), name);
+        assert_eq!(&args[i].value.span, items[0].part(i).unwrap());
+    }
+}
+
+#[test]
+fn dispatch_in_a_patch_roundtrips_as_void_call_statements() {
+    let source = "patch counter base #12345678 {\n\
+        fn dispatch(dispatch: Cb) -> void dispatch dispatch.target { ops::Tag::Log => ops::emit }\n\
+        }\n";
+    let expected = r#"patch counter base #12345678 {
+    fn dispatch(dispatch: Cb) -> void {
+        match dispatch.target {
+            ops::Tag::Log => {
+                ops::emit(dispatch,);
+            },
+        }
+    }
+}
+"#;
+    assert_eq!(roundtrip(source), expected);
 }
 
 #[test]

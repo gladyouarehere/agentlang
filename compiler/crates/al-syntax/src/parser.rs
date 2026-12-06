@@ -7,6 +7,9 @@ use TokenKind as K;
 
 type Parsed<T> = Result<T, ()>;
 const MAX_DEPTH: usize = 128;
+const MAX_DISPATCH_ARMS: usize = 64;
+const MAX_DISPATCH_PARAMS: usize = 32;
+const MAX_DISPATCH_PARAM_NAME_BYTES: usize = 256;
 
 /// Parse a complete program or a single patch. An erroneous file yields diagnostics but no tree.
 pub fn parse_program(src: impl AsRef<[u8]>, file: &str) -> (Option<Program>, Vec<Diagnostic>) {
@@ -458,8 +461,91 @@ impl<'s> Parser<'s> {
 
     fn function(&mut self, public: bool, locations: &mut Option<Box<CapLocations>>) -> Parsed<Function> {
         let signature = self.signature(true, locations)?;
-        let body = self.block(1)?;
+        let body = if self.word("dispatch") { self.dispatch_body(&signature)? } else { self.block(1)? };
         Ok(Function { public, signature, body })
+    }
+
+    fn dispatch_body(&mut self, signature: &Signature) -> Parsed<Box<Block>> {
+        if signature.params.len() > MAX_DISPATCH_PARAMS {
+            return self.dispatch_limit(self.params[MAX_DISPATCH_PARAMS].clone(), "params", MAX_DISPATCH_PARAMS, "forwarded parameters");
+        }
+        for (param, span) in signature.params.iter().zip(&self.params) {
+            if param.name.len() > MAX_DISPATCH_PARAM_NAME_BYTES {
+                return self.dispatch_limit(span.clone(), "param_name_bytes", MAX_DISPATCH_PARAM_NAME_BYTES, "bytes per forwarded parameter name");
+            }
+        }
+
+        let start = self.start_node();
+        self.bump(); // contextual dispatch
+        let base = self.ident()?;
+        let base = Box::new(Node::new(ExprKind::Name(base), self.last.clone()));
+        self.expect(K::Dot, ".")?;
+        let field = self.ident()?;
+        let selector_span = base.span.through(&self.last);
+        let value = Box::new(Node::new(ExprKind::Field(base, field), selector_span));
+
+        let arms_start = self.span().clone();
+        self.expect(K::LBrace, "{")?;
+        let mut arms = Vec::new();
+        loop {
+            if arms.len() == MAX_DISPATCH_ARMS && matches!(self.peek(), K::Ident(_)) {
+                return self.dispatch_limit(self.span().clone(), "arms", MAX_DISPATCH_ARMS, "target arms");
+            }
+            let (arm, comma) = self.dispatch_arm(signature)?;
+            arms.push(arm);
+            if !comma || self.at(&K::RBrace) { break; }
+        }
+        let end = self.close_brace()?;
+        let mut arms = Box::new(Node::new(arms, arms_start.through(&self.last)));
+        arms.trivia.end = end;
+        let span = start.span.through(&self.last);
+        let mut stmt = Node::new(StmtKind::Match { value, arms }, span.clone());
+        stmt.trivia.leading = start.leading;
+        stmt.trivia.leading.extend(self.loose.drain(start.loose..));
+        Ok(Box::new(Node::new(vec![stmt], span)))
+    }
+
+    fn dispatch_arm(&mut self, signature: &Signature) -> Parsed<(MatchArm, bool)> {
+        let start = self.start_node();
+        let (ty, variant) = self.variant_pattern(None)?;
+        self.expect(K::FatArrow, "=>")?;
+        let target = self.span().clone();
+        let callee = self.qname(true)?;
+        let span = target.through(&self.last);
+        // The target and parameter declarations are the authored anchors for the generated call.
+        let args = signature.params.iter().zip(&self.params).map(|(param, span)| {
+            let mut value = Box::new(Node::new(ExprKind::Name(param.name.clone()), span.clone()));
+            let mode = if param.mode == Mode::Move {
+                value = Box::new(Node::new(ExprKind::Move(value), span.clone()));
+                Mode::Value
+            } else {
+                param.mode
+            };
+            Arg { mode, value }
+        }).collect();
+        let call = Box::new(Node::new(ExprKind::Call(callee, args), span.clone()));
+        let stmt = if signature.ret.is_some() { StmtKind::Return(Some(call)) } else { StmtKind::Call(call) };
+        let body = Box::new(Node::new(vec![Node::new(stmt, span.clone())], span));
+        let mut arm = self.finish_node(start, (Pattern::Variant(ty, variant), body), Vec::new());
+        let comma = self.at(&K::Comma);
+        if comma {
+            let before_comma = take(&mut self.tokens[self.idx].comments);
+            self.bump();
+            if before_comma.is_empty() {
+                arm.trivia.trailing = arm.trivia.trailing.or_else(|| self.trailing(self.last.end_line));
+            } else {
+                self.tokens[self.idx].comments.splice(..0, before_comma);
+            }
+        }
+        Ok((arm, comma))
+    }
+
+    fn dispatch_limit<T>(&mut self, span: Span, kind: &str, limit: usize, subject: &str) -> Parsed<T> {
+        let mut diag = Diagnostic::error("E_DISPATCH_LIMIT", span,
+            format!("Dispatch allows at most {limit} {subject}; use an explicit match instead"));
+        diag.details = serde_json::json!({"kind": kind, "limit": limit});
+        self.errors.push(diag);
+        Err(())
     }
 
     fn external(&mut self, locations: &mut Option<Box<CapLocations>>) -> Parsed<Extern> {
@@ -871,20 +957,26 @@ impl Parser<'_> {
         Ok(arm)
     }
 
+    fn variant_pattern(&mut self, hash: Option<&mut Option<Span>>) -> Parsed<(NamedType, String)> {
+        // `module::Enum::Variant`: the type is qualified when a third segment follows.
+        let mut name = self.ident()?;
+        if matches!((self.peek(), self.nth(1), self.nth(2)), (K::ColonColon, K::Ident(_), K::ColonColon | K::Hash(_))) {
+            self.bump();
+            name = format!("{name}::{}", self.ident()?);
+        }
+        let hash = if let Some(span) = hash && matches!(self.peek(), K::Hash(_)) {
+            let hash = self.hash()?;
+            *span = Some(self.last.clone());
+            Some(hash)
+        } else { None };
+        self.expect(K::ColonColon, "::")?;
+        Ok((NamedType { name, hash }, self.ident()?))
+    }
+
     fn pattern(&mut self, hash: &mut Option<Span>) -> Parsed<Pattern> {
         match self.peek() {
             K::Ident(_) => {
-                let mut name = self.ident()?;
-                // `module::Enum::Variant` (§10.6.6): the type is qualified when a third segment follows.
-                if matches!((self.peek(), self.nth(1), self.nth(2)), (K::ColonColon, K::Ident(_), K::ColonColon | K::Hash(_))) {
-                    self.bump();
-                    name = format!("{name}::{}", self.ident()?);
-                }
-                let hash_value = if matches!(self.peek(), K::Hash(_)) { Some(self.hash()?) } else { None };
-                let ty = NamedType { name, hash: hash_value };
-                *hash = ty.hash.as_ref().map(|_| self.last.clone());
-                self.expect(K::ColonColon, "::")?;
-                let variant = self.ident()?;
+                let (ty, variant) = self.variant_pattern(Some(hash))?;
                 if !self.eat(K::LParen) { return Ok(Pattern::Variant(ty, variant)); }
                 let binder = if self.eat(K::Underscore) {
                     None
@@ -934,7 +1026,13 @@ impl Parser<'_> {
             return Err(());
         }
         self.expect(K::Semicolon, ";")?;
-        Ok(StmtKind::Call(lhs.expr))
+        let mut expr = lhs.expr;
+        // The trailing comma marks the singleton as a call in statement position.
+        if let ExprKind::VariantPayload(ty, variant, _) = &expr.kind {
+            let name = format!("{}::{variant}", ty.name);
+            crate::modules::to_call(&mut expr, name);
+        }
+        Ok(StmtKind::Call(expr))
     }
 
     fn expression(&mut self) -> Parsed<Box<Expr>> { Ok(self.expr(true, 1, 1)?.expr) }
@@ -1127,7 +1225,7 @@ impl Parser<'_> {
         if self.at(&K::LParen) || matches!((self.peek(), self.nth(1), self.nth(2)), (K::Dot, K::Ident(_), K::LParen)) {
             let member = if self.eat(K::Dot) { Some(self.ident()?) } else { None };
             self.expect(K::LParen, "(")?;
-            return self.call(start, QName { name, member }, depth);
+            return self.call(start, QName { name, member }, depth).map(|(call, _)| call);
         }
         if matches!(self.peek(), K::Hash(_) | K::ColonColon) {
             let hash = if matches!(self.peek(), K::Hash(_)) { Some(self.hash()?) } else { None };
@@ -1155,20 +1253,20 @@ impl Parser<'_> {
 
     /// `a::b` followed by `(`, `{` or neither. `a::b(e)` with one by-value argument keeps the
     /// payload-variant reading; `resolve_module_calls` makes it a call once `a::b` is known to be
-    /// a function. Other argument lists can only be a call of the module function `a::b`.
+    /// a function. A trailing comma makes the single-argument call explicit in a statement.
     fn path_expr(&mut self, start: Span, first: String, structs: bool, depth: usize) -> Parsed<Value> {
         self.bump();
         let second = self.ident()?;
         if self.eat(K::LParen) {
-            let call = self.call(start.clone(), QName { name: format!("{first}::{second}"), member: None }, depth)?;
-            let Value { expr, depth: tree_depth, .. } = call;
-            let Node { kind: ExprKind::Call(name, mut args), parts, .. } = *expr else { unreachable!("call() builds a call") };
-            if let [Arg { mode: Mode::Value, .. }] = args.as_slice() {
+            let (mut value, trailing_comma) = self.call(start, QName { name: format!("{first}::{second}"), member: None }, depth)?;
+            if let ExprKind::Call(_, args) = &mut value.expr.kind
+                && let [Arg { mode: Mode::Value, .. }] = args.as_slice()
+            {
                 let arg = args.pop().expect("one argument");
-                return self.value(start, ExprKind::VariantPayload(NamedType { name: first, hash: None }, second, arg.value), tree_depth);
+                value.expr.kind = ExprKind::VariantPayload(NamedType { name: first, hash: None }, second, arg.value);
+                value.expr.parts = None;
+                value.call = trailing_comma;
             }
-            let mut value = self.value(start, ExprKind::Call(name, args), tree_depth)?;
-            value.expr.parts = parts;
             return Ok(value);
         }
         if self.at(&K::LBrace) && (structs || self.looks_like_struct()) {
@@ -1186,10 +1284,11 @@ impl Parser<'_> {
             .fix(span.at_end(), ")", "Close the parentheses after the literal"));
     }
 
-    fn call(&mut self, start: Span, name: QName, depth: usize) -> Parsed<Value> {
+    fn call(&mut self, start: Span, name: QName, depth: usize) -> Parsed<(Value, bool)> {
         let mut args = Vec::new();
         let mut starts = Vec::new();
         let mut tree_depth = 0;
+        let mut trailing_comma = false;
         while !self.at(&K::RParen) {
             let marker = self.span().clone();
             let mode = self.arg_mode();
@@ -1197,12 +1296,13 @@ impl Parser<'_> {
             tree_depth = tree_depth.max(value.depth);
             starts.push(if mode == Mode::Value { value.expr.span.clone() } else { marker });
             args.push(Arg { mode, value: value.expr });
-            if !self.eat(K::Comma) { break; }
+            trailing_comma = self.eat(K::Comma);
+            if !trailing_comma { break; }
         }
         self.expect(K::RParen, ")")?;
         let mut call = self.value(start, ExprKind::Call(name, args), tree_depth + 1)?;
         call.expr.parts = Some(Box::new(starts));
-        Ok(call)
+        Ok((call, trailing_comma))
     }
 
     fn looks_like_struct(&self) -> bool {

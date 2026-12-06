@@ -94,6 +94,76 @@ fn match_arm_recovery_keeps_following_statements_in_the_block() {
 }
 
 #[test]
+fn dispatch_requires_a_direct_field_and_named_unit_variant_arms() {
+    for body in [
+        "cb { E::A => f }",
+        "cb.target.field { E::A => f }",
+        "(cb.target) { E::A => f }",
+        "cb[0].target { E::A => f }",
+        "cb.target {}",
+        "cb.target { _ => f }",
+        "cb.target { None => f }",
+        "cb.target { A => f }",
+        "cb.target { E::A(_) => f }",
+        "cb.target { E#12345678::A => f }",
+        "cb.target { E::A => f() }",
+        "cb.target { E::A => f E::B => g }",
+        "cb.target { E::A => f,, }",
+    ] {
+        let source = format!("fn apply(cb: Capture) -> void dispatch {body}");
+        let (program, diagnostics) = parse_program(&source, "dispatch.al");
+        assert!(program.is_none(), "{body}");
+        assert_eq!(diagnostics[0].code, "E_PARSE_UNEXPECTED_TOKEN", "{body}: {diagnostics:?}");
+    }
+}
+
+#[test]
+fn a_bare_payload_constructor_is_not_a_call_statement() {
+    let source = "enum E { V(i64) } fn f(x: i64) -> void { E::V(x); }";
+    let (program, diagnostics) = parse_program(source, "payload.al");
+    assert!(program.is_none());
+    assert_eq!(diagnostics[0].code, "E_PARSE_EXPR_STMT");
+    let span = &diagnostics[0].span;
+    assert_eq!(&source[span.start..span.end], "E::V(x)");
+
+    let (expr, diagnostics) = parse_expr("E::V(x,)", "payload.al");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(matches!(expr.unwrap().kind, al_syntax::ExprKind::VariantPayload(..)));
+}
+
+#[test]
+fn dispatch_limits_bound_generated_calls_without_changing_normal_signatures() {
+    let source = |params, arms, name_len| {
+        let name = "p".repeat(name_len);
+        let mut params: Vec<_> = (1..params).map(|i| format!("p{i}: i64")).collect();
+        params.insert(0, format!("{name}: Capture"));
+        let arms: Vec<_> = (0..arms).map(|i| format!("E::V{i} => target{i}")).collect();
+        format!("fn apply({}) -> void dispatch {name}.target {{ {} }}", params.join(", "), arms.join(", "))
+    };
+    let (program, diagnostics) = parse_program(source(32, 64, 256), "dispatch.al");
+    assert!(program.is_some(), "{diagnostics:?}");
+    let long_name = "p".repeat(257);
+    for (params, arms, name_len, kind, limit, token) in [
+        (32, 65, 256, "arms", 64, "E"),
+        (33, 64, 256, "params", 32, "p32"),
+        (32, 64, 257, "param_name_bytes", 256, long_name.as_str()),
+    ] {
+        let source = source(params, arms, name_len);
+        let (program, diagnostics) = parse_program(&source, "dispatch.al");
+        assert!(program.is_none());
+        let diag = &diagnostics[0];
+        assert_eq!(diag.code, "E_DISPATCH_LIMIT", "{diagnostics:?}");
+        assert_eq!(diag.details, serde_json::json!({"kind": kind, "limit": limit}));
+        assert_eq!(&source[diag.span.start..diag.span.end], token);
+        if kind == "arms" { assert_eq!(diag.span.start, source.find("E::V64").unwrap()); }
+    }
+    let ordinary = source(33, 65, 257);
+    let (signature, _) = ordinary.split_once(" dispatch ").unwrap();
+    let (program, diagnostics) = parse_program(format!("{signature} {{}}"), "ordinary.al");
+    assert!(program.is_some(), "{diagnostics:?}");
+}
+
+#[test]
 fn deterministic_token_mutations_never_panic() {
     let sources = [include_str!("fmt/counter.al"), include_str!("fmt/patch_v2.al"), include_str!("fmt/wrap-input.al")];
     let tokens: Vec<_> = sources.iter().map(|source| {

@@ -46,6 +46,7 @@ These cases are inputs and expected observations derived from [DESIGN.md](../../
 | Program arguments and exit status (§10.6.5) | `check/pass/main-block-args-and-exit` | `check/fail/{exit-outside-main,exit-in-cell-hook,arg-needs-args-cap,arg-index-not-usize,exit-status-out-of-range,args-reserved-names}`; run-time behavior (whitespace, empty and non-UTF-8 arguments, statuses, `arg` past the last argument) is `tests/e2e/linux-language/args.sh` |
 | Module visibility (§10.6.6) | `check/pass/module-visibility` | `check/fail/{module-private-function,module-uses-root,module-exposes-private-type,pub-root-declaration,import-in-single-file,module-name-is-root-name}`; `patch/module_private_after_patch` |
 | Derived command registration (§10.6.7) | `agentlang run tests/conformance/meta/cli.alproj -- ping` prints `pong` and exits 7. [`meta.sh`](../e2e/linux-language/meta.sh) adds a handler to the running program, checks rejection and compares program hashes. |
+| Stored callables (§10.6.11) | `run/callable_forward_owned` forwards a moved buffer and a mutable destination to the selected target | `check/fail/callable-target-needs-cap` rejects a missing capability even for a target not selected by the initial state; [live mapper](../e2e/linux-language/functions.sh) exercises patches and checkpoints |
 | Capabilities, imports, returns and scopes | `check/pass/{logging-capability-chain,pure-extern-in-invariant,return-from-all-enum-arms,match-scopes-reuse-binding}` | Missing capability, impure invariant, missing arm and shadowed name are independent failures |
 | Checked vs modular integer behavior | `run/{checked_boundary_arithmetic,overflow_*,shift_*,divide_*,remainder_*,wrapping_arithmetic,truncate_low_bits}` | Width-specific endpoints either yield the annotated value or park at the named operation |
 | Casts and floating point | `run/{cast_*,float_special_values,float_no_contraction}` | Both sides of numeric boundaries, rounded conversion, nonfinite values as JSON strings |
@@ -101,6 +102,7 @@ Each row names a representative oracle or the first external test that can obser
 | `E_CELL_COUNT` | [`check/fail/no-cell.al`](check/fail/no-cell.al), [`check/fail/two-cells.al`](check/fail/two-cells.al) |
 | `E_CELL_MISMATCH` | **External:** `runtime/tests/test_host.c` (`tk-9d3982`). loaded native descriptor names the wrong cell → gate refusal |
 | `E_CONDITIONAL_MOVE` | [`check/fail/conditional-move-if.al`](check/fail/conditional-move-if.al), [`check/fail/conditional-move-match.al`](check/fail/conditional-move-match.al) |
+| `E_DISPATCH_LIMIT` | `al-syntax` dispatch parser tests: bounded arm count, forwarded parameter count and forwarded name size (§10.6.11) |
 | `E_DIV_ZERO_CONST` | [`check/fail/constant-zero-divisor.al`](check/fail/constant-zero-divisor.al) |
 | `E_DUPLICATE_DEF` | [`check/fail/duplicate-struct.al`](check/fail/duplicate-struct.al) |
 | `E_DUPLICATE_FIELD` | [`check/fail/duplicate-declared-field.al`](check/fail/duplicate-declared-field.al), [`check/fail/duplicate-literal-field.al`](check/fail/duplicate-literal-field.al) |

@@ -160,7 +160,7 @@ pub fn resolve_module_calls(program: &mut Program) {
 }
 
 /// Rewrite the payload-variant reading `a::b(e)` as the call `name(e)`.
-fn to_call(expr: &mut Expr, name: String) {
+pub(crate) fn to_call(expr: &mut Expr, name: String) {
     let ExprKind::VariantPayload(_, _, value) = std::mem::replace(&mut expr.kind, ExprKind::None) else {
         unreachable!("only a payload variant is rewritten")
     };

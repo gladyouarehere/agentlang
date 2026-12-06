@@ -93,6 +93,7 @@ codes![
     (E_LEX_BLOCK_COMMENT, "Block comments are unsupported", "Only line comments and doc comments are supported.", "/* note */", "Write each comment line with //."),
     (E_PARSE_UNEXPECTED_TOKEN, "Unexpected token", "This token does not match the grammar at this location.", "struct 3 {}", "Use one of the tokens listed as expected."),
     (E_PARSE_TOO_DEEP, "Syntax nested too deeply", "Nested expressions, types, and blocks are limited to 128 levels.", "(…129 levels…)", "Remove redundant nesting or split the expression or block."),
+    (E_DISPATCH_LIMIT, "Dispatch table too large", "A dispatch body forwards at most 32 parameters, with names of at most 256 bytes, to at most 64 targets.", "fn apply(in cb: Callback) -> void dispatch cb.target { … }", "Use an explicit match or reduce the quantity named in details.kind."),
     (E_PARSE_EXPR_STMT, "Invalid expression statement", "Only a call can appear alone as a statement, and assignments require a place on the left.", "x + 1;", "Use the expression as a value, or call a function."),
     (E_PARSE_CHAINED_COMPARISON, "Chained comparison", "Comparison operators cannot be chained implicitly.", "a < b < c", "Write separate comparisons joined by &&, or explicitly group a comparison."),
     (E_PARSE_STRUCT_LITERAL_IN_COND, "Struct literal needs parentheses", "In a condition or bound, a brace after an identifier otherwise begins a block.", "if P { x: 1 }.x == x {}", "Parenthesize the struct literal."),

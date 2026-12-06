@@ -70,6 +70,23 @@ fn the_canonical_text_reparses_to_the_composed_tree() {
 }
 
 #[test]
+fn dispatch_targets_resolve_in_their_module_and_roundtrip_as_calls() {
+    let source = "pub enum Target { Add }\n\
+        pub struct Capture { tag: Target }\n\
+        pub fn apply(cb: Capture) -> i64 dispatch cb.tag { Target::Add => add }\n\
+        fn add(cb: Capture) -> i64 { return 7; }\n";
+    let root = "import routes;\nfn apply(cb: routes::Capture) -> i64 dispatch cb.tag { routes::Target::Add => routes::apply }\n";
+    let program = compose(&[unit(None, &[("main.al", root)], &[1]), unit(Some("routes"), &[("routes.al", source)], &[])]);
+    let formatted = fmt_program(&program);
+    assert!(formatted.contains("routes::Target::Add => {\n            return routes::add(cb);"));
+    assert!(formatted.contains("routes::Target::Add => {\n            return routes::apply(cb);"));
+    let (reparsed, diagnostics) = parse_program(formatted, "packed.al");
+    let mut reparsed = reparsed.unwrap_or_else(|| panic!("{diagnostics:#?}"));
+    resolve_module_calls(&mut reparsed);
+    assert_eq!(reparsed, program);
+}
+
+#[test]
 fn identity_does_not_depend_on_where_a_library_is_checked_out() {
     assert_eq!(compose(&graph("app/../text/text.al")), compose(&graph("/elsewhere/checkout/lib/text.al")));
 }

@@ -281,7 +281,9 @@ cell_member    := "state" ":" IDENT ";"
                 | "invariant" ":" expr ";" ;
 ident_list     := IDENT ("," IDENT)* ","? ;
 
-fn_decl        := "fn" qname "(" params? ")" caps_clause? "->" ret_type block ;
+fn_decl        := "fn" qname "(" params? ")" caps_clause? "->" ret_type (block | dispatch_body) ;
+dispatch_body  := "dispatch" IDENT "." IDENT "{" dispatch_arm ("," dispatch_arm)* ","? "}" ;
+dispatch_arm   := decl_name "::" IDENT "=>" qname ;       (* callable target, §10.6.11 *)
 extern_decl    := "extern" STRING "fn" IDENT "(" params? ")" caps_clause? "->" ret_type ";" ;
 qname          := IDENT ("." IDENT | "::" IDENT)? ;
 caps_clause    := "caps" "[" ident_list? "]" ;
@@ -1172,6 +1174,7 @@ Positions are 1-based; columns count Unicode scalar values. Trap names appear in
 |---|---|
 | Lexer | `E_LEX_UNEXPECTED_CHAR`, `E_LEX_INVALID_UTF8`, `E_LEX_UNTERMINATED_STRING`, `E_LEX_BAD_ESCAPE`, `E_LEX_BAD_NUMBER`, `E_LEX_BAD_HASH`, `E_LEX_BLOCK_COMMENT` (`/* */` does not exist) |
 | Parser | `E_PARSE_UNEXPECTED_TOKEN` (generic, with the expected tokens), `E_PARSE_TOO_DEEP`, `E_PARSE_EXPR_STMT`, `E_PARSE_CHAINED_COMPARISON`, `E_PARSE_STRUCT_LITERAL_IN_COND`, `E_PARSE_MISSING_RETURN_TYPE` (`-> void` is mandatory), `E_PARSE_LET_NEEDS_INIT`, `E_PARSE_NO_INCREMENT` (`x++`), `E_PARSE_TAIL_EXPR` (a block's last expression without `return`), `E_PARSE_CELL_MEMBER_SEP` (`,` instead of `;`), `E_NO_REFERENCE_TYPES` (`&T`, `&mut T`, `*T`, `&x` arguments), `E_NO_UPDATE_POINT_STMT`, `E_FILE_KIND` (a file is either a program or exactly one `patch`) |
+| Callable dispatch (§10.6.11) | `E_DISPATCH_LIMIT` (the dispatch spelling exceeds a source-expansion bound; `details: {"kind", "limit"}`) |
 | Project composition (`al-syntax`) | `E_IMPORT_MISSING` (an import of an unlisted library, a use of a module the project does not import, or `import` in a single file), `E_IMPORT_CYCLE`, `E_MODULE_ITEM` (a cell, cell function, extern or top-level statements in a library, a qualified declaration in a project member, `pub` outside a module, an invalid command declaration), §§10.6.6–7 |
 | Declarations (`al-ir`) | `E_UNKNOWN_TYPE`, `E_DUPLICATE_DEF`, `E_EMPTY_STRUCT`, `E_ARRAY_LEN_ZERO`, `E_OPTION_ELEM_NOT_COPY`, `E_STR_NOT_STORABLE`, `E_TARGET_UNSUPPORTED` |
 | Imports | `E_EXTERN_RUN_ONCE` (a run-once-only platform import declared in a live program, §10.6.4) |
@@ -1721,6 +1724,32 @@ A native provider owns a capability, a nominal handle type and a nonzero host ki
 
 **Admission (§2.3).** The bounded table needs no collector or borrow across an entry. The existing canonical handle and import signatures describe the operation; the effect is granted at import resolution, with existing structured diagnostics. Every operation has a value or an error result. Kernel state is external, not checkpoint data; failure and reacquisition do not depend on clock entropy or process-ID uniqueness.
 
+#### 10.6.11 Stored callables with explicit captures (A72)
+
+A mapping routine accepts one value containing both the operation to perform and the data it captures. Use a named struct for the callable, a unit enum field for its target, and ordinary fields for its captures. Construct, pass, return and store it like any other struct:
+
+```text
+enum Target { Add, Sub }
+struct Transform { target: Target, offset: i64 }
+
+fn add(in cb: Transform, x: i64) -> i64 { return x + cb.offset; }
+fn sub(in cb: Transform, x: i64) -> i64 { return x - cb.offset; }
+fn apply(in cb: Transform, x: i64) -> i64 dispatch cb.target {
+    Target::Add => add,
+    Target::Sub => sub,
+}
+```
+
+`Transform { target: Target::Add, offset: n }` captures the **value** of `n` at construction. A mapper invokes the callback as `apply(in cb, x)`, without inspecting its target or unpacking its captures. An owned capture (e.g. `Bytes`) is moved into the struct, makes the whole callable `Owned`, and can be used repeatedly via `in`. No form captures a borrow, stack frame, native pointer or code address.
+
+**Declaration and identity.** After a function signature, in a program or patch, the contextual `dispatch` body (§4.5) replaces a block. Its canonical block matches the selector once, in source arm order. Each arm calls its named target, forwarding the dispatcher's parameters in declaration order: `p`, `move p`, `in p`, or `inout p` according to mode. A value-returning dispatcher returns that call; a void dispatcher executes it as a call statement. There is no fallthrough or default target. `fmt`, IR and running `source` use the expanded `match`, not a second representation. Writing the equivalent block gives the same hashes. To bound implicit source expansion, this shorthand accepts at most 64 arms, 32 parameters, and 256 UTF-8 bytes per forwarded parameter name (`E_DISPATCH_LIMIT`: `kind` is `arms`, `params`, or `param_name_bytes`, respectively; `limit` is the maximum). Explicit blocks are unaffected.
+
+In a standalone call statement, `m::f(x,);` identifies a module-qualified call with one by-value argument. Canonical expansion uses this spelling where `m::f(x);` would instead be a discarded payload constructor. Value expressions, including `return m::f(x);`, keep the resolution rules of §10.6.6.
+
+**Verification and live edits.** Ordinary exhaustive matching, call signatures, ownership, visibility and transitive capability checks apply to *every* arm, not just the stored target. Redefining a function body keeps the binding: at the next invocation the same tag selects the new generation's named function. A removed target or an incompatible parameter, result or effect change rejects the patch unless the dispatch and its callers still verify together. As with other call statements, a void dispatcher may discard a target's result. Changing a capture layout or the enum requires ordinary §4.9 migration for the enclosing state. Enum cases migrate by name, not ordinal; if no conversion exists, refuse the patch and leave the old value callable.
+
+**Admission (§2.3).** Only the reflected enum and capture fields enter the schema and checkpoint. ALSTATE1 writes the discriminant under the recorded schema and the capture values; restart uses the restored generation's dispatch body. No new ABI, host import, indirect jump through state, lifetime, update point or allocation mechanism. All operations lower to checked calls and a match, with their existing traps. The [live mapper proof](tests/e2e/linux-language/functions.sh) exercises storage, redefinition and restart.
+
 ## 11. Amendment Log (Revision 2)
 
 Revision 1 was the initial canon. Revision 2 changed the following. *Verified* means the mechanism or failure was reproduced in a throwaway C experiment with gcc 16 and clang 23 before being written down.
@@ -1798,3 +1827,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A69 | Admit `Seq<T>` and the five pure operations in §§4.7 and 10.6.8, recursive clone/checkpoint and elementwise migration. | A live job queue can grow and transfer owned records in order without exposing pointers that a reallocation would invalidate. |
 | A70 | Admit version requirements in `agentlang.project/v3` and offline application packages (§10.6.9). | Two applications can share a local library, refuse an incompatible version, rebuild without the author's checkout and run on another matching Linux installation. No registry, linker or new runtime ABI. |
 | A71 | Admit typed, host-owned Linux descriptors, probation/exec ownership transactions, deterministic revocation on checkpoint restore, and the `event` provider (§§4.3, 8.5, 10.6.10). | Code edits must preserve a live kernel resource without saving a raw fd that could name a different object after restart. |
+| A72 | Admit closed callable families with explicitly owned captures and a symbolic `dispatch` function body (§10.6.11); register `E_DISPATCH_LIMIT` (§8.4). | A mapper or handler table can keep its callback across a live edit or checkpoint. Forwarding through an exhaustive, statically checked match keeps native addresses out of data and uses the existing capture migration rules. |
