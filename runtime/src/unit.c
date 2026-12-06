@@ -205,7 +205,7 @@ static void m_unit(al_host_t *host, const al_host_req_t *req, al_host_reply_t *r
     if (exec) {
         snapshot = al_host_snapshot_take(host, &err);
         if (!snapshot) goto done;
-        al_host_resources(host)->trial = true;
+        al_resources_begin(al_host_resources(host));
         al_host_run_guarded(host, live, imports, call_exec, &c, (uint32_t)deadline, &r);
     } else {
         al_host_run_guarded(host, scratch, imports, call_eval, &c, (uint32_t)deadline, &r);

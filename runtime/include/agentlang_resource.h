@@ -3,9 +3,11 @@
 
 #include "agentlang_rt.h"
 
+#include <poll.h>
+
 /* Private host/provider contract. A provider owns a capability and one nonzero
  * kind per nominal handle type. The fd never crosses the import boundary. */
-enum { AL_RESOURCE_EVENT = 1, AL_RESOURCE_LIMIT = 256 };
+enum { AL_RESOURCE_EVENT = 1, AL_RESOURCE_LIMIT = 256, AL_POLL_LIMIT = 256 };
 #define AL_RESOURCE_INDEX_BASE UINT32_C(0x80000000)
 
 typedef struct {
@@ -15,9 +17,26 @@ typedef struct {
     bool born, closing;
 } al_resource_slot_t;
 
+typedef struct {
+    uint64_t id, deadline_ns;
+    al_handle_t handle;
+    unsigned kind; /* zero is a timer */
+    short events;
+    bool ready;
+} al_poll_entry_t;
+
+typedef struct {
+    al_poll_entry_t entries[AL_POLL_LIMIT];
+    uint64_t wait_deadline_ns;
+    int error;
+    bool waiting;
+} al_poll_state_t;
+
 typedef struct al_resources {
     al_resource_slot_t slots[AL_RESOURCE_LIMIT];
     unsigned high;
+    al_poll_state_t poll, saved_poll;
+    struct pollfd poll_scratch[AL_POLL_LIMIT];
     bool trial;
 } al_resources_t;
 
@@ -27,9 +46,21 @@ al_handle_t al_resource_adopt(al_ctx_t *ctx, unsigned kind, int fd);
 int al_resource_fd(al_ctx_t *ctx, unsigned kind, al_handle_t h);
 bool al_resource_close(al_ctx_t *ctx, unsigned kind, al_handle_t h);
 
-/* One serialized probation or exec at a time. Finish at its publication decision. */
+/* One serialized probation or exec at a time. */
+void al_resources_begin(al_resources_t *table);
 void al_resources_finish(al_resources_t *table, bool commit);
 void al_resources_destroy(al_resources_t *table);
+
+/* Poll registrations are one-shot and belong to this resource table. Providers
+ * supply their own kind and readable/writable interest; no fd reaches a cell. */
+int64_t al_resources_poll_watch(al_ctx_t *ctx, unsigned kind, al_handle_t handle,
+                                uint64_t id, short events);
+int64_t al_resources_poll_timer(al_ctx_t *ctx, uint64_t id, uint32_t ms, uint64_t now);
+bool al_resources_poll_cancel(al_ctx_t *ctx, uint64_t id);
+int64_t al_resources_poll_next(al_ctx_t *ctx, uint64_t now);
+void al_resources_poll_wait(al_ctx_t *ctx, uint32_t ms, uint64_t now);
+int al_resources_poll_collect(al_resources_t *table, uint64_t now);
+size_t al_resources_poll_fds(al_resources_t *table, struct pollfd *fds, uint64_t *deadline);
 
 static inline bool al_resource_token(al_handle_t h)
 {

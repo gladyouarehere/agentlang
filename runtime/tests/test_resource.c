@@ -24,7 +24,7 @@ int main(void)
     assert(al_resource_fd(&ctx, AL_RESOURCE_EVENT + 1, parent) == -1);
     assert(!al_resource_close(&ctx, AL_RESOURCE_EVENT + 1, parent));
 
-    table.trial = true;
+    al_resources_begin(&table);
     assert(al_resource_close(&ctx, AL_RESOURCE_EVENT, parent));
     assert(al_resource_fd(&ctx, AL_RESOURCE_EVENT, parent) == -1);
     al_handle_t rejected = al_resource_adopt(&ctx, AL_RESOURCE_EVENT, p[1]);
@@ -34,7 +34,7 @@ int main(void)
     char byte = 0;
     assert(read(al_resource_fd(&ctx, AL_RESOURCE_EVENT, parent), &byte, 1) == 1 && byte == 'r');
 
-    table.trial = true;
+    al_resources_begin(&table);
     assert(al_resource_close(&ctx, AL_RESOURCE_EVENT, parent));
     int fd = dup(p[0]);
     assert(fd >= 0);
