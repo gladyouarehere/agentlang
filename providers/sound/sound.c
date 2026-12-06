@@ -44,7 +44,7 @@ static int serve(int fd, const char *capture)
         if (file < 0) return 1;
     } else {
         const pa_sample_spec spec = { PA_SAMPLE_S16LE, 48000, 2 };
-        const pa_buffer_attr attr = { 16384, 8192, 0, (uint32_t)-1, (uint32_t)-1 };
+        const pa_buffer_attr attr = { 16384, 8192, (uint32_t)-1, (uint32_t)-1, (uint32_t)-1 };
         audio = pa_simple_new(NULL, "agentlang", PA_STREAM_PLAYBACK, NULL, "effects", &spec,
                               NULL, &attr, &error);
         if (!audio) return 1;
