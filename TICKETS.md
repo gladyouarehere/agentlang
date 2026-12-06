@@ -8,10 +8,11 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
+| [tk-a1cf85](.tickets/tk-a1cf85.md) | open | high | bug | Xvfb-based tests and the application benchmark can select the desktop's display :0 and lose their game window |  |
 | [tk-4aec06](.tickets/tk-4aec06.md) | open | high | bug | bench&#95;host.c does not build after the al&#95;platform&#95;resolve signature change (tk-5a6d09) |  |
-| [tk-64cf92](.tickets/tk-64cf92.md) | open | medium | task | Qualify the Linux language 1.0 release |  |
 | [tk-3cd2e8](.tickets/tk-3cd2e8.md) | open | medium | idea | Run ordinary project functions during a build and reuse their results in a live program |  |
 | [tk-41e2a7](.tickets/tk-41e2a7.md) | open | medium | idea | Inspect declared fields at compile time to generate a typed property editor |  |
+| [tk-dde641](.tickets/tk-dde641.md) | open | medium | bug | Game input-to-visible tail reaches &#126;65 ms under concurrent load and can miss the 50 ms p95 budget |  |
 
 ## Closed tickets
 
@@ -239,6 +240,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-556bd6](.tickets/tk-556bd6.md) | done | medium | task | Look up text keys in maps and sets |  |
 | [tk-5a6d09](.tickets/tk-5a6d09.md) | done | medium | task | Read stdin and write binary-safe stdout and stderr |  |
 | [tk-62c2b7](.tickets/tk-62c2b7.md) | done | medium | task | Read command-line arguments and return an exit status |  |
+| [tk-64cf92](.tickets/tk-64cf92.md) | done | medium | task | Qualify the Linux language 1.0 release |  |
 | [tk-68832a](.tickets/tk-68832a.md) | done | medium | task | Import named libraries across local projects |  |
 | [tk-7e3303](.tickets/tk-7e3303.md) | done | medium | task | Accept and serve multiple loopback TCP clients |  |
 | [tk-89bcd8](.tickets/tk-89bcd8.md) | cancelled | medium | task | Close the Common Lisp application capability matrix |  |
