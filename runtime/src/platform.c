@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 #include "agentlang_platform.h"
 #include "agentlang_native.h"
+#include "agentlang_resource.h"
 #include "../../providers/event/event.h"
 
 #include <errno.h>
@@ -287,6 +288,33 @@ AL_SERVICE static uint8_t al_arg_byte(al_ctx_t *ctx, size_t i, size_t j)
 }
 
 
+/* ==== Readiness and timers =================================================== */
+
+AL_SERVICE static int64_t al_poll_watch_event(al_ctx_t *ctx, al_handle_t h, uint64_t id)
+{
+    return al_resources_poll_watch(ctx, AL_RESOURCE_EVENT, h, id, POLLIN);
+}
+
+AL_SERVICE static int64_t al_poll_timer(al_ctx_t *ctx, uint64_t id, uint32_t ms)
+{
+    return al_resources_poll_timer(ctx, id, ms, al_clock_now_ns(ctx));
+}
+
+AL_SERVICE static bool al_poll_cancel(al_ctx_t *ctx, uint64_t id)
+{
+    return al_resources_poll_cancel(ctx, id);
+}
+
+AL_SERVICE static int64_t al_poll_next(al_ctx_t *ctx)
+{
+    return al_resources_poll_next(ctx, al_clock_now_ns(ctx));
+}
+
+AL_SERVICE static void al_poll_wait(al_ctx_t *ctx, uint32_t ms)
+{
+    al_resources_poll_wait(ctx, ms, al_clock_now_ns(ctx));
+}
+
 /* ==== Math =================================================================== */
 
 /* floor/ceil on the IEEE representation: bit-exact with C floor/ceil for every
@@ -395,6 +423,20 @@ static const al_platform_import_t imports[] = {
     {"al_event_close", "fn al_event_close(" EVENT_HANDLE ") caps [event] -> bool", "event",
      (al_fnptr_t)al_event_close, "Close an event counter; return false if the handle is stale.",
      PARAMS({"value", EVENT_HANDLE}), "bool", false},
+    {"al_poll_watch_event", "fn al_poll_watch_event(" EVENT_HANDLE ", u64) caps [event] -> i64", "event",
+     (al_fnptr_t)al_poll_watch_event, "Watch an event counter for one readable notification.",
+     PARAMS({"value", EVENT_HANDLE}, {"value", "u64"}), "i64", false},
+    {"al_poll_timer", "fn al_poll_timer(u64, u32) caps [poll] -> i64", "poll",
+     (al_fnptr_t)al_poll_timer, "Register a one-shot monotonic timer.",
+     PARAMS({"value", "u64"}, {"value", "u32"}), "i64", false},
+    {"al_poll_cancel", "fn al_poll_cancel(u64) caps [poll] -> bool", "poll",
+     (al_fnptr_t)al_poll_cancel, "Cancel a pending readiness or timer notification.",
+     PARAMS({"value", "u64"}), "bool", false},
+    {"al_poll_next", "fn al_poll_next() caps [poll] -> i64", "poll",
+     (al_fnptr_t)al_poll_next, "Take the lowest ready identifier without blocking.", NULL, "i64", false},
+    {"al_poll_wait", "fn al_poll_wait(u32) caps [poll] -> void", "poll",
+     (al_fnptr_t)al_poll_wait, "Wait between activations for readiness or a timeout.",
+     PARAMS({"value", "u32"}), "void", false},
     MATH_IMPORT(sqrt, f32, "Return the square root."),
     MATH_IMPORT(floor, f32, "Round down to an integer."),
     MATH_IMPORT(ceil, f32, "Round up to an integer."),
@@ -403,7 +445,7 @@ static const al_platform_import_t imports[] = {
     MATH_IMPORT(ceil, f64, "Round up to an integer."),
 };
 
-static const char *const caps[] = {"args", "clock", "event", "log", "stderr", "stdin", "stdout"};
+static const char *const caps[] = {"args", "clock", "event", "log", "poll", "stderr", "stdin", "stdout"};
 
 const al_platform_import_t *al_platform_imports(size_t *count)
 {
@@ -423,6 +465,7 @@ const char *al_platform_cap_doc(const char *name)
     if (strcmp(name, "clock") == 0) return "Read the monotonic clock.";
     if (strcmp(name, "event") == 0) return "Use nonblocking Linux event counters.";
     if (strcmp(name, "log") == 0) return "Write to the host log sink.";
+    if (strcmp(name, "poll") == 0) return "Wait for bounded readiness and timer notifications.";
     if (strcmp(name, "stderr") == 0) return "Write to the program's standard error.";
     if (strcmp(name, "stdin") == 0) return "Read from the program's standard input.";
     if (strcmp(name, "stdout") == 0) return "Write to the program's standard output.";
