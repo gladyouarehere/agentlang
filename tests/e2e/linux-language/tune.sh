@@ -1,5 +1,8 @@
 #!/bin/sh
 # Compare the fixed application workloads against the pre-tuning reference.
+# Run from the repository root: sh tests/e2e/linux-language/tune.sh
+# The comparison is meaningful only on the recorded reference machine (bench/LINUX-APPLICATIONS.md):
+# elsewhere it skips (exit 77, as tests/e2e/linux-language/run.sh expects), like a missing display.
 set -eu
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 result=$(mktemp)
@@ -16,8 +19,12 @@ with open(sys.argv[2]) as f:
 
 conditions = ("system", "cpu_model", "cpu", "original_affinity", "cc", "rustc", "python", "build")
 mismatch = [key for key in conditions if before["machine"][key] != after["machine"][key]]
-if mismatch or before["dataset"] != after["dataset"] or before["budgets"] != after["budgets"]:
-    raise SystemExit(f"reference is not comparable: machine={mismatch}, dataset/budgets must match")
+if mismatch:
+    print(f"skipped: tune comparison requires the reference machine; differs in {', '.join(mismatch)}",
+          file=sys.stderr)
+    raise SystemExit(77)
+if before["dataset"] != after["dataset"] or before["budgets"] != after["budgets"]:
+    raise SystemExit("reference is not comparable: dataset and budgets must match")
 print(json.dumps({"before": before, "after": after}, sort_keys=True))
 missed = [key for key, passed in after["within_budget"].items() if not passed]
 if missed:
