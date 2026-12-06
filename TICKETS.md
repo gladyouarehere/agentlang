@@ -22,6 +22,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-ffbe81](.tickets/tk-ffbe81.md) | open | medium | task | Package a native library for use from agentlang |  |
 | [tk-3cd2e8](.tickets/tk-3cd2e8.md) | open | medium | idea | Run ordinary project functions during a build and reuse their results in a live program |  |
 | [tk-41e2a7](.tickets/tk-41e2a7.md) | open | medium | idea | Inspect declared fields at compile time to generate a typed property editor |  |
+| [tk-2299cb](.tickets/tk-2299cb.md) | open | medium | bug | linux-language guide.sh fails make test without Xvfb instead of skipping |  |
 
 ## Closed tickets
 
@@ -254,6 +255,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-e8ba97](.tickets/tk-e8ba97.md) | done | medium | task | Grow and iterate typed sequences |  |
 | [tk-fe7c79](.tickets/tk-fe7c79.md) | cancelled | medium | task | Supply exact arithmetic for Lisp workloads |  |
 | [tk-747a5d](.tickets/tk-747a5d.md) | done | medium | bug | apply migration scaffolding does not know payload enums |  |
+| [tk-aaa7c3](.tickets/tk-aaa7c3.md) | done | medium | bug | Runtime incremental build includes event dependency paths from the wrong directory |  |
 | [tk-0355a2](.tickets/tk-0355a2.md) | cancelled | low | idea | Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | cancelled | low | idea | Language: modules, generics &#38; second-class closures |  |
 | [tk-549aab](.tickets/tk-549aab.md) | cancelled | low | idea | Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |
