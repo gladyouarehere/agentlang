@@ -357,7 +357,7 @@ static void shuffled_imports(void) {
     size_t count = 0;
     const al_platform_import_t *registry = al_platform_imports(&count);
     assert(count > 0 && count <= UINT32_MAX);
-    const char *const grants[] = {"args", "clock", "event", "log", "poll", "sound", "stderr", "stdin", "stdout", "tcp"};
+    const char *const grants[] = {"args", "clock", "event", "log", "poll", "sound", "stderr", "stdin", "stdout", "tcp", "window"};
     size_t cap_count;
     const char *const *caps = al_platform_caps(&cap_count);
     assert(cap_count == sizeof grants / sizeof grants[0]);
@@ -401,7 +401,7 @@ static void shuffled_imports(void) {
             const uint32_t i = (uint32_t)((count + (uint32_t)round - k) % count);
             if (!registry[perm[i]].run_once && strncmp(wanted[i].name, "al_event_", 9) != 0 &&
                 strncmp(wanted[i].name, "al_sound_", 9) != 0 && strncmp(wanted[i].name, "al_poll_", 8) != 0 &&
-                strncmp(wanted[i].name, "al_tcp_", 7) != 0)
+                strncmp(wanted[i].name, "al_tcp_", 7) != 0 && strncmp(wanted[i].name, "al_window_", 10) != 0)
                 invoke_resolved(&ctx, i, wanted[i].name, &expected);
         }
         invoke_event_counters(&ctx, wanted, (uint32_t)count);

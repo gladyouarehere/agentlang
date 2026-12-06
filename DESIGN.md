@@ -1215,6 +1215,7 @@ Each compiler crate publishes its codes in a table (code, title, explanation, mi
 | `al_poll_watch_event(Handle<EventCounter>, u64) -> i64` (§10.6.14) | `event` |
 | `al_poll_timer(u64, u32) -> i64`, `al_poll_cancel(u64) -> bool`, `al_poll_next() -> i64`, `al_poll_wait(u32) -> void` (§10.6.14) | `poll` |
 | `al_tcp_*`, `al_poll_watch_tcp_*` (nonblocking IPv4 loopback TCP, §10.6.15) | `tcp` |
+| `al_window_open`, `al_window_next`, `al_window_watch`, `al_window_close` (Linux windows and keyboard input, §10.6.16) | `window` |
 
 **Log delivery.** A log import never calls the external sink on the cell stack: the sink formats and writes (stdio, or a replaceable callback), which has no native stack bound (§7.4, A28). Each call instead appends one record to a fixed 64 KiB staging buffer of the executing cell thread. A record costs 5 bytes plus its payload (the string's bytes, or 8 for a number) and is committed atomically with respect to a trap or a tier-2 landing: an interrupted call leaves no partial record. The host delivers the staged records after **every** guarded activation (`init`, `step`, `migrate`, invariant checks, `destroy`, `eval` / `exec` units), on return, trap, timeout and native signal alike, and before it acts on the outcome (history entry, park, rollback, reply). Then the buffer is empty for the next activation.
 
@@ -1798,6 +1799,18 @@ The `tcp` capability permits listening only on IPv4 loopback and serving accepte
 
 **Admission (§2.3).** Existing host-owned handles, bounded resource/watch tables, `Bytes`, canonical import signatures and checkpoint encoding are reused. No borrow survives an invocation or wait. All network authority and nondeterminism pass through `tcp`, and every operation returns a value or a synchronous error without blocking the cell stack. The echo example and its real-socket test exercise two clients, partial transfers, backpressure, EOF, cleanup and live inspection.
 
+#### 10.6.16 Linux windows and keyboard input (A77)
+
+The separately built `providers/window` process opens visible, resizable SDL2 windows and receives input without calling a display library on the cell stack. Build it with `make -C providers/window` and start `providers/window/build/agentlang-window` before the host. Both use `AGENTLANG_WINDOW_SOCKET`, or `$XDG_RUNTIME_DIR/agentlang-window.sock` if unset. The path must be absolute, fit a Unix socket address and have an owned, private parent; the provider refuses to replace an existing path and checks each peer's uid. The host checks the provider's uid. Each connection owns one window; the provider serves at most 16 windows.
+
+All four imports require `window`. With `H = Handle<Window>`, `al_window_open(u32, u32) -> H` requests a window of the given width and height in `1..=8192`, returning an invalid handle for an invalid size or failed connection. Opening is asynchronous: a valid handle means the request was queued, not that the display accepted it. `al_window_next(H) -> i64` takes one event without blocking; `al_window_watch(H, u64) -> i64` registers the socket for a one-shot readable notification using §10.6.14, and `al_window_close(H) -> bool` closes it. A stale or wrong-kind handle gives `-EBADF` from `next` or `watch`, and false from `close`. `next` returns `-EAGAIN` when empty, `-EPIPE` after disconnection and `-EPROTO` for a malformed packet. Watch IDs, cancellation and waits follow §10.6.14; taking an event itself does not register a wait.
+
+A positive event is `(kind << 48) | (a << 24) | b`; `a` and `b` each occupy 24 bits. Kinds are `1` for key press, `2` for release (`a` is the SDL physical scancode, `b` zero), `3` for resize (`a` width, `b` height in window coordinates), `4` for a window-manager close request (both zero), and `5` for asynchronous display startup failure (`a` is a positive errno, `b` zero). Repeated key-down events are omitted. A close request does not itself close the window: the program decides when to close its handle. Events are ordered per window. If the bounded connection cannot accept an event, it disconnects instead of silently dropping it; after queued events are consumed, `next` reports the disconnect.
+
+Window handles obey §10.6.10: copies alias, committed resources survive live edits, trial opens and closes follow commit or rollback, and restart requires reacquisition. The window and input are external effects; a rollback cannot retract a displayed window or restore consumed events. No window handle contains a native address, and no display wait holds a cell frame. The capability grants window access, not arbitrary native imports. This provider supplies neither drawing nor text input.
+
+**Admission (§2.3).** The existing typed handle and scalar imports add no collector, stored borrow, layout, checkpoint encoding or update point. `window` and `poll` make external effects explicit; operations return a value or an error. Replaying a cell requires recording its observed events, just as readiness observations do.
+
 
 ## 11. Amendment Log (Revision 2)
 
@@ -1881,3 +1894,4 @@ Revision 1 was the initial canon. Revision 2 changed the following. *Verified* m
 | A74 | Admit a separately linked, bounded Linux PCM sound provider and its nonblocking capability imports (§§8.5, 10.6.13). | A live game needs to generate short effects without blocking the cell stack or adding an audio library to the core runtime. |
 | A75 | Admit bounded one-shot readiness watches, monotonic timers and an interruptible wait between cell invocations (§§8.5, 10.6.14). | A Linux server or game must wait for I/O without holding the cell stack or blocking live edits. |
 | A76 | Admit nonblocking IPv4 loopback TCP listeners, streams and readiness watches (§§8.5, 10.6.15). | A live Linux service must handle several clients and backpressure without blocking update points or exposing native descriptors. |
+| A77 | Admit a separately linked SDL2 window provider and nonblocking window/input imports (§§8.5, 10.6.16). | A live game needs a visible window and keyboard events without display-library calls or blocking waits on the cell stack. |

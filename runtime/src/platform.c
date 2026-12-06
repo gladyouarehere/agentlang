@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "../../providers/sound/client.inc"
+#include "../../providers/window/client.inc"
 
 /* Every provider is reachable from cell code. Its native stack use must be
  * boundable from machine code; staged records never call the external sink
@@ -444,6 +445,7 @@ static const al_platform_import_t imports[] = {
      (al_fnptr_t)al_poll_wait, "Wait between activations for readiness or a timeout.",
      PARAMS({"value", "u32"}), "void", false},
 #include "../../providers/sound/imports.inc"
+#include "../../providers/window/imports.inc"
     {"al_tcp_listen", "fn al_tcp_listen(u16) caps [tcp] -> " TCP_LISTENER, "tcp",
      (al_fnptr_t)al_tcp_listen, "Listen on loopback, or return an invalid handle.",
      PARAMS({"value", "u16"}), TCP_LISTENER, false},
@@ -485,7 +487,7 @@ static const al_platform_import_t imports[] = {
     MATH_IMPORT(ceil, f64, "Round up to an integer."),
 };
 
-static const char *const caps[] = {"args", "clock", "event", "log", "poll", "sound", "stderr", "stdin", "stdout", "tcp"};
+static const char *const caps[] = {"args", "clock", "event", "log", "poll", "sound", "stderr", "stdin", "stdout", "tcp", "window"};
 
 const al_platform_import_t *al_platform_imports(size_t *count)
 {
@@ -511,6 +513,7 @@ const char *al_platform_cap_doc(const char *name)
     if (strcmp(name, "stdin") == 0) return "Read from the program's standard input.";
     if (strcmp(name, "stdout") == 0) return "Write to the program's standard output.";
     if (strcmp(name, "tcp") == 0) return "Serve nonblocking TCP connections on IPv4 loopback.";
+    if (strcmp(name, "window") == 0) return "Open Linux windows and receive input events.";
     return NULL;
 }
 
