@@ -9,10 +9,10 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
 | [tk-4aec06](.tickets/tk-4aec06.md) | open | high | bug | bench&#95;host.c does not build after the al&#95;platform&#95;resolve signature change (tk-5a6d09) |  |
+| [tk-5f176c](.tickets/tk-5f176c.md) | open | high | bug | linux-language guide.sh resolves the repository root from the working directory and fails under the e2e runner |  |
 | [tk-64cf92](.tickets/tk-64cf92.md) | open | medium | task | Qualify the Linux language 1.0 release |  |
 | [tk-3cd2e8](.tickets/tk-3cd2e8.md) | open | medium | idea | Run ordinary project functions during a build and reuse their results in a live program |  |
 | [tk-41e2a7](.tickets/tk-41e2a7.md) | open | medium | idea | Inspect declared fields at compile time to generate a typed property editor |  |
-| [tk-7d6a15](.tickets/tk-7d6a15.md) | open | low | bug | providers/sound/build/ is not git-ignored and is left untracked after make test |  |
 
 ## Closed tickets
 
@@ -280,3 +280,4 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-d7f85b](.tickets/tk-d7f85b.md) | done | low | bug | coverage.md cites a renamed al-check diff test |  |
 | [tk-1872a1](.tickets/tk-1872a1.md) | done | low | bug | Flaky ETXTBSY in codegen test compiler&#95;arguments&#95;are&#95;admitted&#95;and&#95;recorded&#95;whatever&#95;carries&#95;them |  |
 | [tk-ea1e5a](.tickets/tk-ea1e5a.md) | done | low | bug | managed&#95;cli test helper races EPIPE when the CLI exits before reading stdin |  |
+| [tk-7d6a15](.tickets/tk-7d6a15.md) | done | low | bug | providers/sound/build/ is not git-ignored and is left untracked after make test |  |
