@@ -88,5 +88,28 @@ al rollback words --mode snapshot --probation-ticks 0
 assert_exit 0
 expect_initial
 e2e_stop words
+
+generic=$E2E_TMP/generic
+mkdir "$generic"
+cat >"$generic/bag.al" <<'AL'
+pub struct Bag { values: Seq<Element> }
+AL
+cat >"$generic/texts.alproj" <<'JSON'
+{"format":"agentlang.project/v3","name":"texts","element_type":"String","sources":["bag.al"]}
+JSON
+cat >"$generic/app.alproj" <<'JSON'
+{"format":"agentlang.project/v2","sources":["app.al"],"libraries":["texts.alproj"]}
+JSON
+cat >"$generic/app.al" <<'AL'
+import texts;
+let mut bag = texts::Bag { values: seq_new() };
+seq_push(inout bag.values, string_from("é"));
+println(in bag.values[0]);
+AL
+"$AGENTLANG" run "$generic/app.alproj" >"$E2E_TMP/generic.out" 2>"$E2E_TMP/generic.err" ||
+    e2e_fail "generic String program failed: $(cat "$E2E_TMP/generic.err")"
+printf 'é\n' >"$E2E_TMP/generic.expected"
+cmp "$E2E_TMP/generic.expected" "$E2E_TMP/generic.out" ||
+    e2e_fail "generic String output differed"
 e2e_assert_clean
-printf '%s\n' 'nested UTF-8 strings: checkpoint, migration and rollback passed'
+printf '%s\n' 'nested UTF-8 strings: checkpoint, migration, rollback and generic specialization passed'
