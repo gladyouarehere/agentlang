@@ -8,21 +8,11 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
-| [tk-544f6c](.tickets/tk-544f6c.md) | open | high | task | Play and change a game while it runs |  |
-| [tk-dd9165](.tickets/tk-dd9165.md) | open | high | task | Change a running HTTP service under traffic |  |
 | [tk-4aec06](.tickets/tk-4aec06.md) | open | high | bug | bench&#95;host.c does not build after the al&#95;platform&#95;resolve signature change (tk-5a6d09) |  |
 | [tk-01c8e4](.tickets/tk-01c8e4.md) | open | medium | task | Remove a measured bottleneck from a 1.0 workload |  |
-| [tk-469599](.tickets/tk-469599.md) | open | medium | task | Launch a child process with arguments and pipes |  |
 | [tk-64cf92](.tickets/tk-64cf92.md) | open | medium | task | Qualify the Linux language 1.0 release |  |
-| [tk-7e3303](.tickets/tk-7e3303.md) | open | medium | task | Accept and serve multiple loopback TCP clients |  |
-| [tk-990623](.tickets/tk-990623.md) | open | medium | task | Ship a word-count tool written in agentlang |  |
-| [tk-b4460c](.tickets/tk-b4460c.md) | open | medium | task | Draw frames and retain the window across a patch |  |
-| [tk-e643da](.tickets/tk-e643da.md) | open | medium | task | Use files and directories from a Linux program |  |
-| [tk-ee86bc](.tickets/tk-ee86bc.md) | open | medium | task | Open a Linux window and receive keyboard input |  |
-| [tk-ffbe81](.tickets/tk-ffbe81.md) | open | medium | task | Package a native library for use from agentlang |  |
 | [tk-3cd2e8](.tickets/tk-3cd2e8.md) | open | medium | idea | Run ordinary project functions during a build and reuse their results in a live program |  |
 | [tk-41e2a7](.tickets/tk-41e2a7.md) | open | medium | idea | Inspect declared fields at compile time to generate a typed property editor |  |
-| [tk-2299cb](.tickets/tk-2299cb.md) | open | medium | bug | linux-language guide.sh fails make test without Xvfb instead of skipping |  |
 
 ## Closed tickets
 
@@ -150,11 +140,14 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-80a49a](.tickets/tk-80a49a.md) | done | high | bug | Unclean cold-restart gate never cuts after an acknowledged operator approval |  |
 | [tk-0d4ad9](.tickets/tk-0d4ad9.md) | done | high | task | Edit a running program in a local interactive session |  |
 | [tk-18cbf9](.tickets/tk-18cbf9.md) | done | high | task | Store, build and search UTF-8 strings |  |
+| [tk-544f6c](.tickets/tk-544f6c.md) | done | high | task | Play and change a game while it runs |  |
 | [tk-6c8180](.tickets/tk-6c8180.md) | done | high | task | Store and grow a byte buffer in live state |  |
 | [tk-d9d7e5](.tickets/tk-d9d7e5.md) | done | high | task | Carry data in enum variants and match exhaustively |  |
+| [tk-dd9165](.tickets/tk-dd9165.md) | done | high | task | Change a running HTTP service under traffic |  |
 | [tk-e51804](.tickets/tk-e51804.md) | done | high | task | Install and uninstall the Linux toolchain locally |  |
 | [tk-f7efe2](.tickets/tk-f7efe2.md) | done | high | bug | Host stack qualification fails with the current glibc build, so the bench latency phase cannot run |  |
 | [tk-73f187](.tickets/tk-73f187.md) | done | high | bug | Link the event provider into compiler and benchmark test hosts |  |
+| [tk-2369c6](.tickets/tk-2369c6.md) | done | high | task | Restore short PCM playback after an idle stream |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
@@ -239,23 +232,31 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-238334](.tickets/tk-238334.md) | done | medium | task | Reuse typed algorithms and collection definitions |  |
 | [tk-29800d](.tickets/tk-29800d.md) | cancelled | medium | task | Implement symbolic list and tree processing |  |
 | [tk-44a000](.tickets/tk-44a000.md) | done | medium | task | Publish a Linux guide from install to live edits |  |
+| [tk-469599](.tickets/tk-469599.md) | done | medium | task | Launch a child process with arguments and pipes |  |
 | [tk-46b6af](.tickets/tk-46b6af.md) | done | medium | task | Locate and correct a source error from the terminal |  |
 | [tk-4efdc1](.tickets/tk-4efdc1.md) | done | medium | task | Pass callable values with owned captured data |  |
 | [tk-556bd6](.tickets/tk-556bd6.md) | done | medium | task | Look up text keys in maps and sets |  |
 | [tk-5a6d09](.tickets/tk-5a6d09.md) | done | medium | task | Read stdin and write binary-safe stdout and stderr |  |
 | [tk-62c2b7](.tickets/tk-62c2b7.md) | done | medium | task | Read command-line arguments and return an exit status |  |
 | [tk-68832a](.tickets/tk-68832a.md) | done | medium | task | Import named libraries across local projects |  |
+| [tk-7e3303](.tickets/tk-7e3303.md) | done | medium | task | Accept and serve multiple loopback TCP clients |  |
 | [tk-89bcd8](.tickets/tk-89bcd8.md) | cancelled | medium | task | Close the Common Lisp application capability matrix |  |
 | [tk-9638dc](.tickets/tk-9638dc.md) | done | medium | task | Keep typed Linux resources across live edits |  |
+| [tk-990623](.tickets/tk-990623.md) | done | medium | task | Ship a word-count tool written in agentlang |  |
 | [tk-99f5df](.tickets/tk-99f5df.md) | done | medium | task | Build a reusable local package and distribute an application |  |
 | [tk-a357be](.tickets/tk-a357be.md) | done | medium | task | Play short PCM effects on Linux |  |
 | [tk-ae7737](.tickets/tk-ae7737.md) | cancelled | medium | task | Establish an executable Common Lisp comparison corpus |  |
+| [tk-b4460c](.tickets/tk-b4460c.md) | done | medium | task | Draw frames and retain the window across a patch |  |
 | [tk-daf635](.tickets/tk-daf635.md) | cancelled | medium | task | Support extensible generic dispatch in live programs |  |
 | [tk-df4f0f](.tickets/tk-df4f0f.md) | done | medium | task | Generate checked command registrations from one definition |  |
+| [tk-e643da](.tickets/tk-e643da.md) | done | medium | task | Use files and directories from a Linux program |  |
 | [tk-e8ba97](.tickets/tk-e8ba97.md) | done | medium | task | Grow and iterate typed sequences |  |
+| [tk-ee86bc](.tickets/tk-ee86bc.md) | done | medium | task | Open a Linux window and receive keyboard input |  |
 | [tk-fe7c79](.tickets/tk-fe7c79.md) | cancelled | medium | task | Supply exact arithmetic for Lisp workloads |  |
+| [tk-ffbe81](.tickets/tk-ffbe81.md) | done | medium | task | Package a native library for use from agentlang |  |
 | [tk-747a5d](.tickets/tk-747a5d.md) | done | medium | bug | apply migration scaffolding does not know payload enums |  |
 | [tk-aaa7c3](.tickets/tk-aaa7c3.md) | done | medium | bug | Runtime incremental build includes event dependency paths from the wrong directory |  |
+| [tk-2299cb](.tickets/tk-2299cb.md) | done | medium | bug | linux-language guide.sh fails make test without Xvfb instead of skipping |  |
 | [tk-0355a2](.tickets/tk-0355a2.md) | cancelled | low | idea | Content-addressed object cache for incremental patch builds |  |
 | [tk-19b2b0](.tickets/tk-19b2b0.md) | cancelled | low | idea | Language: modules, generics &#38; second-class closures |  |
 | [tk-549aab](.tickets/tk-549aab.md) | cancelled | low | idea | Multi-cell systems: interfaces, in-state mailboxes &#38; atomic patch sets |  |
