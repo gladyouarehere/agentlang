@@ -12,8 +12,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-dd9165](.tickets/tk-dd9165.md) | open | high | task | Change a running HTTP service under traffic |  |
 | [tk-4aec06](.tickets/tk-4aec06.md) | open | high | bug | bench&#95;host.c does not build after the al&#95;platform&#95;resolve signature change (tk-5a6d09) |  |
 | [tk-01c8e4](.tickets/tk-01c8e4.md) | open | medium | task | Remove a measured bottleneck from a 1.0 workload |  |
-| [tk-11ee88](.tickets/tk-11ee88.md) | open | medium | task | Measure the speed of real Linux applications |  |
-| [tk-44a000](.tickets/tk-44a000.md) | open | medium | task | Publish a Linux guide from install to live edits |  |
 | [tk-469599](.tickets/tk-469599.md) | open | medium | task | Launch a child process with arguments and pipes |  |
 | [tk-64cf92](.tickets/tk-64cf92.md) | open | medium | task | Qualify the Linux language 1.0 release |  |
 | [tk-7e3303](.tickets/tk-7e3303.md) | open | medium | task | Accept and serve multiple loopback TCP clients |  |
@@ -235,9 +233,11 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-dced2b](.tickets/tk-dced2b.md) | done | medium | task | Prove a checkpointed live edit survives an orderly guest shutdown and cold boot |  |
 | [tk-037869](.tickets/tk-037869.md) | done | medium | task | Recover interactively from a domain error |  |
 | [tk-0da902](.tickets/tk-0da902.md) | done | medium | task | Wait for Linux I/O between cell invocations |  |
+| [tk-11ee88](.tickets/tk-11ee88.md) | done | medium | task | Measure the speed of real Linux applications |  |
 | [tk-2221a1](.tickets/tk-2221a1.md) | done | medium | task | Parse and serve a bounded HTTP request in agentlang |  |
 | [tk-238334](.tickets/tk-238334.md) | done | medium | task | Reuse typed algorithms and collection definitions |  |
 | [tk-29800d](.tickets/tk-29800d.md) | cancelled | medium | task | Implement symbolic list and tree processing |  |
+| [tk-44a000](.tickets/tk-44a000.md) | done | medium | task | Publish a Linux guide from install to live edits |  |
 | [tk-46b6af](.tickets/tk-46b6af.md) | done | medium | task | Locate and correct a source error from the terminal |  |
 | [tk-4efdc1](.tickets/tk-4efdc1.md) | done | medium | task | Pass callable values with owned captured data |  |
 | [tk-556bd6](.tickets/tk-556bd6.md) | done | medium | task | Look up text keys in maps and sets |  |
