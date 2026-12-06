@@ -34,6 +34,10 @@ ticket (see RESULTS.md).
 
 **Project authoring.** Run `cargo build --manifest-path compiler/Cargo.toml --release --locked -p al-cli --bin agentlang`, then `python3 -B bench/project_authoring.py` (or set `AGENTLANG` to that binary). It times fresh CLI processes over warm files: `check` of one file vs. its three-member project, `pack`, offline `diff` of the documented FIFO edit, and a native project `build` into a private output directory. One warm-up and 21 measured samples per case, rotating order, monotonic wall time through stdout receipt; oracle checks are outside the timed interval. No daemon, live patch, latency threshold or claim about other machines.
 
+**Linux applications.** The [application workloads and release targets](LINUX-APPLICATIONS.md)
+measure the game, HTTP server, CLI startup, word count and a live handler edit. Run
+`sh tests/e2e/linux-language/perf.sh` to print the checked measurements.
+
 `bench/programs/state.al.tmpl` is the shared sized state: `{{N}}` arena elements of 32 bytes,
 instantiated with N = 32 / 32768 / 3276800 for nominal 1 KiB / 1 MiB / 100 MiB, and an O(1)
 `step` that records the longest gap between two ticks through the `clock` capability.
