@@ -824,3 +824,28 @@ fn counter.step(inout s: State, dt: f64) -> void { s.ticks += 1; work(inout s); 
         assert_eq!(value["saved"]["items"][0]["value"], ticks, "{value}");
     }
 }
+
+#[test]
+fn discarded_sequence_element_and_its_owned_children_are_freed() {
+    let ir = program(r#"
+        struct State { ticks: u8 }
+        cell c { state: State; }
+        fn c.init() -> State { return State { ticks: 0 }; }
+        fn c.step(inout s: State, dt: f64) -> void {
+            let mut rows: Seq<Seq<Bytes>> = seq_new();
+            let mut row: Seq<Bytes> = seq_new();
+            let mut data = bytes_new();
+            bytes_push(inout data, 42u8);
+            seq_push(inout row, move data);
+            seq_push(inout rows, move row);
+            seq_remove(inout rows, 0);
+            s.ticks += 1;
+        }
+    "#);
+    let dir = TempDir::new("seq-drop");
+    let bundle = build(&ir, dir.path(), compilers()[0], "-O2", &[]).unwrap();
+    let run = run_cell(&bundle.binary, false, &["--ticks".into(), "1".into()]);
+    assert_eq!(run.json["status"], "running", "{}\n{}", run.json, run.stderr);
+    assert_eq!(run.json["state"]["ticks"], 1);
+    assert_eq!(run.json["domain_blocks"], 1, "only the root state should remain: {}", run.json);
+}

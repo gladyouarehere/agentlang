@@ -599,7 +599,7 @@ impl<'s> Parser<'s> {
                 K::Str => { self.bump(); TypeKind::Str }
                 K::Bytes => { self.bump(); TypeKind::Bytes }
                 K::Ident(_) => TypeKind::Named(self.named_type()?),
-                K::Arena | K::Handle | K::Option | K::LBracket => {
+                K::Arena | K::Seq | K::Handle | K::Option | K::LBracket => {
                     let ctor = self.bump();
                     if ctor != K::LBracket { self.expect(K::Lt, "<")?; }
                     wrappers.push((start, ctor));
@@ -634,7 +634,7 @@ impl<'s> Parser<'s> {
                 TypeKind::Array(ty, size)
             } else {
                 self.close_angle()?;
-                match ctor { K::Arena => TypeKind::Arena(ty), K::Handle => TypeKind::Handle(ty), _ => TypeKind::Option(ty) }
+                match ctor { K::Arena => TypeKind::Arena(ty), K::Seq => TypeKind::Seq(ty), K::Handle => TypeKind::Handle(ty), _ => TypeKind::Option(ty) }
             };
             ty = Box::new(Node::new(kind, start.through(&self.last)));
             ty.focus = focus;

@@ -42,6 +42,7 @@ typedef struct {
 static const char *const api_services[] = {
     "trap", "safepoint", "arena_init", "arena_destroy", "arena_alloc", "arena_free", "arena_clone_shape",
     "bytes_grow", "bytes_destroy", "bytes_clone",
+    "seq_append", "seq_remove",
 };
 static const char *const native_services[] = {"memcpy", "memmove", "memset", "memcmp", "__stack_chk_fail"};
 static const char *const dispatch_services[] = {"dispatch", "dispatch_trap"};

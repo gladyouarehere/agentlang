@@ -85,7 +85,7 @@ pub fn check_modules(ir: &ProgramIr) -> Vec<Diagnostic> {
 fn named_types<'a>(ty: &'a Type, f: &mut impl FnMut(&'a str, &'a Span)) {
     match &ty.kind {
         TypeKind::Named(named) => f(&named.name, &ty.span),
-        TypeKind::Array(inner, _) | TypeKind::Arena(inner) | TypeKind::Handle(inner) | TypeKind::Option(inner) => named_types(inner, f),
+        TypeKind::Array(inner, _) | TypeKind::Arena(inner) | TypeKind::Seq(inner) | TypeKind::Handle(inner) | TypeKind::Option(inner) => named_types(inner, f),
         TypeKind::Primitive(_) | TypeKind::Str | TypeKind::Bytes => {}
     }
 }

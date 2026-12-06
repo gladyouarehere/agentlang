@@ -189,6 +189,7 @@ static void dump_tables(const al_cell_descriptor_t *d)
         [AL_K_U64] = "u64", [AL_K_USIZE] = "usize", [AL_K_F32] = "f32", [AL_K_F64] = "f64",
         [AL_K_ENUM] = "enum", [AL_K_STRUCT] = "struct", [AL_K_ARRAY] = "array",
         [AL_K_OPTION] = "option", [AL_K_HANDLE] = "handle", [AL_K_ARENA] = "arena",
+        [AL_K_SEQ] = "seq",
     };
     assert(!d->base_ir_hash && !d->migrate_from_hash && !d->migrate);
     puts(d->manifest_json);
@@ -213,7 +214,7 @@ static void dump_tables(const al_cell_descriptor_t *d)
             for (uint32_t j = 0; j < t->count; j++) puts(t->variants[j]);
         }
         if (t->kind == AL_K_ARRAY || t->kind == AL_K_OPTION || t->kind == AL_K_HANDLE ||
-            t->kind == AL_K_ARENA) printf("elem %u\n", t->elem);
+            t->kind == AL_K_ARENA || t->kind == AL_K_SEQ) printf("elem %u\n", t->elem);
         if (t->kind == AL_K_OPTION) printf("payload %u\n", t->payload_offset);
         if (t->kind == AL_K_ARRAY) printf("length %u\n", t->count);
     }

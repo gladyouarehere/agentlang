@@ -724,7 +724,7 @@ static void payload_enums(void)
         assert(why && !strcmp(why, reason) && index == (at)); \
     } while (0)
     BAD_TYPES(bad[PE_U32].kind = 0, "unknown type kind", PE_U32);
-    BAD_TYPES(bad[PE_U32].kind = AL_K_PAYLOAD_ENUM + 1, "unknown type kind", PE_U32);
+    BAD_TYPES(bad[PE_U32].kind = AL_K_SEQ + 1, "unknown type kind", PE_U32);
     BAD_TYPES(vf[1].type = PE_N, "payload enum variant has an unknown payload type", PE_JOBS);
     BAD_TYPES(bad[PE_JOBS].count = 0, "payload enum has no variant table", PE_JOBS);
     BAD_TYPES(bad[PE_JOBS].variants = NULL, "payload enum has no variant table", PE_JOBS);
@@ -748,11 +748,84 @@ static void payload_enums(void)
     al_domain_destroy(d);
 }
 
+typedef struct { al_seq_t items; } seq_root;
+enum { SQ_BYTES, SQ_ITEMS, SQ_ROOT, SQ_N };
+static const al_field_desc_t seq_fields[] = { FIELD(seq_root, items, SQ_ITEMS) };
+static const al_type_desc_t seq_types[SQ_N] = {
+    [SQ_BYTES] = {.kind=AL_K_BYTES, .size=sizeof(al_bytes_t), .align=_Alignof(al_bytes_t)},
+    [SQ_ITEMS] = {.kind=AL_K_SEQ, .size=sizeof(al_seq_t), .align=_Alignof(al_seq_t), .elem=SQ_BYTES},
+    [SQ_ROOT] = {.kind=AL_K_STRUCT, .size=sizeof(seq_root), .align=_Alignof(seq_root),
+                .count=1, .fields=seq_fields},
+};
+
+static bool keep_seq_storage(const al_bytes_t *buffer, void *domain)
+{
+    al_domain_keep_block(domain, buffer->data, true);
+    return true;
+}
+
+static void sequences(void)
+{
+    uint32_t type;
+    assert(!al_reflect_types_problem(seq_types, SQ_N, &type));
+    al_type_desc_t bad[SQ_N];
+    memcpy(bad, seq_types, sizeof(bad));
+    bad[SQ_ITEMS].elem = SQ_N;
+    assert(al_reflect_types_problem(bad, SQ_N, &type) && type == SQ_ITEMS);
+    bad[SQ_ITEMS].elem = SQ_ROOT;
+    const char *why = al_reflect_types_problem(bad, SQ_N, &type);
+    assert(why && !strcmp(why, "cyclic type layout"));
+    bad[SQ_ITEMS].elem = SQ_BYTES;
+    bad[SQ_BYTES] = (al_type_desc_t){.kind=AL_K_HANDLE, .size=sizeof(al_handle_t),
+                                     .align=_Alignof(al_handle_t), .is_copy=1, .elem=SQ_ROOT};
+    assert(!al_reflect_types_problem(bad, SQ_N, &type)); /* Referent is not a layout edge. */
+    bad[SQ_ITEMS].is_copy = 1;
+    assert(al_reflect_types_problem(bad, SQ_N, &type) && type == SQ_ITEMS);
+
+    al_domain_t *d = al_domain_create(0), *c = al_domain_create(0);
+    assert(d && c);
+    seq_root src = {0}, copy;
+    for (uint8_t v = 1; v <= 3; v++) {
+        al_bytes_t *slot = al_seq_append_in(d, &src.items, sizeof(*slot));
+        assert(slot && al_bytes_reserve_exact_in(d, slot, 1));
+        slot->len = 1;
+        slot->data[0] = v;
+    }
+    const al_reflect_options_t page_opts = {.offset=1, .limit=1, .depth=SIZE_MAX};
+    al_reflect_page_t page = dump(seq_types, SQ_ROOT, &src, &page_opts,
+                                 "{\"items\":[{\"len\":1,\"hex\":\"02\"}]}");
+    assert(page.truncated && page.has_total && page.total == 3);
+    const void *value;
+    al_path_error_t e;
+    assert(al_reflect_resolve(seq_types, SQ_N, SQ_ROOT, &src, "items[2]", &type, &value, &e));
+    assert(type == SQ_BYTES && ((const al_bytes_t *)value)->data[0] == 3);
+    assert(!al_reflect_resolve(seq_types, SQ_N, SQ_ROOT, &src, "items[3]", &type, &value, &e));
+    assert(e.bound == 3 && !strcmp(e.reason, "sequence index out of range"));
+    seq_root corrupt = src;
+    corrupt.items.len = corrupt.items.cap + 1;
+    assert(!al_reflect_validate(seq_types, SQ_ROOT, &corrupt, &why));
+    corrupt = src;
+    ++corrupt.items.data;
+    assert(!al_reflect_validate(seq_types, SQ_ROOT, &corrupt, &why));
+
+    assert(al_reflect_clone(seq_types, SQ_ROOT, &src, &copy, c));
+    assert(copy.items.data != src.items.data && copy.items.cap == 3);
+    ((al_bytes_t *)copy.items.data)[0].data[0] = 9;
+    al_domain_destroy(c);
+    al_bytes_t removed;
+    assert(al_seq_remove_in(&src.items, 1, sizeof(removed), &removed) && removed.data[0] == 2);
+    assert(al_reflect_walk_owned(seq_types, SQ_ROOT, &src, NULL, keep_seq_storage, d));
+    assert(al_domain_release_unkept(d) == 1 && al_domain_count(d) == 3);
+    dump(seq_types, SQ_ROOT, &src, NULL, "{\"items\":[{\"len\":1,\"hex\":\"01\"},{\"len\":1,\"hex\":\"03\"}]}");
+    al_domain_destroy(d);
+}
+
 int main(void)
 {
     nested_options();
     primitives();
     payload_enums();
+    sequences();
     state s = {0}, copy;
     al_domain_t *d = al_domain_create(0), *d2 = al_domain_create(0);
     assert(d && d2);

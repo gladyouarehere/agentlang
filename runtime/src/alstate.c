@@ -260,6 +260,15 @@ static bool value_size(const al_type_desc_t *types, uint32_t type, const unsigne
         memcpy(&b, p, sizeof(b));
         return add_size(total, 4) && add_size(total, b.len);
     }
+    case AL_K_SEQ: {
+        const al_seq_t *s = (const al_seq_t *)p;
+        size_t size = types[t->elem].size;
+        if (!add_size(total, 4)) return false;
+        for (uint32_t i = 0; i < s->len; i++) {
+            if (!value_size(types, t->elem, s->data + (size_t)i * size, total)) return false;
+        }
+        return true;
+    }
     default:
         return false;
     }
@@ -374,6 +383,14 @@ static void enc_value(encoder *e, const al_type_desc_t *types, uint32_t type,
         memcpy(&b, p, sizeof(b));
         enc_le(e, b.len, 4);
         if (b.len) enc_put(e, b.data, b.len);
+        break;
+    }
+    case AL_K_SEQ: {
+        const al_seq_t *s = (const al_seq_t *)p;
+        size_t size = types[t->elem].size;
+        enc_le(e, s->len, 4);
+        for (uint32_t i = 0; i < s->len; i++)
+            enc_value(e, types, t->elem, s->data + (size_t)i * size);
         break;
     }
     default:
@@ -582,6 +599,49 @@ static bool dec_bytes(decoder *d, unsigned char *p)
     return true;
 }
 
+/* Lower bound on wire size, independent of in-memory padding and active variants. */
+static uint64_t min_wire_size(const al_type_desc_t *types, uint32_t type)
+{
+    const al_type_desc_t *t = &types[type];
+    unsigned width = scalar_width(t->kind);
+    if (width) return width;
+    switch (t->kind) {
+    case AL_K_STRUCT: {
+        uint64_t n = 0;
+        for (uint32_t i = 0; i < t->count; i++) {
+            if (!add_size(&n, min_wire_size(types, t->fields[i].type))) return UINT64_MAX;
+        }
+        return n;
+    }
+    case AL_K_ARRAY: {
+        uint64_t n = min_wire_size(types, t->elem);
+        return t->count && n > UINT64_MAX / t->count ? UINT64_MAX : n * t->count;
+    }
+    case AL_K_SEQ: case AL_K_BYTES: case AL_K_PAYLOAD_ENUM: return 4;
+    case AL_K_ARENA: return 8;
+    default: return 1; /* Option tag */
+    }
+}
+
+static bool dec_seq(decoder *d, const al_type_desc_t *t, unsigned char *p)
+{
+    uint32_t len;
+    if (!dec_u32(d, &len, "truncated sequence length")) return false;
+    al_seq_t s = {.len = len, .cap = len};
+    if (len) {
+        if (min_wire_size(d->types, t->elem) > (d->end - d->pos) / len)
+            return dec_invalid(d, "sequence length exceeds the payload");
+        const al_type_desc_t *elem = &d->types[t->elem];
+        s.data = dec_alloc(d, (size_t)len * elem->size, elem->align);
+        if (!s.data) return false;
+        for (uint32_t i = 0; i < len; i++) {
+            if (!dec_value(d, t->elem, s.data + (size_t)i * elem->size)) return false;
+        }
+    }
+    memcpy(p, &s, sizeof(s));
+    return true;
+}
+
 static bool dec_value(decoder *d, uint32_t type, unsigned char *p)
 {
     const al_type_desc_t *t = &d->types[type];
@@ -635,6 +695,8 @@ static bool dec_value(decoder *d, uint32_t type, unsigned char *p)
         return dec_arena(d, t, p);
     case AL_K_BYTES:
         return dec_bytes(d, p);
+    case AL_K_SEQ:
+        return dec_seq(d, t, p);
     default: {
         unsigned width = scalar_width(t->kind);
         if (!width) return dec_invalid(d, "type table has an unknown kind");

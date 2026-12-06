@@ -367,6 +367,44 @@ static void test_alstate(void)
     al_domain_destroy(d);
 }
 
+static void test_seq_growth(void)
+{
+    typedef struct { _Alignas(64) uint64_t id; } item;
+    al_domain_t *d = al_domain_create(16 * sizeof(item));
+    CHECK(d != NULL);
+    if (!d) return;
+    al_seq_t s = {0};
+    for (size_t i = 0; i < 16; i++) {
+        item *slot = al_seq_append_in(d, &s, sizeof(item));
+        CHECK(slot && (uintptr_t)slot % _Alignof(item) == 0);
+        if (!slot) goto done;
+        slot->id = i;
+    }
+    uint8_t *data = s.data;
+    CHECK(!al_seq_append_in(d, &s, sizeof(item)));
+    CHECK(s.data == data && s.len == 16 && s.cap == 16);
+    CHECK(al_domain_bytes(d) == 16 * sizeof(item) && al_domain_count(d) == 1);
+    for (size_t i = 0; i < 16; i++) CHECK(((item *)s.data)[i].id == i);
+
+    CHECK(al_domain_set_quota(d, 64 * sizeof(item)));
+    /* Cross a page boundary so growth has to allocate a new block. */
+    for (size_t i = 16; i < 33; i++) {
+        item *slot = al_seq_append_in(d, &s, sizeof(item));
+        CHECK(slot && (uintptr_t)slot % _Alignof(item) == 0);
+        if (!slot) goto done;
+        slot->id = i;
+    }
+    CHECK(al_domain_bytes(d) == 64 * sizeof(item) && al_domain_count(d) == 1);
+    item removed = {.id = UINT64_MAX};
+    CHECK(!al_seq_remove_in(&s, SIZE_MAX, sizeof(item), &removed) && removed.id == UINT64_MAX);
+    CHECK(al_seq_remove_in(&s, 2, sizeof(item), &removed) && removed.id == 2 && s.len == 32);
+    for (size_t i = 0; i < 32; i++) CHECK(((item *)s.data)[i].id == i + (i >= 2));
+    al_bytes_destroy_in(d, &s);
+    CHECK(al_domain_count(d) == 0 && al_domain_bytes(d) == 0 && s.data == NULL);
+done:
+    al_domain_destroy(d);
+}
+
 int main(void)
 {
     test_growth();
@@ -376,6 +414,7 @@ int main(void)
     test_reflect();
     test_walk();
     test_alstate();
+    test_seq_growth();
     if (failures) fprintf(stderr, "test_bytes: %d failures\n", failures);
     return failures != 0;
 }

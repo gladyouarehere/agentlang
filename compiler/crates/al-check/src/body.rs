@@ -24,16 +24,17 @@ pub(crate) const BUILTINS: &[&str] = &[
     "arena_new", "arena_alloc", "arena_free", "arena_contains", "arena_get", "arena_len", "is_some", "is_none",
     "unwrap", "unwrap_or", "wrapping_add", "wrapping_sub", "wrapping_mul", "swap", "println",
     "bytes_new", "bytes_push", "bytes_len", "bytes_get", "bytes_set", "bytes_clear",
+    "seq_new", "seq_push", "seq_len", "seq_get", "seq_remove",
     "arg_count", "arg", "exit",
 ];
 
 fn builtin_modes(name: &str) -> &'static [Mode] {
     use Mode::*;
     match name {
-        "arena_new" => &[],
-        "arena_alloc" | "arena_free" => &[InOut, Value],
-        "arena_contains" | "arena_get" => &[In, Value],
-        "arena_len" | "bytes_len" => &[In],
+        "arena_new" | "seq_new" => &[],
+        "arena_alloc" | "arena_free" | "seq_push" | "seq_remove" => &[InOut, Value],
+        "arena_contains" | "arena_get" | "seq_get" => &[In, Value],
+        "arena_len" | "bytes_len" | "seq_len" => &[In],
         "bytes_new" | "arg_count" => &[],
         "arg" | "exit" => &[Value],
         "bytes_push" => &[InOut, Value],
@@ -239,7 +240,7 @@ impl<'a> Body<'a> {
             (Ty::Named { name: other, old: None }, Ty::Named { name, old: Some(hash) }) =>
                 name == other && self.model.types.get(name).is_some_and(|t| t.type_hash == *hash),
             (Ty::Array(x, n), Ty::Array(y, m)) => n == m && self.same_type(x, y),
-            (Ty::Arena(x), Ty::Arena(y)) | (Ty::Option(x), Ty::Option(y)) => self.same_type(x, y),
+            (Ty::Arena(x), Ty::Arena(y)) | (Ty::Seq(x), Ty::Seq(y)) | (Ty::Option(x), Ty::Option(y)) => self.same_type(x, y),
             (Ty::Handle(x), Ty::Handle(y)) => x.own_spelling() == y.own_spelling(),
             _ => false,
         }
@@ -808,6 +809,7 @@ impl<'a> Body<'a> {
                 }
             }
             TypeKind::Arena(t) => Ty::Arena(Box::new(elem(self, t, "E_ARENA_ELEM_NOT_COPY", "Arena"))),
+            TypeKind::Seq(t) => Ty::Seq(Box::new(self.written(t))),
             TypeKind::Option(t) => Ty::Option(Box::new(elem(self, t, "E_OPTION_ELEM_NOT_COPY", "Option"))),
             TypeKind::Handle(t) => Ty::Handle(Box::new(self.written(t))),
             TypeKind::Bytes => Ty::Bytes,
@@ -1381,7 +1383,7 @@ impl<'a> Body<'a> {
                     .unwrap_or(Ty::Error),
                 _ => Ty::Error,
             },
-            ExprKind::Index(base, _) => match self.peek(base) { Ty::Array(t, _) | Ty::Arena(t) => *t, _ => Ty::Error },
+            ExprKind::Index(base, _) => match self.peek(base) { Ty::Array(t, _) | Ty::Arena(t) | Ty::Seq(t) => *t, _ => Ty::Error },
             _ => Ty::Error,
         }
     }
@@ -1469,12 +1471,12 @@ impl<'a> Body<'a> {
             ExprKind::Index(base, index) => {
                 let Place { ty: base_ty, mut path } = self.place(base, access);
                 let (elem, wanted) = match &base_ty {
-                    Ty::Array(t, _) => ((**t).clone(), Some(Ty::USIZE)),
+                    Ty::Array(t, _) | Ty::Seq(t) => ((**t).clone(), Some(Ty::USIZE)),
                     Ty::Arena(t) => ((**t).clone(), Some(Ty::Handle(t.clone()))),
                     Ty::Error => (Ty::Error, None),
                     other => {
-                        self.report("E_TYPE_MISMATCH", &base.span, format!("Only arrays and arenas can be indexed, found {}", other.spelling()),
-                            json!({"expected": "an array or arena", "found": other.spelling()}));
+                        self.report("E_TYPE_MISMATCH", &base.span, format!("Only arrays, arenas and sequences can be indexed, found {}", other.spelling()),
+                            json!({"expected": "an array, arena or sequence", "found": other.spelling()}));
                         (Ty::Error, None)
                     }
                 };
@@ -1683,17 +1685,19 @@ impl<'a> Body<'a> {
             Ty::Error
         };
         match name {
-            "arena_new" => match expected {
-                Some(t @ Ty::Arena(_)) => t.clone(),
+            "arena_new" | "seq_new" => match expected {
+                Some(t @ Ty::Arena(_)) if name == "arena_new" => t.clone(),
+                Some(t @ Ty::Seq(_)) if name == "seq_new" => t.clone(),
                 Some(t) if t.is_error() => Ty::Error,
                 Some(t) => {
-                    self.report("E_TYPE_MISMATCH", &e.span, format!("Expected {}, found an arena", t.spelling()),
-                        json!({"expected": t.spelling(), "found": "Arena<_>"}));
+                    let (what, found) = if name == "arena_new" { ("an arena", "Arena<_>") } else { ("a sequence", "Seq<_>") };
+                    self.report("E_TYPE_MISMATCH", &e.span, format!("Expected {}, found {what}", t.spelling()),
+                        json!({"expected": t.spelling(), "found": found}));
                     Ty::Error
                 }
                 None => {
-                    self.report("E_TYPE_ANNOTATION_NEEDED", &e.span, "The element type of arena_new() is not known here",
-                        json!({"expression": "arena_new()"}));
+                    self.report("E_TYPE_ANNOTATION_NEEDED", &e.span, format!("The element type of {name}() is not known here"),
+                        json!({"expression": format!("{name}()")}));
                     Ty::Error
                 }
             },
@@ -1705,6 +1709,20 @@ impl<'a> Body<'a> {
                     _ => Ty::BOOL,
                 },
                 _ => need(self, 0, "an arena"),
+            },
+            "seq_push" | "seq_len" | "seq_get" | "seq_remove" => match &tys[0] {
+                Ty::Seq(t) if !t.is_error() => match name {
+                    "seq_push" => Ty::Void,
+                    "seq_len" => Ty::USIZE,
+                    "seq_get" if !self.is_copy(t) => {
+                        self.report("E_PARTIAL_MOVE", &e.span,
+                            format!("seq_get cannot copy an owned {} element; use seq_remove to transfer it", t.spelling()),
+                            json!({"place": fmt_expr(&args[0].value), "type": t.spelling()}));
+                        Ty::Error
+                    }
+                    _ => (**t).clone(),
+                },
+                _ => need(self, 0, "a sequence"),
             },
             "bytes_new" => self.inferred(Ty::Bytes, &e.span),
             "arg_count" => Ty::USIZE,
@@ -1746,6 +1764,8 @@ fn builtin_expected(name: &str, i: usize, tys: &[Ty], expected: Option<&Ty>) -> 
         ("swap", 1) => Some(tys[0].clone()).filter(|t| !t.is_error()),
         ("bytes_push", 1) | ("bytes_set", 2) => Some(Ty::Prim(Primitive::U8)),
         ("bytes_get" | "bytes_set", 1) => Some(Ty::USIZE),
+        ("seq_push", 1) => if let Ty::Seq(t) = &tys[0] { Some((**t).clone()) } else { None },
+        ("seq_get" | "seq_remove", 1) => Some(Ty::USIZE),
         ("println", 0) => Some(Ty::Str),
         ("arg", 0) => Some(Ty::USIZE),
         ("exit", 0) => Some(Ty::Prim(Primitive::U8)),

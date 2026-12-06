@@ -21,6 +21,7 @@ pub fn type_name(ty: &Type) -> String {
             format!("[{}; {length}]", type_name(t))
         }
         TypeKind::Arena(t) => format!("Arena<{}>", type_name(t)),
+        TypeKind::Seq(t) => format!("Seq<{}>", type_name(t)),
         TypeKind::Bytes => BYTES.into(),
         TypeKind::Handle(t) => format!("Handle<{}>", type_name(t)),
         TypeKind::Option(t) => format!("Option<{}>", type_name(t)),

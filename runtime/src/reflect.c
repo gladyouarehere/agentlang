@@ -74,10 +74,11 @@ static bool write_value(writer *w, uint32_t type, const unsigned char *p, size_t
     size_t skip = 0, take = 0;
     if (t->kind == AL_K_ARRAY) window(w, t->count, &skip, &take);
     if (t->kind == AL_K_ARENA) window(w, ((const al_arena_t *)p)->len, &skip, &take);
-    if (t->kind == AL_K_BYTES) window(w, ((const al_bytes_t *)p)->len, &skip, &take);
+    if (t->kind == AL_K_BYTES || t->kind == AL_K_SEQ)
+        window(w, ((const al_bytes_t *)p)->len, &skip, &take);
     if (t->kind == AL_K_PAYLOAD_ENUM && load_tag(p) >= t->count) return false;
     if (!depth && (t->kind == AL_K_STRUCT || t->kind == AL_K_ARRAY || t->kind == AL_K_ARENA ||
-                   t->kind == AL_K_BYTES ||
+                   t->kind == AL_K_BYTES || t->kind == AL_K_SEQ ||
                    (t->kind == AL_K_OPTION && *p == 1) ||
                    (t->kind == AL_K_PAYLOAD_ENUM && active_payload(t, p) != UINT32_MAX))) {
         w->page->truncated = true;
@@ -127,11 +128,14 @@ static bool write_value(writer *w, uint32_t type, const unsigned char *p, size_t
         }
         return al_json_object_end(j);
     case AL_K_ARRAY:
+    case AL_K_SEQ: {
+        const unsigned char *data = t->kind == AL_K_SEQ ? ((const al_seq_t *)p)->data : p;
         if (!al_json_array_begin(j)) return false;
         for (size_t i = skip; i < skip + take; i++) {
-            if (!write_value(w, t->elem, p + i * w->types[t->elem].size, depth - 1)) return false;
+            if (!write_value(w, t->elem, data + i * w->types[t->elem].size, depth - 1)) return false;
         }
         return al_json_array_end(j);
+    }
     case AL_K_ARENA: {
         const al_arena_t *a = (const al_arena_t *)p;
         if (!(al_json_object_begin(j) && al_json_key(j, "len") && al_json_u64(j, a->len) &&
@@ -253,6 +257,11 @@ bool al_reflect_resolve(const al_type_desc_t *types, uint32_t type_count, uint32
                 e->bound = t->count;
                 if (index >= t->count) return path_error(e, "array index out of range");
                 p += index * types[t->elem].size;
+            } else if (t->kind == AL_K_SEQ) {
+                const al_seq_t *s = (const al_seq_t *)p;
+                e->bound = s->len;
+                if (index >= s->len) return path_error(e, "sequence index out of range");
+                p = s->data + index * types[t->elem].size;
             } else if (t->kind == AL_K_ARENA) {
                 const al_arena_t *a = (const al_arena_t *)p;
                 e->bound = a->high;
@@ -282,6 +291,18 @@ static bool walk(const al_type_desc_t *types, uint32_t type, const unsigned char
     switch (t->kind) {
     case AL_K_ARENA: return !arena || arena((const al_arena_t *)p, t->elem, user);
     case AL_K_BYTES: return !bytes || bytes((const al_bytes_t *)p, user);
+    case AL_K_SEQ: {
+        const al_seq_t *s = (const al_seq_t *)p;
+        if (bytes && !bytes(s, user)) return false;
+        const al_type_desc_t *elem = &types[t->elem];
+        if (!elem->is_copy) {
+            for (uint32_t i = 0; i < s->len; i++) {
+                if (!walk(types, t->elem, s->data + (size_t)i * elem->size, arena, bytes, user, bad))
+                    return false;
+            }
+        }
+        break;
+    }
     case AL_K_ARRAY:
         for (uint32_t i = 0; i < t->count; i++) {
             if (!walk(types, t->elem, p + (size_t)i * types[t->elem].size, arena, bytes, user, bad))
@@ -322,33 +343,64 @@ bool al_reflect_walk_arenas(const al_type_desc_t *types, uint32_t type, const vo
     return al_reflect_walk_owned(types, type, ptr, visit, NULL, user);
 }
 
-typedef struct {
-    const unsigned char *src;
-    unsigned char *dst;
-    al_domain_t *domain;
-} clone_ctx;
-
-static bool clone_arena(const al_arena_t *arena, uint32_t elem, void *user)
+/* Inline fields have already been copied. Replace only the owned storage. */
+static bool clone_owned(const al_type_desc_t *types, uint32_t type, const unsigned char *src,
+                        unsigned char *dst, al_domain_t *domain)
 {
-    (void)elem;
-    clone_ctx *ctx = user;
-    size_t offset = (size_t)((const unsigned char *)arena - ctx->src);
-    return al_arena_clone_in(ctx->domain, arena, (al_arena_t *)(ctx->dst + offset));
-}
-
-static bool clone_bytes(const al_bytes_t *bytes, void *user)
-{
-    clone_ctx *ctx = user;
-    size_t offset = (size_t)((const unsigned char *)bytes - ctx->src);
-    return al_bytes_clone_in(ctx->domain, bytes, (al_bytes_t *)(ctx->dst + offset));
+    const al_type_desc_t *t = &types[type];
+    if (t->is_copy) return true;
+    switch (t->kind) {
+    case AL_K_ARENA:
+        return al_arena_clone_in(domain, (const al_arena_t *)src, (al_arena_t *)dst);
+    case AL_K_BYTES:
+        return al_bytes_clone_in(domain, (const al_bytes_t *)src, (al_bytes_t *)dst);
+    case AL_K_SEQ: {
+        const al_seq_t *s = (const al_seq_t *)src;
+        al_seq_t copy = {.len = s->len, .cap = s->len};
+        const al_type_desc_t *elem = &types[t->elem];
+        if (s->len) {
+            size_t bytes = (size_t)s->len * elem->size;
+            copy.data = al_domain_alloc(domain, bytes, elem->align);
+            if (!copy.data) return false;
+            memcpy(copy.data, s->data, bytes);
+            if (!elem->is_copy) {
+                for (uint32_t i = 0; i < s->len; i++) {
+                    size_t offset = (size_t)i * elem->size;
+                    if (!clone_owned(types, t->elem, s->data + offset, copy.data + offset, domain))
+                        return false;
+                }
+            }
+        }
+        *(al_seq_t *)dst = copy;
+        break;
+    }
+    case AL_K_ARRAY:
+        for (uint32_t i = 0; i < t->count; i++) {
+            size_t offset = (size_t)i * types[t->elem].size;
+            if (!clone_owned(types, t->elem, src + offset, dst + offset, domain)) return false;
+        }
+        break;
+    case AL_K_STRUCT:
+        for (uint32_t i = 0; i < t->count; i++) {
+            const al_field_desc_t *f = &t->fields[i];
+            if (!clone_owned(types, f->type, src + f->offset, dst + f->offset, domain)) return false;
+        }
+        break;
+    case AL_K_PAYLOAD_ENUM: {
+        if (load_tag(src) >= t->count) return false;
+        uint32_t payload = active_payload(t, src);
+        return payload == UINT32_MAX ||
+               clone_owned(types, payload, src + t->payload_offset, dst + t->payload_offset, domain);
+    }
+    }
+    return true;
 }
 
 bool al_reflect_clone(const al_type_desc_t *types, uint32_t type, const void *src,
                       void *dst, al_domain_t *dst_domain)
 {
-    clone_ctx ctx = {src, dst, dst_domain};
     memcpy(dst, src, types[type].size);
-    return al_reflect_walk_owned(types, type, src, clone_arena, clone_bytes, &ctx);
+    return clone_owned(types, type, src, dst, dst_domain);
 }
 
 static const char *invalid(const al_type_desc_t *types, uint32_t type, const unsigned char *p)
@@ -422,6 +474,18 @@ static const char *invalid(const al_type_desc_t *types, uint32_t type, const uns
         if ((b->cap != 0) != (b->data != NULL)) return "invalid byte buffer";
         break;
     }
+    case AL_K_SEQ: {
+        const al_seq_t *s = (const al_seq_t *)p;
+        const al_type_desc_t *elem = &types[t->elem];
+        if (s->len > s->cap) return "sequence length exceeds capacity";
+        if ((s->cap != 0) != (s->data != NULL) || (uintptr_t)s->data % elem->align)
+            return "invalid sequence storage";
+        for (uint32_t i = 0; i < s->len; i++) {
+            const char *why = invalid(types, t->elem, s->data + (size_t)i * elem->size);
+            if (why) return why;
+        }
+        break;
+    }
     }
     return NULL;
 }
@@ -462,20 +526,85 @@ static const char *payload_enum_problem(const al_type_desc_t *types, uint32_t ty
     return NULL;
 }
 
+static const char *seq_problem(const al_type_desc_t *types, uint32_t count, const al_type_desc_t *t)
+{
+    if (t->size != sizeof(al_seq_t) || t->align != _Alignof(al_seq_t) || t->is_copy ||
+        t->count || t->payload_offset || t->fields || t->variants)
+        return "invalid sequence layout";
+    if (t->elem >= count) return "sequence has an unknown element type";
+    const al_type_desc_t *e = &types[t->elem];
+    if (!pow2(e->align) || e->align > 64 || !e->size || e->size % e->align)
+        return "invalid sequence element layout";
+    return NULL;
+}
+
+static uint32_t layout_edges(const al_type_desc_t *t)
+{
+    switch (t->kind) {
+    case AL_K_STRUCT: case AL_K_PAYLOAD_ENUM: return t->count;
+    case AL_K_ARRAY: case AL_K_OPTION: case AL_K_ARENA: case AL_K_SEQ: return 1;
+    default: return 0; /* A handle does not contain its referent. */
+    }
+}
+
+static const char *layout_graph_problem(const al_type_desc_t *types, uint32_t count, uint32_t *index)
+{
+    enum { ACTIVE = 1, DONE };
+    struct visit { uint32_t parent, next; uint8_t mark; };
+    struct visit *seen = calloc(count, sizeof(*seen));
+    if (!seen) return "cannot check the sequence layout graph";
+    const char *why = NULL;
+    for (uint32_t root = 0; root < count && !why; root++) {
+        if (seen[root].mark) continue;
+        seen[root] = (struct visit){.parent = UINT32_MAX, .mark = ACTIVE};
+        for (uint32_t i = root; i != UINT32_MAX;) {
+            const al_type_desc_t *t = &types[i];
+            struct visit *v = &seen[i];
+            if (v->next == layout_edges(t)) {
+                v->mark = DONE;
+                i = v->parent;
+                continue;
+            }
+            uint32_t edge = v->next++, child = t->elem;
+            if (t->kind == AL_K_STRUCT || t->kind == AL_K_PAYLOAD_ENUM) {
+                if (!t->fields) { why = "missing layout fields"; *index = i; break; }
+                child = t->fields[edge].type;
+                if (t->kind == AL_K_PAYLOAD_ENUM && child == UINT32_MAX) continue;
+            }
+            if (child >= count) why = "unknown layout child type";
+            else if (seen[child].mark == ACTIVE) why = "cyclic type layout";
+            else if ((t->is_copy || t->kind == AL_K_ARENA || t->kind == AL_K_OPTION) &&
+                     !types[child].is_copy) why = "Copy-only layout contains an Owned element";
+            if (why) { *index = i; break; }
+            if (!seen[child].mark) {
+                seen[child] = (struct visit){.parent = i, .mark = ACTIVE};
+                i = child;
+            }
+        }
+    }
+    free(seen);
+    return why;
+}
+
 const char *al_reflect_types_problem(const al_type_desc_t *types, uint32_t type_count,
                                      uint32_t *index_out)
 {
     *index_out = 0;
     if (type_count && !types) return "missing type table";
+    bool has_seq = false;
     for (uint32_t i = 0; i < type_count; i++) {
         const al_type_desc_t *t = &types[i];
         const char *why = NULL;
-        if (t->kind < AL_K_BOOL || t->kind > AL_K_PAYLOAD_ENUM) why = "unknown type kind";
+        if (t->kind < AL_K_BOOL || t->kind > AL_K_SEQ) why = "unknown type kind";
         else if (t->kind == AL_K_PAYLOAD_ENUM) why = payload_enum_problem(types, type_count, t);
+        else if (t->kind == AL_K_SEQ) {
+            has_seq = true;
+            why = seq_problem(types, type_count, t);
+        }
         if (why) {
             *index_out = i;
             return why;
         }
     }
-    return NULL;
+    return has_seq ? layout_graph_problem(types, type_count, index_out) : NULL;
 }

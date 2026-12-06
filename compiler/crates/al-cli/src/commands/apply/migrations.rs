@@ -94,7 +94,7 @@ fn covered<'a>(mut pair: Pair<'a>, live: &'a ProgramIr, edited: &'a ProgramIr, p
         let (a, b) = (&live.types[pair.0], &edited.types[pair.1]);
         match (a.kind.as_str(), b.kind.as_str()) {
             ("array", "array") if a.count == b.count => {}
-            ("option", "option") | ("arena", "arena") | ("handle", "handle") => {}
+            ("option", "option") | ("arena", "arena") | ("handle", "handle") | ("seq", "seq") => {}
             _ => return false,
         }
         pair = (a.elem.as_deref().unwrap(), b.elem.as_deref().unwrap());

@@ -664,6 +664,19 @@ AL_SERVICE static void api_bytes_clone(al_ctx_t *ctx, const al_bytes_t *src, al_
     if (!al_bytes_clone_in(ctx_domain(ctx), src, dst)) al_guard_trap(ctx, AL_TRAP_OOM, site);
 }
 
+AL_SERVICE static void *api_seq_append(al_ctx_t *ctx, al_seq_t *s, size_t size, uint32_t site)
+{
+    void *slot = al_seq_append_in(ctx_domain(ctx), s, size);
+    if (!slot) al_guard_trap(ctx, AL_TRAP_OOM, site);
+    return slot;
+}
+
+AL_SERVICE static void api_seq_remove(al_ctx_t *ctx, al_seq_t *s, size_t i, size_t size,
+                                      void *out, uint32_t site)
+{
+    if (!al_seq_remove_in(s, i, size, out)) al_guard_trap(ctx, AL_TRAP_INDEX_OOB, site);
+}
+
 void al_host_run_guarded(al_host_t *host, al_domain_t *domain, const al_fnptr_t *imports,
                          al_guard_fn fn, void *arg, uint32_t deadline_ms, al_guard_result_t *out)
 {
@@ -2687,6 +2700,7 @@ al_host_t *al_host_create(const al_host_config_t *cfg, al_json_t *err_json)
             .arena_clone_shape = api_arena_clone_shape,
             .bytes_grow = api_bytes_grow, .bytes_destroy = api_bytes_destroy,
             .bytes_clone = api_bytes_clone,
+            .seq_append = api_seq_append, .seq_remove = api_seq_remove,
         };
         h->ctx.api = &h->api;
         atomic_init(&h->ctx.poll, 0);

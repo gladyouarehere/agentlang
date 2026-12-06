@@ -636,6 +636,36 @@ fn arena_elements_are_migrated_even_when_the_root_hash_is_unchanged() {
 }
 
 #[test]
+fn sequences_derive_changed_elements_recursively_and_keep_identity_for_unchanged_elements() {
+    use MigrationKind::*;
+    let live = Live::new(r#"
+        struct Entry { value: i64 }
+        struct State { entries: Seq<Seq<Entry>>, unchanged: Seq<Bytes> }
+        cell c { state: State; caps: []; }
+        fn c.init() -> State { return State { entries: seq_new(), unchanged: seq_new() }; }
+        fn c.step(inout s: State, dt: f64) -> void {}
+    "#, "seq-base.al");
+    let patch = live.template(r#"
+        patch c base #{{ir_hash}} {
+            struct Entry { value: i64, valid: bool }
+            migrate Entry#{{type_hash:Entry}} -> Entry (old) {
+                return Entry { value: old.value, valid: true };
+            }
+        }
+    "#);
+    let outcome = live.verify(&patch, "seq-patch.al", &[]);
+    root(&outcome, &live, DerivedStruct);
+    let plan = outcome.plan.as_ref().unwrap();
+    assert_eq!(ordered_steps(plan), [
+        ("Entry", "Entry", User),
+        ("Seq<Entry>", "Seq<Entry>", Seq),
+        ("Seq<Seq<Entry>>", "Seq<Seq<Entry>>", Seq),
+        ("Seq<Bytes>", "Seq<Bytes>", Identity),
+        ("State", "State", DerivedStruct),
+    ]);
+}
+
+#[test]
 fn handles_retarget_through_derived_composite_element_conversions() {
     use MigrationKind::*;
     // §4.9 rule 3: `M(Option<Particle>, Option<Grain>)` is derived from the `Particle -> Grain` block,

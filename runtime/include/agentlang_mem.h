@@ -44,4 +44,10 @@ void al_bytes_destroy_in(al_domain_t *domain, al_bytes_t *bytes);
 /* dst owns no buffer on entry and is unchanged on failure. The copy's capacity is len. */
 bool al_bytes_clone_in(al_domain_t *dst_domain, const al_bytes_t *src, al_bytes_t *dst);
 
+/* Same growth schedule as Bytes; size is the stride of the verified element layout.
+ * Append returns an uninitialized slot, or NULL without changing the sequence.
+ * Remove moves into distinct storage and fails without changes for an invalid index. */
+void *al_seq_append_in(al_domain_t *domain, al_seq_t *seq, size_t size);
+bool al_seq_remove_in(al_seq_t *seq, size_t index, size_t size, void *out);
+
 #endif

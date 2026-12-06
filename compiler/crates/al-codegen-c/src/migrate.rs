@@ -22,10 +22,10 @@ use std::fmt::Write;
 
 use al_check::{CheckedMigrate, MigrationPlan};
 use al_ir::{MigrationKind, ProgramIr, TypeLayout, TypeTable};
-use al_syntax::{Expr, PatchItemKind, Span};
+use al_syntax::{Expr, PatchItemKind};
 use serde_json::json;
 
-use crate::lower::{Callee, FnLower, MigrationLowering, Program};
+use crate::lower::{Callee, FnLower, MigrationLowering, Program, no_span};
 use crate::names;
 use crate::types::CTypes;
 use crate::CodegenError;
@@ -272,10 +272,6 @@ pub(crate) fn emit(prog: &mut Program, part: &PatchPart, space: &TypeSpace) -> R
     Ok(MigrationCode { prototypes: all, code: body, checked, from_hash: part.plan.from_state_hash.clone() })
 }
 
-fn no_span() -> Span {
-    Span { file: Default::default(), start: 0, end: 0, line: 0, col: 0, end_line: 0, end_col: 0 }
-}
-
 impl<'s, 'p, 'a> Emitter<'s, 'p, 'a> {
     fn ct(&self) -> &'a CTypes<'a> { self.prog.ct }
 
@@ -415,6 +411,14 @@ impl<'s, 'p, 'a> Emitter<'s, 'p, 'a> {
                 writeln!(b, "    ctx->api->arena_clone_shape(ctx, old, out, {}u, {}u, {site}u);", elem_new.size, elem_new.align).unwrap();
                 b.push_str(&slot_loop(site, &format!("{conv}(ctx, (const {old_elem_c} *)al_arena_slot(old, i), ({new_elem_c} *)al_arena_slot(out, i));")));
             }
+            MigrationKind::Seq => {
+                let (Some(a), Some(t)) = (old_layout, new_layout) else { return Err(shape("seq")) };
+                let (Some(from), Some(to)) = (a.elem.as_deref(), t.elem.as_deref()) else { return Err(shape("seq")) };
+                let conv = self.child(from, to);
+                let old_elem_c = self.ct().c(self.ct().elem(&old_key));
+                let new_elem_c = self.ct().c(to);
+                b.push_str(&seq_loop(self.site(n), &old_elem_c, &new_elem_c, &format!("{conv}(ctx, src, dst);")));
+            }
         }
         Ok(format!("{header}{b}}}\n\n"))
     }
@@ -440,6 +444,14 @@ impl<'s, 'p, 'a> Emitter<'s, 'p, 'a> {
             "bytes" => {
                 let site = self.site(n);
                 writeln!(b, "    ctx->api->bytes_clone(ctx, old, out, {site}u);").unwrap();
+            }
+            "seq" => {
+                let elem = ct.elem(key);
+                let ec = ct.c(elem);
+                let body = if ct.is_copy(elem) { "*dst = *src;".into() } else {
+                    format!("{}(ctx, src, dst);", self.clone_fn(elem, n))
+                };
+                b.push_str(&seq_loop(self.site(n), &ec, &ec, &body));
             }
             "struct" => for field in &t.fields {
                 let m = names::field(&field.name);
@@ -513,6 +525,14 @@ impl<'s, 'p, 'a> Emitter<'s, 'p, 'a> {
 fn slot_loop(site: u32, body: &str) -> String {
     format!("    for (uint32_t i = 0; i < old->high; i = al_wrapping_add_u32(i, 1u)) {{\n        al_safepoint(ctx, {site}u);\n        \
         if (al_and_u32(old->gens[i], 1u) != 0u)\n            {body}\n    }}\n")
+}
+
+fn seq_loop(site: u32, from: &str, to: &str, body: &str) -> String {
+    format!("    *out = (al_seq_t){{0}};\n    const size_t len = al_bytes_len(old);\n    \
+        for (size_t i = 0; i < len; i = al_wrapping_add_usize(i, 1u)) {{\n        \
+        al_safepoint(ctx, {site}u);\n        \
+        const {from} *src = al_seq_at(ctx, old, i, sizeof({from}), {site}u);\n        \
+        {to} *dst = al_seq_append(ctx, out, sizeof({to}), {site}u);\n        {body}\n    }}\n")
 }
 
 fn comment(s: &str) -> String { s.replace("*/", "* /").replace('?', " ") }
