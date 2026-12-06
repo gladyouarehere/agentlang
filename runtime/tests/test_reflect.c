@@ -731,15 +731,19 @@ static void payload_enums(void)
     BAD_TYPES(bad[PE_JOBS].fields = NULL, "payload enum has no variant table", PE_JOBS);
     BAD_TYPES(vf[1].type = UINT32_MAX, "payload enum has no payload variant", PE_JOBS);
     BAD_TYPES(vf[1].offset = 16, "payload enum variant is not at the payload offset", PE_JOBS);
+    BAD_TYPES(vf[0].offset = 0, "payload enum variant is not at the payload offset", PE_JOBS);
     BAD_TYPES(vf[0].name = "Idle", "payload enum variant names disagree", PE_JOBS);
     BAD_TYPES(bad[PE_JOBS].payload_offset = 0; vf[1].offset = 0,
               "payload enum has an invalid payload offset", PE_JOBS);
-    BAD_TYPES(bad[PE_JOBS].payload_offset = 4; vf[1].offset = 4,
+    BAD_TYPES(bad[PE_JOBS].payload_offset = 4; vf[0].offset = vf[1].offset = 4,
               "payload enum variant payload does not fit", PE_JOBS);
     BAD_TYPES(bad[PE_JOBS].size = 40, "payload enum variant payload does not fit", PE_JOBS);
     BAD_TYPES(bad[PE_JOBS].align = 2, "payload enum has an invalid alignment", PE_JOBS);
     BAD_TYPES(bad[PE_JOBS].align = 12, "payload enum has an invalid alignment", PE_JOBS);
     BAD_TYPES(bad[PE_JOBS].is_copy = 1, "payload enum is marked Copy with an Owned payload", PE_JOBS);
+    BAD_TYPES(bad[PE_FLAG].is_copy = 0, "payload enum Copy flag disagrees with its variants", PE_FLAG);
+    BAD_TYPES(bad[PE_JOBS].align = 4, "payload enum layout disagrees with its variants", PE_JOBS);
+    BAD_TYPES(bad[PE_JOBS].size += 8, "payload enum layout disagrees with its variants", PE_JOBS);
     BAD_TYPES(vf[1].type = PE_JOBS, "payload enum variant payload does not fit", PE_JOBS);
 #undef BAD_TYPES
 
@@ -770,6 +774,9 @@ static void sequences(void)
     assert(!al_reflect_types_problem(seq_types, SQ_N, &type));
     al_type_desc_t bad[SQ_N];
     memcpy(bad, seq_types, sizeof(bad));
+    bad[SQ_BYTES].is_copy = 1;
+    assert(al_reflect_types_problem(bad, SQ_N, &type) && type == SQ_BYTES);
+    bad[SQ_BYTES] = seq_types[SQ_BYTES];
     bad[SQ_ITEMS].elem = SQ_N;
     assert(al_reflect_types_problem(bad, SQ_N, &type) && type == SQ_ITEMS);
     bad[SQ_ITEMS].elem = SQ_ROOT;

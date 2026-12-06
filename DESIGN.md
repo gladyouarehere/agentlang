@@ -277,7 +277,7 @@ enum_decl      := "enum" decl_name "{" variant ("," variant)* ","? "}" ;
 variant        := IDENT ("(" type ")")? ;            (* payload: §10.6.3 *)
 
 cell_decl      := "cell" IDENT "{" cell_member* "}" ;
-cell_member    := "state" ":" IDENT ";"
+cell_member    := "state" ":" decl_name ";"
                 | "caps" ":" "[" ident_list? "]" ";"
                 | "invariant" ":" expr ";" ;
 ident_list     := IDENT ("," IDENT)* ","? ;
@@ -1343,6 +1343,7 @@ One normative encoding of values is used by `state`, `eval`, and checkpoint meta
 | payload enum (§10.6.3) | unit variant: its name string; payload variant: `{"<Variant>": v}`, an object with exactly that one member |
 | struct | object, fields in declaration order |
 | `[T; N]` | array |
+| `Seq<T>` | array of live elements in sequence order (§10.6.8) |
 | `Option<T>` | `null` or `{"some": v}` |
 | `Handle<T>` | `{"index": i, "gen": g}` |
 | `Bytes` | `{"len": n, "hex": h}`. `h` is the lowercase hexadecimal spelling of the bytes of the requested page, two digits per byte. A buffer is a container: offsets and limits count bytes. |

@@ -33,7 +33,7 @@ pub struct ProjectUnit {
 /// A mutable reference site visited by [`walk_item`].
 pub(crate) enum Site<'a> {
     /// A named type, struct literal or enum name in a type, literal or variant expression.
-    Type(&'a mut String, &'a Span),
+    Type(&'a mut String, &'a Span, Reference),
     /// An expression, after its children.
     Expr(&'a mut Expr),
 }
@@ -45,7 +45,14 @@ pub(crate) fn walk_item(item: &mut Item, f: &mut impl FnMut(Site<'_>)) {
             if let VariantKind::Payload(payload) = &mut variant.kind { walk_type(&mut payload.payload, f); }
         },
         ItemKind::Cell { members, .. } => for member in members {
-            if let CellMemberKind::Invariant(expr) = &mut member.kind { walk_expr(expr, f); }
+            match &mut member.kind {
+                CellMemberKind::State(name) => {
+                    let span = member.parts.as_deref().and_then(|parts| parts.first()).unwrap_or(&member.span);
+                    f(Site::Type(name, span, Reference::Type));
+                }
+                CellMemberKind::Invariant(expr) => walk_expr(expr, f),
+                CellMemberKind::Caps(_) => {}
+            }
         },
         ItemKind::Function(function) => {
             walk_signature(&mut function.signature, f);
@@ -64,7 +71,7 @@ fn walk_signature(signature: &mut Signature, f: &mut impl FnMut(Site<'_>)) {
 
 fn walk_type(ty: &mut Type, f: &mut impl FnMut(Site<'_>)) {
     match &mut ty.kind {
-        TypeKind::Named(named) => f(Site::Type(&mut named.name, &ty.span)),
+        TypeKind::Named(named) => f(Site::Type(&mut named.name, &ty.span, Reference::ty(named.hash.is_some()))),
         TypeKind::Array(inner, _) | TypeKind::Arena(inner) | TypeKind::Seq(inner) | TypeKind::Handle(inner) | TypeKind::Option(inner) =>
             walk_type(inner, f),
         TypeKind::Primitive(_) | TypeKind::Str | TypeKind::Bytes | TypeKind::String => {}
@@ -104,7 +111,7 @@ fn walk_stmt(stmt: &mut Stmt, f: &mut impl FnMut(Site<'_>)) {
             for arm in &mut arms.kind {
                 let (pattern, body) = &mut arm.kind;
                 if let Pattern::Variant(named, _) | Pattern::VariantPayload(named, _, _) = pattern {
-                    f(Site::Type(&mut named.name, &arm.span));
+                    f(Site::Type(&mut named.name, &arm.span, Reference::ty(named.hash.is_some())));
                 }
                 walk_block(body, f);
             }
@@ -150,15 +157,21 @@ pub fn resolve_module_calls(program: &mut Program) {
         }
     }
     if functions.is_empty() { return; }
-    for item in items {
-        walk_item(item, &mut |site| if let Site::Expr(expr) = site {
-            let ExprKind::VariantPayload(named, variant, _) = &expr.kind else { return };
-            let name = format!("{}::{variant}", named.name);
-            if named.hash.is_none() && !enums.contains(&named.name) && functions.contains(&name) {
-                to_call(expr, name);
-            }
-        });
-    }
+    let is_function = |prefix: &str, name: &str| !enums.contains(prefix) && functions.contains(name);
+    for item in items { walk_item(item, &mut |site| resolve_call(site, &is_function)); }
+}
+
+fn resolve_call(site: Site<'_>, is_function: &impl Fn(&str, &str) -> bool) {
+    let Site::Expr(expr) = site else { return };
+    let ExprKind::VariantPayload(named, variant, _) = &expr.kind else { return };
+    if named.hash.is_some() { return; }
+    let name = format!("{}::{variant}", named.name);
+    if is_function(&named.name, &name) { to_call(expr, name); }
+}
+
+/// Disambiguate calls in a separately parsed live unit or migration against its program.
+pub fn resolve_block_module_calls(block: &mut Block, is_function: impl Fn(&str, &str) -> bool) {
+    walk_block(block, &mut |site| resolve_call(site, &is_function));
 }
 
 /// Rewrite the payload-variant reading `a::b(e)` as the call `name(e)`.
@@ -353,7 +366,7 @@ fn qualify(module: Option<&str>, imported: &HashSet<&str>, known: &BTreeSet<&str
                 _ => {}
             }
             walk_item(item, &mut |site| match site {
-                Site::Type(name, span) => {
+                Site::Type(name, span, _) => {
                     if let Some(prefix) = module_of(name) {
                         if !in_scope(prefix) { diagnostics.push(missing(prefix, span, imported)); }
                     } else {
@@ -464,20 +477,41 @@ pub fn module_names(items: &[Item]) -> HashMap<String, Span> {
 pub enum Reference {
     /// A named type, struct literal, or the enum of a variant expression or pattern.
     Type,
-    /// The callee of a free-function call.
+    /// A named type with an explicit base-program hash.
+    HistoricalType,
+    /// The callee of a function call.
     Function,
 }
 
-/// Every type and free-function name an item refers to, with the span of the referring node.
+impl Reference {
+    fn ty(historical: bool) -> Self {
+        if historical { Self::HistoricalType } else { Self::Type }
+    }
+}
+
+/// Every type and function name an item refers to, with the span of the referring node.
 pub fn visit_references(item: &Item, mut f: impl FnMut(&str, Reference, &Span)) {
     let mut item = item.clone();
-    walk_item(&mut item, &mut |site| match site {
-        Site::Type(name, span) => f(name, Reference::Type, span),
+    walk_item(&mut item, &mut |site| reference(site, &mut f));
+}
+
+/// The same references for the body of a live unit.
+pub fn visit_block_references(block: &mut Block, mut f: impl FnMut(&str, Reference, &Span)) {
+    walk_block(block, &mut |site| reference(site, &mut f));
+}
+
+fn reference(site: Site<'_>, f: &mut impl FnMut(&str, Reference, &Span)) {
+    match site {
+        Site::Type(name, span, kind) => f(name, kind, span),
         Site::Expr(expr) => match &expr.kind {
-            ExprKind::Call(name, _) if name.member.is_none() => f(&name.name, Reference::Function, &expr.span),
+            ExprKind::Call(name, _) => match &name.member {
+                None => f(&name.name, Reference::Function, &expr.span),
+                Some(member) => f(&format!("{}.{member}", name.name), Reference::Function, &expr.span),
+            },
             ExprKind::Struct { name, .. } => f(name, Reference::Type, &expr.span),
-            ExprKind::Variant(named, _) | ExprKind::VariantPayload(named, _, _) => f(&named.name, Reference::Type, &expr.span),
+            ExprKind::Variant(named, _) | ExprKind::VariantPayload(named, _, _) =>
+                f(&named.name, Reference::ty(named.hash.is_some()), &expr.span),
             _ => {}
         },
-    });
+    }
 }

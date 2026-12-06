@@ -376,8 +376,10 @@ AL_PRIVATE_INLINE void al_arg_get(al_ctx_t *ctx, al_fnptr_t count, al_fnptr_t le
         al_trap(ctx, AL_TRAP_INDEX_OOB, site);
     const size_t n = ((size_t (*)(al_ctx_t *, size_t))len)(ctx, i);
     *dst = (al_bytes_t){0};
-    for (size_t j = 0; j < n; ++j)
+    for (size_t j = 0; j < n; ++j) {
+        if (j % 4096u == 0) al_safepoint(ctx, site);
         al_bytes_push(ctx, dst, ((uint8_t (*)(al_ctx_t *, size_t, size_t))byte)(ctx, i, j), site);
+    }
 }
 
 /* A79 UTF-8 text. Offsets are byte offsets, and a boundary is the end of the string

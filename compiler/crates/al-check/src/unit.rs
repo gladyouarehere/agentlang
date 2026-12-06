@@ -46,7 +46,12 @@ pub fn check_eval(live: &ProgramIr, expr_src: &str) -> Result<CheckedUnit, Vec<D
     check_source(expr_src, "<eval>")?;
     let (expr, diagnostics) = parse_expr(expr_src, "<eval>");
     let expr = expr.ok_or(diagnostics)?;
-    let mut checked = check_expr(live, &expr, None, &scope(live, UnitKind::Eval, &expr.span)?);
+    let span = expr.span.clone();
+    let ret = node(StmtKind::Return(Some(Box::new(expr))), span.clone());
+    let mut block = node(vec![ret], span);
+    prepare_block(live, &mut block, None)?;
+    let StmtKind::Return(Some(expr)) = &block.kind[0].kind else { unreachable!() };
+    let mut checked = check_expr(live, expr, None, &scope(live, UnitKind::Eval, &expr.span)?);
     for diagnostic in &mut checked.diagnostics {
         if diagnostic.code == "E_MUTATE_IN" { impure_mutation(diagnostic); }
     }
@@ -57,9 +62,7 @@ pub fn check_eval(live: &ProgramIr, expr_src: &str) -> Result<CheckedUnit, Vec<D
         checked.diagnostics.push(error("E_EVAL_RESULT_NOT_COPY", &expr.span,
             format!("An eval result must be Copy, found {ty}. {hint}"), json!({"type": ty, "hint": hint})));
     }
-    let span = expr.span.clone();
-    let ret = node(StmtKind::Return(Some(Box::new(expr))), span.clone());
-    finish(live, UnitKind::Eval, expr_src, node(vec![ret], span), checked)
+    finish(live, UnitKind::Eval, expr_src, block, checked)
 }
 
 /// Check unbraced statements with exclusive access to `state` and the cell's capability ceiling.
@@ -78,11 +81,12 @@ fn check_statements(live: &ProgramIr, kind: UnitKind, source: &str, result: Opti
     let (name, file) = match kind { UnitKind::Eval => ("eval", "<eval>"), UnitKind::Exec => ("exec", "<exec>") };
     check_source(source, file)?;
     let (block, diagnostics) = parse_stmts(source, file);
-    let block = block.ok_or(diagnostics)?;
+    let mut block = block.ok_or(diagnostics)?;
     let annotation = if let Some(result) = result {
         let (ty, diagnostics) = parse_type(result, file);
         Some(ty.ok_or(diagnostics)?)
     } else { None };
+    prepare_block(live, &mut block, annotation.as_ref())?;
     let ret = annotation.as_ref().map_or(Return::Spelling(None), Return::Copy);
     let scope = scope(live, kind, &block.span)?;
     let mut checked = check_body_return(live, name, &[], ret, &block, &scope, None);
@@ -94,6 +98,12 @@ fn check_statements(live: &ProgramIr, kind: UnitKind, source: &str, result: Opti
         }
     }
     finish(live, kind, source, block, checked)
+}
+
+fn prepare_block(live: &ProgramIr, block: &mut Block, result: Option<&al_syntax::Type>) -> Result<(), Vec<Diagnostic>> {
+    live.resolve_block_calls(block);
+    let diagnostics = crate::modules::check_unit_visibility(program_items(live), block, result);
+    if diagnostics.is_empty() { Ok(()) } else { Err(diagnostics) }
 }
 
 fn scope(live: &ProgramIr, kind: UnitKind, span: &Span) -> Result<Scope<'static>, Vec<Diagnostic>> {

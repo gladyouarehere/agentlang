@@ -425,7 +425,26 @@ static void shuffled_imports(void) {
     close(out[1]);
 }
 
-/* Program arguments (DESIGN.md §10.6.4): the `args` capability gates three providers that read
+typedef struct {
+    al_bytes_t result;
+    uint8_t storage[8193];
+    size_t polls;
+} arg_copy_t;
+
+static void arg_copy_grow(al_ctx_t *ctx, al_bytes_t *dst, uint32_t site) {
+    arg_copy_t *copy = ctx->host;
+    assert(dst == &copy->result && dst->cap == 0 && site == 17);
+    dst->data = copy->storage;
+    dst->cap = sizeof copy->storage;
+}
+
+static void arg_copy_poll(al_ctx_t *ctx, uint32_t site) {
+    arg_copy_t *copy = ctx->host;
+    assert(site == 17 && copy->result.len == copy->polls * 4096);
+    ++copy->polls;
+}
+
+/* Program arguments (DESIGN.md §10.6.5): the `args` capability gates three providers that read
  * the host's argument table byte by byte, including empty arguments, spaces and bytes that are
  * not UTF-8; an index out of range reads as length 0 and byte 0, never past the table. */
 static void program_args(void) {
@@ -454,6 +473,21 @@ static void program_args(void) {
     assert(len(&ctx, 1) == 0 && byte(&ctx, 1, 0) == 0);
     assert(len(&ctx, 2) == 3 && byte(&ctx, 2, 0) == 0xff && byte(&ctx, 2, 1) == 0x01 && byte(&ctx, 2, 2) == '-');
     assert(byte(&ctx, 0, 9) == 0 && len(&ctx, 3) == 0 && byte(&ctx, 3, 0) == 0 && len(&ctx, SIZE_MAX) == 0);
+
+    arg_copy_t copy = {0};
+    char argument[sizeof copy.storage + 1];
+    memset(argument, 'x', sizeof copy.storage);
+    argument[sizeof copy.storage] = '\0';
+    const char *long_args[] = {argument};
+    assert(al_platform_set_args(1, long_args));
+    const al_host_api_t api = {.safepoint = arg_copy_poll, .bytes_grow = arg_copy_grow};
+    ctx.api = &api;
+    ctx.host = &copy;
+    atomic_store(&ctx.poll, 1);
+    al_arg_get(&ctx, slots[0], slots[1], slots[2], 0, &copy.result, 17);
+    assert(copy.polls == 3 && copy.result.len == sizeof copy.storage);
+    assert(memcmp(copy.result.data, argument, copy.result.len) == 0);
+
     assert(al_platform_set_args(0, NULL));
     assert(count(&ctx) == 0);
 }

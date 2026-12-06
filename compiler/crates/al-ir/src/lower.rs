@@ -138,6 +138,14 @@ fn frames(ast: &Program) -> BTreeMap<String, Vec<FrameSlot>> {
 }
 
 impl ProgramIr {
+    /// Resolve calls in code submitted separately from this checked program.
+    pub fn resolve_block_calls(&self, block: &mut Block) {
+        al_syntax::resolve_block_module_calls(block, |prefix, name| {
+            self.signatures.contains_key(name)
+                && !self.types.get(prefix).is_some_and(|t| matches!(t.kind.as_str(), "enum" | "payload_enum"))
+        });
+    }
+
     /// Conservative source bound for parameters and local bindings; not the native stack certificate.
     pub fn frame_size(&self, name: &str) -> Option<u64> {
         let slots = self.frames.get(name)?;

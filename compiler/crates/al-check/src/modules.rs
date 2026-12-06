@@ -4,10 +4,12 @@
 //! An item may refer to a declaration of another module only when that declaration is `pub`, and
 //! root declarations are never visible inside a module, so a library cannot depend on the program
 //! that imports it.
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use al_ir::ProgramIr;
-use al_syntax::{Diagnostic, FileKind, Item, ItemKind, Span, Type, TypeKind, module_of, module_names, visit_references};
+use al_syntax::{Block, Diagnostic, FileKind, Item, ItemKind, PatchItem, PatchItemKind, Reference, Span, Type, TypeKind, module_of, module_names,
+    visit_block_references, visit_references};
 use serde_json::json;
 
 use crate::error;
@@ -49,11 +51,20 @@ pub fn check_modules(ir: &ProgramIr) -> Vec<Diagnostic> {
             out.push(error("E_DUPLICATE_DEF", item.diagnostic_span(),
                 format!("{name} is also the name of a module"), json!({"name": name, "module": name})));
         }
-        let Some((name, public)) = declaration(item) else { continue };
+        let Some((name, public)) = declaration(item) else {
+            let name = match &item.kind {
+                ItemKind::Function(f) => Cow::Owned(al_ir::qname(&f.signature.name)),
+                ItemKind::Extern(e) => Cow::Borrowed(e.signature.name.name.as_str()),
+                _ => continue,
+            };
+            declarations.insert(name, Declaration { module: None, public: false });
+            continue;
+        };
         let module = module_of(name);
         if public && module.is_none() { out.push(pub_outside(item)); }
-        declarations.insert(name, Declaration { module, public });
+        declarations.insert(Cow::Borrowed(name), Declaration { module, public });
     }
+    if modules.is_empty() && out.is_empty() { return out; }
     for item in items {
         let from = declaration(item).and_then(|(name, _)| module_of(name));
         visit_references(item, |name, _, span| {
@@ -79,6 +90,43 @@ pub fn check_modules(ir: &ProgramIr) -> Vec<Diagnostic> {
             });
         }
     }
+    out
+}
+
+/// Live units are checked in the root scope, including their explicit result annotation.
+pub(crate) fn check_unit_visibility(items: &[Item], block: &mut Block, result: Option<&Type>) -> Vec<Diagnostic> {
+    let hidden = private_names(items);
+    let mut out = Vec::new();
+    if !hidden.is_empty() {
+        let mut check = |name: &str, span: &Span| {
+            if hidden.contains(name) { out.push(private(name, module_of(name), None, span)); }
+        };
+        visit_block_references(block, |name, _, span| check(name, span));
+        if let Some(ty) = result { named_types(ty, &mut check); }
+    }
+    out
+}
+
+fn private_names(items: &[Item]) -> HashSet<&str> {
+    items.iter().filter_map(declaration)
+        .filter_map(|(name, public)| (!public && module_of(name).is_some()).then_some(name)).collect()
+}
+
+/// A migration names current declarations by default and base declarations through a hash.
+pub(crate) fn check_migration_visibility(old: &ProgramIr, new: &ProgramIr, decl: &mut PatchItem) -> Vec<Diagnostic> {
+    let current = private_names(crate::program_items(new));
+    let base = private_names(crate::program_items(old));
+    let mut out = Vec::new();
+    if current.is_empty() && base.is_empty() { return out; }
+    let mut check = |name: &str, kind: Reference, span: &Span| {
+        let hidden = if kind == Reference::HistoricalType { &base } else { &current };
+        if hidden.contains(name) { out.push(private(name, module_of(name), None, span)); }
+    };
+    if let PatchItemKind::Migrate { old, new, .. } = &decl.kind {
+        check(&old.name, Reference::HistoricalType, decl.part(1).unwrap_or(&decl.span));
+        check(new, Reference::Type, decl.part(2).unwrap_or(&decl.span));
+    }
+    if let PatchItemKind::Migrate { body, .. } = &mut decl.kind { visit_block_references(body, &mut check); }
     out
 }
 

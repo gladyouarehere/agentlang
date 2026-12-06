@@ -80,11 +80,19 @@ enum Shape<'a> {
 }
 
 impl<'a> Shape<'a> {
-    fn value_edge(&self, index: usize) -> Option<&Edge<'a>> {
+    fn next_value_edge(&self, cursor: &mut usize) -> Option<&Edge<'a>> {
+        if let Self::PayloadEnum(variants) = self {
+            for (_, payload) in &variants[*cursor..] {
+                *cursor += 1;
+                if let Some(edge) = payload { return Some(edge); }
+            }
+            return None;
+        }
+        let index = *cursor;
+        *cursor += 1;
         match self {
             Self::Struct(fields) => fields.get(index).map(|(_, ty)| ty),
             Self::Array(elem, _) | Self::Option(elem) | Self::Arena(elem) | Self::Seq(elem) if index == 0 => Some(elem),
-            Self::PayloadEnum(variants) => variants.iter().filter_map(|(_, edge)| edge.as_ref()).nth(index),
             _ => None,
         }
     }
@@ -384,8 +392,7 @@ fn solve(nodes: &BTreeMap<String, (Shape<'_>, &Span)>, roots: &[&str], table: &m
         active.insert(name);
         while let Some((name, next)) = pending.last_mut() {
             let (shape, span) = &nodes[*name];
-            if let Some(edge) = shape.value_edge(*next) {
-                *next += 1;
+            if let Some(edge) = shape.next_value_edge(next) {
                 let dep = edge.name.as_str();
                 if active.contains(dep) {
                     out.push(diagnostic("E_LAYOUT_CYCLE", edge.span, format!("Layout of {dep} depends on itself by value")));
@@ -413,8 +420,8 @@ fn solve(nodes: &BTreeMap<String, (Shape<'_>, &Span)>, roots: &[&str], table: &m
             dependents.entry(&elem.name).or_default().push(name);
             if !table.contains_key(&elem.name) { invalid.push(name.as_str()); }
         } else {
-            for index in 0.. {
-                let Some(edge) = shape.value_edge(index) else { break };
+            let mut cursor = 0;
+            while let Some(edge) = shape.next_value_edge(&mut cursor) {
                 dependents.entry(&edge.name).or_default().push(name);
             }
         }

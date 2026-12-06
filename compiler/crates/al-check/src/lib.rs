@@ -372,6 +372,9 @@ fn declarations(items: &[Item], out: &mut Vec<Diagnostic>) {
             ItemKind::Function(f) => signature(item, &f.signature, out),
             ItemKind::Extern(e) => signature(item, &e.signature, out),
             ItemKind::Struct(s) => for field in &s.fields { hashes(&field.kind.1, out); },
+            ItemKind::Enum(e) => for variant in &e.variants {
+                if let Some(payload) = variant.kind.payload() { hashes(payload, out); }
+            },
             _ => {}
         }
     }

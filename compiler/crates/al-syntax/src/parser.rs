@@ -361,10 +361,12 @@ impl<'s> Parser<'s> {
                     if self.at(&K::Eof) || self.item_start() { return self.unexpected(&["}"]); }
                     let start = self.start_node();
                     let mut locations = None;
-                    match self.cell_member(&mut locations) {
+                    let mut state_type = None;
+                    match self.cell_member(&mut locations, &mut state_type) {
                         Ok(kind) => {
                             let mut member = self.finish_node(start, kind, Vec::new());
                             member.cap_locations = locations;
+                            member.parts = state_type.map(|span| Box::new(vec![span]));
                             members.push(member);
                         }
                         Err(()) => self.sync_stmt(),
@@ -434,14 +436,19 @@ impl<'s> Parser<'s> {
         Ok((EnumDecl { public, name, variants }, end))
     }
 
-    fn cell_member(&mut self, locations: &mut Option<Box<CapLocations>>) -> Parsed<CellMemberKind> {
+    fn cell_member(&mut self, locations: &mut Option<Box<CapLocations>>, state_type: &mut Option<Span>) -> Parsed<CellMemberKind> {
         if !(self.word("state") || self.word("caps") || self.word("invariant")) {
             return self.unexpected(&["state", "caps", "invariant"]);
         }
         let word = self.ident()?;
         self.expect(K::Colon, ":")?;
         let kind = match word.as_str() {
-            "state" => CellMemberKind::State(self.ident()?),
+            "state" => {
+                let start = self.span().clone();
+                let name = self.decl_name()?;
+                *state_type = Some(start.through(&self.last));
+                CellMemberKind::State(name)
+            }
             "caps" => CellMemberKind::Caps(self.cap_list(locations)?),
             _ => CellMemberKind::Invariant(*self.expression()?),
         };
@@ -637,7 +644,8 @@ impl<'s> Parser<'s> {
         let start = self.start_node();
         let focus = self.declaration_focus();
         let mut cap_locations = None;
-        let mut migrate_hash = None;
+        let mut type_span = None;
+        let mut migration_names = Vec::new();
         let public = self.public();
         let (kind, end) = match self.peek() {
             K::Struct => { let (decl, end) = self.struct_decl(public)?; (PatchItemKind::Struct(decl), end) }
@@ -646,10 +654,15 @@ impl<'s> Parser<'s> {
             K::Extern => (PatchItemKind::Extern(self.external(&mut cap_locations)?), Vec::new()),
             K::Migrate => {
                 self.bump();
-                let old = NamedType { name: self.decl_name()?, hash: Some(self.hash()?) };
-                migrate_hash = Some(self.last.clone());
+                let start = self.span().clone();
+                let name = self.decl_name()?;
+                migration_names.push(start.through(&self.last));
+                let old = NamedType { name, hash: Some(self.hash()?) };
+                type_span = Some(self.last.clone());
                 self.expect(K::Arrow, "->")?;
+                let start = self.span().clone();
                 let new = self.decl_name()?;
+                migration_names.push(start.through(&self.last));
                 self.expect(K::LParen, "(")?;
                 let binding = self.ident()?;
                 self.expect(K::RParen, ")")?;
@@ -657,15 +670,17 @@ impl<'s> Parser<'s> {
                 (PatchItemKind::Migrate { old, new, binding, body }, Vec::new())
             }
             _ if self.word("remove") => (PatchItemKind::Remove(self.removal()?), Vec::new()),
-            _ => (PatchItemKind::Member(self.cell_member(&mut cap_locations)?), Vec::new()),
+            _ => (PatchItemKind::Member(self.cell_member(&mut cap_locations, &mut type_span)?), Vec::new()),
         };
         let mut node = self.finish_node(start, kind, end);
         node.focus = focus;
         node.cap_locations = cap_locations;
         if matches!(node.kind, PatchItemKind::Function(_) | PatchItemKind::Extern(_)) {
             node.parts = Some(Box::new(take(&mut self.params)));
-        } else if let Some(hash) = migrate_hash {
-            node.parts = Some(Box::new(vec![hash]));
+        } else if let Some(span) = type_span {
+            let mut parts = vec![span];
+            parts.extend(migration_names);
+            node.parts = Some(Box::new(parts));
         }
         Ok(node)
     }

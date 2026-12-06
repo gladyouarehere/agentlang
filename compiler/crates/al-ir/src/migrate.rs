@@ -74,6 +74,10 @@ pub fn lower_migrate(decl: &PatchItem, new: &ProgramIr, old: &ProgramIr)
         diagnostics.sort_by_key(|d| d.span.start);
         return (None, diagnostics);
     }
-    (Some(MigrateFn { decl:decl.clone(), from_type_hash:resolved[&from.name].clone(),
+    let mut resolved_decl = decl.clone();
+    if let PatchItemKind::Migrate { body, .. } = &mut resolved_decl.kind {
+        new.resolve_block_calls(body);
+    }
+    (Some(MigrateFn { decl:resolved_decl, from_type_hash:resolved[&from.name].clone(),
         to_type_hash:target.unwrap().type_hash.clone(), old_types:resolved, expression_types }), diagnostics)
 }

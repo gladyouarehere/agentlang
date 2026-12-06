@@ -2,7 +2,8 @@
 
 use al_syntax::{Block, ExprKind, FileKind, Item, ItemKind, Program};
 
-use crate::{qname, walk};
+use crate::walk;
+use std::collections::{BTreeSet, HashMap};
 
 /// The frame, drop-plan and diagnostic name of the main block; never a function name.
 pub const MAIN_BLOCK: &str = "@main";
@@ -85,29 +86,26 @@ pub fn is_println(callee: &al_syntax::QName) -> bool {
 /// The requested capabilities of a main block: the union of the capabilities of the effectful
 /// calls written directly in it, sorted and without duplicates.
 pub fn main_caps(items: &[Item], block: &Block) -> Vec<String> {
-    let mut caps = Vec::new();
+    let mut declarations = HashMap::new();
+    for item in items {
+        let sig = match &item.kind {
+            ItemKind::Function(f) => &f.signature,
+            ItemKind::Extern(e) => &e.signature,
+            _ => continue,
+        };
+        declarations.entry((sig.name.name.as_str(), sig.name.member.as_deref()))
+            .or_insert(sig.caps.as_deref().unwrap_or(&[]));
+    }
+    let mut caps = BTreeSet::new();
     walk::visit_block_exprs(block, |expr| {
         let ExprKind::Call(callee, _) = &expr.kind else { return };
         if let Some(builtin) = effect_builtin(callee) {
-            caps.push(builtin.cap.to_string());
-            return;
-        }
-        let name = qname(callee);
-        for item in items {
-            let sig = match &item.kind {
-                ItemKind::Function(f) => &f.signature,
-                ItemKind::Extern(e) => &e.signature,
-                _ => continue,
-            };
-            if qname(&sig.name) == name {
-                caps.extend(sig.caps.iter().flatten().cloned());
-                break;
-            }
+            caps.insert(builtin.cap);
+        } else if let Some(required) = declarations.get(&(callee.name.as_str(), callee.member.as_deref())) {
+            caps.extend(required.iter().map(String::as_str));
         }
     });
-    caps.sort_unstable();
-    caps.dedup();
-    caps
+    caps.into_iter().map(str::to_owned).collect()
 }
 
 /// Whether any expression of the program calls `println`.

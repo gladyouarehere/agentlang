@@ -254,7 +254,7 @@ impl<'a> CTypes<'a> {
     }
 
     /// Destruction helpers of owned composites. A sequence of Copy elements only frees its buffer.
-    pub fn drop_helpers(&self, mut seq_site: impl FnMut(&str) -> u32) -> String {
+    pub fn drop_helpers(&self, mut drop_site: impl FnMut(&str) -> u32) -> String {
         let mut protos = String::new();
         let mut out = String::new();
         for name in self.dependency_order() {
@@ -282,7 +282,7 @@ impl<'a> CTypes<'a> {
             } else if t.kind == "seq" {
                 let elem = self.elem(name);
                 let ec = self.c(elem);
-                let site = seq_site(name);
+                let site = drop_site(name);
                 // Empty values require no service call, including on an older host.
                 writeln!(out, "    if (p->data == NULL) return;").unwrap();
                 // Detach before polling: after a trap, domain reclamation can free the whole old value.
@@ -295,8 +295,10 @@ impl<'a> CTypes<'a> {
                 writeln!(out, "    ctx->api->bytes_destroy(ctx, &old);").unwrap();
             } else {
                 let count = t.count.expect("array count");
-                writeln!(out, "    for (size_t i = 0; i < {count}u; i = al_wrapping_add_usize(i, 1u))").unwrap();
-                writeln!(out, "        {}", self.drop_stmt(self.elem(name), "p->e[i]")).unwrap();
+                let site = drop_site(name);
+                writeln!(out, "    for (size_t i = 0; i < {count}u; i = al_wrapping_add_usize(i, 1u)) {{").unwrap();
+                writeln!(out, "        al_safepoint(ctx, {site}u);").unwrap();
+                writeln!(out, "        {}\n    }}", self.drop_stmt(self.elem(name), "p->e[i]")).unwrap();
             }
             writeln!(out, "}}\n").unwrap();
         }

@@ -542,22 +542,29 @@ static const char *payload_enum_problem(const al_type_desc_t *types, uint32_t ty
         return "payload enum has an invalid alignment";
     if (t->payload_offset < 4 || t->payload_offset > t->size)
         return "payload enum has an invalid payload offset";
-    bool payloads = false, all_copy = true;
+    uint32_t align = 4, max_size = 0;
+    bool all_copy = true;
     for (uint32_t i = 0; i < t->count; i++) {
         const al_field_desc_t *f = &t->fields[i];
         if (!f->name || !t->variants[i] || strcmp(f->name, t->variants[i]))
             return "payload enum variant names disagree";
+        if (f->offset != t->payload_offset) return "payload enum variant is not at the payload offset";
         if (f->type == UINT32_MAX) continue;
         if (f->type >= type_count) return "payload enum variant has an unknown payload type";
         const al_type_desc_t *pt = &types[f->type];
-        if (f->offset != t->payload_offset) return "payload enum variant is not at the payload offset";
-        if (pt->size > t->size - t->payload_offset || (pt->align && t->payload_offset % pt->align))
+        if (!pow2(pt->align) || !pt->size || pt->size % pt->align ||
+            pt->size > t->size - t->payload_offset || t->payload_offset % pt->align)
             return "payload enum variant payload does not fit";
-        payloads = true;
+        if (pt->size > max_size) max_size = pt->size;
+        if (pt->align > align) align = pt->align;
         all_copy = all_copy && pt->is_copy;
     }
-    if (!payloads) return "payload enum has no payload variant";
+    if (!max_size) return "payload enum has no payload variant";
+    uint64_t size = align + ((uint64_t)max_size + align - 1) / align * align;
+    if (t->align != align || t->payload_offset != align || t->size != size)
+        return "payload enum layout disagrees with its variants";
     if (t->is_copy && !all_copy) return "payload enum is marked Copy with an Owned payload";
+    if (t->is_copy != (uint32_t)all_copy) return "payload enum Copy flag disagrees with its variants";
     return NULL;
 }
 
@@ -626,22 +633,26 @@ const char *al_reflect_types_problem(const al_type_desc_t *types, uint32_t type_
 {
     *index_out = 0;
     if (type_count && !types) return "missing type table";
-    bool has_seq = false;
+    bool check_graph = false;
     for (uint32_t i = 0; i < type_count; i++) {
         const al_type_desc_t *t = &types[i];
         const char *why = NULL;
         if (t->kind < AL_K_BOOL || t->kind > AL_K_STRING) why = "unknown type kind";
-        else if (t->kind == AL_K_PAYLOAD_ENUM) why = payload_enum_problem(types, type_count, t);
-        else if (t->kind == AL_K_SEQ) {
-            has_seq = true;
+        else if (t->kind == AL_K_PAYLOAD_ENUM) {
+            check_graph = true;
+            why = payload_enum_problem(types, type_count, t);
+        } else if (t->kind == AL_K_SEQ) {
+            check_graph = true;
             why = seq_problem(types, type_count, t);
-        } else if (t->kind == AL_K_STRING &&
-                 (t->size != sizeof(al_bytes_t) || t->align != _Alignof(al_bytes_t) || t->is_copy))
-            why = "string has an invalid layout";
+        } else if (t->kind == AL_K_STRING || t->kind == AL_K_BYTES) {
+            if (t->size != sizeof(al_bytes_t) || t->align != _Alignof(al_bytes_t) || t->is_copy ||
+                t->elem || t->count || t->payload_offset || t->fields || t->variants)
+                why = t->kind == AL_K_STRING ? "string has an invalid layout" : "byte buffer has an invalid layout";
+        }
         if (why) {
             *index_out = i;
             return why;
         }
     }
-    return has_seq ? layout_graph_problem(types, type_count, index_out) : NULL;
+    return check_graph ? layout_graph_problem(types, type_count, index_out) : NULL;
 }

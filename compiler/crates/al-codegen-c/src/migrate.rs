@@ -477,7 +477,9 @@ impl<'s, 'p, 'a> Emitter<'s, 'p, 'a> {
             "array" => {
                 let g = self.clone_fn(ct.elem(key), n);
                 let count = t.count.unwrap_or(0);
-                writeln!(b, "    for (size_t i = 0; i < {count}u; i = al_wrapping_add_usize(i, 1u))\n        {g}(ctx, &old->e[i], &out->e[i]);").unwrap();
+                let site = self.site(n);
+                writeln!(b, "    for (size_t i = 0; i < {count}u; i = al_wrapping_add_usize(i, 1u)) {{").unwrap();
+                writeln!(b, "        al_safepoint(ctx, {site}u);\n        {g}(ctx, &old->e[i], &out->e[i]);\n    }}").unwrap();
             }
             _ => b.push_str("    *out = *old;\n"),
         }

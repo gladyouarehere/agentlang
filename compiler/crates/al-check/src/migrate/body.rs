@@ -42,7 +42,9 @@ pub(super) fn check(
     options: &Options,
     derive: impl FnMut(&Ty, &Ty) -> Result<usize, Value>,
 ) -> (Option<CheckedBody>, Vec<Diagnostic>) {
-    let MigrateFn { decl, old_types, .. } = migration;
+    let MigrateFn { mut decl, old_types, .. } = migration;
+    let visibility = crate::modules::check_migration_visibility(old, new, &mut decl);
+    if !visibility.is_empty() { return (None, visibility); }
     let PatchItemKind::Migrate { old: from, new: to, binding, body } = &decl.kind else { unreachable!() };
     let scope = Scope {
         bindings: Vec::new(),

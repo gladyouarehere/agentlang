@@ -48,7 +48,7 @@ bool al_reflect_validate(const al_type_desc_t *types, uint32_t type, const void 
                          const char **reason);
 
 /* Load-time structural check of a descriptor's type table: known kinds, valid
- * payload-enum and sequence layouts, and acyclic layout graphs for sequences.
+ * buffer, payload-enum and sequence layouts, and acyclic graphs for the latter two.
  * Returns NULL, or the problem with the offending type index in *index_out. */
 const char *al_reflect_types_problem(const al_type_desc_t *types, uint32_t type_count,
                                      uint32_t *index_out);

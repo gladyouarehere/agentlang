@@ -300,6 +300,10 @@ pub fn add(inout t: Tally, spaces: u64) -> void {
     t.words = t.words + helper(spaces);
 }
 
+pub fn words_on_line(spaces: u64) -> u64 {
+    return helper(spaces);
+}
+
 fn helper(spaces: u64) -> u64 {
     return spaces + 1;
 }
@@ -340,6 +344,15 @@ AL
 cp -R "$live/base" "$live/edit"
 e2e_start "$live/base/app/app.alproj" --paused
 pid=$E2E_PID
+al eval "$E2E_ID" 'text::words_on_line(2u64)'
+assert_exit 0
+assert_field "$AL_OUT" result.value 3
+al exec "$E2E_ID" 'return text::words_on_line(4u64);' --returns u64
+assert_exit 0
+assert_field "$AL_OUT" result.value 5
+al eval "$E2E_ID" 'text::helper(1u64)'
+assert_exit 1
+assert_field "$AL_OUT" error.code E_PRIVATE_ITEM
 al call "$E2E_ID" line 2
 assert_exit 0
 assert_field "$AL_OUT" result.value 3
