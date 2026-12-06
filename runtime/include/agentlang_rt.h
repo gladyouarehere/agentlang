@@ -304,6 +304,21 @@ AL_PRIVATE_INLINE void al_bytes_push(al_ctx_t *ctx, al_bytes_t *b, uint8_t v, ui
     b->len += 1u;
 }
 
+/* Preserve the per-growth quota and trap boundary while filling one polled loop chunk. */
+AL_PRIVATE_INLINE void al_bytes_fill_chunk(al_ctx_t *ctx, al_bytes_t *b, uint8_t v,
+                                           size_t begin, size_t end, uint32_t site)
+{
+    while (begin < end) {
+        if (AL_PRIVATE_UNLIKELY(b->len == b->cap))
+            ctx->api->bytes_grow(ctx, b, site);
+        size_t n = b->cap - b->len;
+        if (n > end - begin) n = end - begin;
+        for (size_t i = 0; i < n; ++i) b->data[b->len + i] = v;
+        b->len += (uint32_t)n;
+        begin += n;
+    }
+}
+
 AL_PRIVATE_INLINE uint8_t al_bytes_get(al_ctx_t *ctx, const al_bytes_t *b, size_t i, uint32_t site)
 {
     if (AL_PRIVATE_UNLIKELY(i >= b->len))

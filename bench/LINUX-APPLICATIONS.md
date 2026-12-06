@@ -59,3 +59,20 @@ the checkout's `HEAD`; record any uncommitted changes separately. Results descri
 software and machine, not other desktops, GPUs or production traffic. The benchmark makes no
 before/after speedup claim: retain the JSON from both runs and compare their output hashes and
 recorded conditions before tuning or claiming an improvement.
+
+## Byte-buffer initialization
+
+The HTTP parser initializes an 8,192-byte request buffer by repeatedly appending a literal byte.
+On the reference CPU, five paired measurements of 500 initializations took 10.107, 9.708, 9.810,
+9.854 and 9.595 ms before tuning, and 8.110, 7.862, 7.781, 15.483 and 7.856 ms after. The
+median fell from 9.810 to 7.862 ms (19.9%). This isolates initialization, not whole requests.
+
+The [before](linux-application-reference.json) and [after](linux-application-tuned.json)
+application runs use the same dataset and host binary. The after run used revision `e4ed232`
+with this byte-fill change uncommitted; its CLI digest identifies the measured build. The after
+run used Xvfb 21.1.26. Median server throughput was 14,993 versus 16,936 requests/s over three
+rounds per run. All budgets passed; these samples are not a general performance guarantee.
+
+Run `sh tests/e2e/linux-language/tune.sh` on the reference machine to compare the complete
+before/after distributions. The script requires the recorded machine, toolchain, dataset and
+budgets to match, checks the application output through `perf.sh`, and fails for a missed budget.

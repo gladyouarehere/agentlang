@@ -849,3 +849,58 @@ fn discarded_sequence_element_and_its_owned_children_are_freed() {
     assert_eq!(run.json["state"]["ticks"], 1);
     assert_eq!(run.json["domain_blocks"], 1, "only the root state should remain: {}", run.json);
 }
+
+#[test]
+fn repeated_byte_push_keeps_contents_quota_and_safepoints() {
+    let src = r#"
+        struct State { data: Bytes }
+        cell c { state: State; }
+        fn fill(inout b: Bytes, lo: usize, hi: usize) -> void {
+            for i in lo..hi { bytes_push(inout b, 0xa5u8); }
+        }
+        fn fill_const(inout b: Bytes) -> void {
+            for i in 0usize..4097 { bytes_push(inout b, 0x5au8); }
+        }
+        fn c.init() -> State { return State { data: bytes_new() }; }
+        fn c.step(inout s: State, dt: f64) -> void {
+            fill(inout s.data, 0, 4097);
+            fill_const(inout s.data);
+            fill(inout s.data, 5, 5);
+            fill(inout s.data, 9, 2);
+            for i in 0usize..3 { bytes_push(inout s.data, cast<u8>(i)); }
+        }
+    "#;
+    let ir = program(src);
+    for cc in compilers() {
+        let dir = TempDir::new("bytes-fill");
+        let bundle = build(&ir, dir.path(), cc, "-O2", &[]).unwrap();
+        let run = run_cell(&bundle.binary, false, &["--ticks".into(), "1".into()]);
+        assert_eq!(run.json["status"], "running", "{cc}: {} {}", run.json, run.stderr);
+        assert_eq!(run.json["state"]["data"]["len"], 8197);
+        assert_eq!(run.json["state"]["data"]["hex"], format!("{}{}000102", "a5".repeat(4097), "5a".repeat(4097)));
+
+        let limited = run_cell(&bundle.binary, false, &["--ticks".into(), "1".into(), "--mem-limit".into(), "48".into()]);
+        assert_eq!(limited.json["status"], "parked", "{cc}: {} {}", limited.json, limited.stderr);
+        assert_eq!(limited.json["trap"]["code"], "TRAP_OOM");
+        assert_eq!(limited.json["trap"]["fn"], "fill");
+        assert_eq!(limited.json["state"]["data"]["len"], 32);
+        assert_eq!(limited.json["state"]["data"]["hex"], "a5".repeat(32));
+
+        let harness = dir.path().join("fill-poll");
+        let output = Command::new(cc).args(["-std=c17", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Werror"])
+            .arg("-I").arg(repo().join("runtime/include"))
+            .arg(repo().join("compiler/crates/al-codegen-c/tests/harness/fill_poll.c"))
+            .arg("-ldl").arg("-o").arg(&harness).output().unwrap();
+        assert!(output.status.success(), "{cc}: {}", String::from_utf8_lossy(&output.stderr));
+        let output = Command::new(harness).arg(&bundle.binary).output().unwrap();
+        assert!(output.status.success(), "{cc}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    let dir = TempDir::new("bytes-fill-asan");
+    let bundle = build(&ir, dir.path(), compilers()[0], "-O1", SANITIZE).unwrap();
+    let run = run_cell(&bundle.binary, true, &["--ticks".into(), "1".into()]);
+    assert_eq!(run.json["status"], "running", "{} {}", run.json, run.stderr);
+    assert_eq!(run.json["state"]["data"]["hex"], format!("{}{}000102", "a5".repeat(4097), "5a".repeat(4097)));
+    let limited = run_cell(&bundle.binary, true, &["--ticks".into(), "1".into(), "--mem-limit".into(), "48".into()]);
+    assert_eq!(limited.json["trap"]["code"], "TRAP_OOM", "{} {}", limited.json, limited.stderr);
+    assert_eq!(limited.json["state"]["data"]["hex"], "a5".repeat(32));
+}

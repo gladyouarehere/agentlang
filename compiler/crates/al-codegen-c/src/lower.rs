@@ -575,25 +575,38 @@ impl<'p, 'a> FnLower<'p, 'a> {
                 let i = self.let_temp(&ty, &l);
                 // `hi` is evaluated once (DESIGN.md §4.7), even if the body changes its place.
                 let h = self.let_temp(&ty, &h);
-                let label = match (const_int(lo), const_int(hi)) {
-                    (Some(a), Some(b)) if b - a <= i128::from(STRIP_ITERS) => self.short_open(site, &i, &h),
-                    _ => self.strip_open(site, &ty, tag, &i, &h),
-                };
-                let c = self.c_ty(&ty);
-                self.line(&format!("{c} {} = {i};", names::local(name)));
-                // Cannot overflow: i < h.
-                self.line(&format!("{i} = al_wrapping_add_{tag}({i}, 1);"));
-                self.scopes.push(Vec::new());
-                self.bind(name, names::local(name), &ty);
-                // An extent bound is the constant count of its array (§10.3).
-                let upper = if ty != "usize" { None } else if let ExprKind::Integer(lit) = &hi.kind {
-                    integer_value(lit).and_then(|n| u32::try_from(n).ok())
-                } else { self.extent(hi) };
-                if let Some(n) = upper { self.range_bounds.push((name.into(), n)); }
-                self.block(body);
-                if upper.is_some() { self.range_bounds.pop(); }
-                self.scopes.pop();
-                self.counted_close(label);
+                let short = matches!((const_int(lo), const_int(hi)),
+                    (Some(a), Some(b)) if b - a <= i128::from(STRIP_ITERS));
+                if ty == "usize" && !short && let Some((call, target, byte)) = byte_fill(body) {
+                    let label = self.loop_open(site);
+                    self.line(&format!("if (!({i} < {h})) break;"));
+                    let end = self.let_temp("usize", &format!("al_strip_end_usize({i}, {h}, {STRIP_ITERS}u)"));
+                    let lv = self.lookup(target).lv;
+                    let value = self.value(byte, false);
+                    let fill_site = self.site(&call.span);
+                    self.line(&format!("al_bytes_fill_chunk(ctx, &({lv}), {value}, {i}, {end}, {fill_site}u);"));
+                    self.forget_slots();
+                    self.line(&format!("{i} = {end};"));
+                    self.loop_close(label);
+                } else {
+                    let label = if short { self.short_open(site, &i, &h) }
+                        else { self.strip_open(site, &ty, tag, &i, &h) };
+                    let c = self.c_ty(&ty);
+                    self.line(&format!("{c} {} = {i};", names::local(name)));
+                    // Cannot overflow: i < h.
+                    self.line(&format!("{i} = al_wrapping_add_{tag}({i}, 1);"));
+                    self.scopes.push(Vec::new());
+                    self.bind(name, names::local(name), &ty);
+                    // An extent bound is the constant count of its array (§10.3).
+                    let upper = if ty != "usize" { None } else if let ExprKind::Integer(lit) = &hi.kind {
+                        integer_value(lit).and_then(|n| u32::try_from(n).ok())
+                    } else { self.extent(hi) };
+                    if let Some(n) = upper { self.range_bounds.push((name.into(), n)); }
+                    self.block(body);
+                    if upper.is_some() { self.range_bounds.pop(); }
+                    self.scopes.pop();
+                    self.counted_close(label);
+                }
             }
             ForIter::Handles(place) => {
                 let plan = self.plan(place);
@@ -1502,6 +1515,19 @@ pub fn mutates(e: &Expr) -> bool {
         _ => {}
     });
     found
+}
+
+fn byte_fill(body: &Block) -> Option<(&Expr, &str, &Expr)> {
+    let [stmt] = body.kind.as_slice() else { return None };
+    let StmtKind::Call(call) = &stmt.kind else { return None };
+    let ExprKind::Call(q, args) = &call.kind else { return None };
+    let [target, byte] = args.as_slice() else { return None };
+    let ExprKind::Name(name) = &target.value.kind else { return None };
+    if q.name != "bytes_push" || q.member.is_some() || target.mode != Mode::InOut
+        || byte.mode != Mode::Value || !matches!(byte.value.kind, ExprKind::Integer(_)) {
+        return None;
+    }
+    Some((call, name, &byte.value))
 }
 
 /// The value of an integer literal, possibly negated: the bounds of a range whose trip count is
