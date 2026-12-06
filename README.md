@@ -190,7 +190,7 @@ rm -rf "$work"
 unset AGENTLANG_RUNTIME_DIR AGENTLANG_WINDOW_SOCKET AGENTLANG_SOUND_SOCKET
 ```
 
-`sh tests/e2e/linux-language/guide.sh` executes these blocks with a fresh home and prefix, a private Xvfb display and a silent PCM capture. It requires Xvfb and X11/XTest development files in addition to the dependencies above. The toolchain's `make uninstall PREFIX="$prefix"` removes only its unchanged installed files; the separately installed `word-count` package and launcher are not part of that uninstall.
+`sh tests/e2e/linux-language/guide.sh` executes these blocks with a fresh home and prefix, a private Xvfb display and a silent PCM capture. It requires Xvfb and X11/XTest development files in addition to the dependencies above; without them, or under root, it prints a `skipped:` line and exits 77, which `make test` reports as a skip. The toolchain's `make uninstall PREFIX="$prefix"` removes only its unchanged installed files; the separately installed `word-count` package and launcher are not part of that uninstall.
 
 ## Quickstart
 

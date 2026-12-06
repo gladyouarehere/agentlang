@@ -2,11 +2,12 @@
 # Run from the repository root: sh tests/e2e/linux-language/guide.sh
 set -eu
 
-[ "$(uname -s)" = Linux ] && [ "$(id -u)" -ne 0 ] || { echo 'guide requires an unprivileged Linux account' >&2; exit 1; }
-command -v Xvfb >/dev/null || { echo 'guide requires Xvfb' >&2; exit 1; }
-command -v pkg-config >/dev/null && pkg-config --exists sdl2 x11 xtst libpulse-simple || {
-    echo 'guide requires SDL2, X11, XTest and PulseAudio development files' >&2; exit 1;
-}
+# A missing prerequisite skips the guide (exit 77, as tests/e2e/linux-language/run.sh expects).
+skip() { echo "skipped: $*" >&2; exit 77; }
+[ "$(uname -s)" = Linux ] && [ "$(id -u)" -ne 0 ] || skip 'guide acceptance requires an unprivileged Linux account'
+command -v Xvfb >/dev/null || skip 'guide acceptance requires Xvfb'
+command -v pkg-config >/dev/null && pkg-config --exists sdl2 x11 xtst libpulse-simple ||
+    skip 'SDL2, X11, XTest and PulseAudio development files required'
 
 root=$(pwd -P)
 tmp=$(mktemp -d /tmp/al-guide-test.XXXXXX)
