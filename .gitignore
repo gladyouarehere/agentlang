@@ -5,6 +5,8 @@
 # C runtime & bundle build artifacts
 /runtime/build/
 /build/
+# Separately built Linux providers (`make -C providers/<name>`, DESIGN.md §10.6)
+/providers/*/build/
 *.o
 *.a
 *.so
