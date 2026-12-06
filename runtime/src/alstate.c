@@ -255,7 +255,8 @@ static bool value_size(const al_type_desc_t *types, uint32_t type, const unsigne
         }
         return true;
     }
-    case AL_K_BYTES: {
+    case AL_K_BYTES:
+    case AL_K_STRING: {
         al_bytes_t b;
         memcpy(&b, p, sizeof(b));
         return add_size(total, 4) && add_size(total, b.len);
@@ -378,7 +379,8 @@ static void enc_value(encoder *e, const al_type_desc_t *types, uint32_t type,
         }
         break;
     }
-    case AL_K_BYTES: {
+    case AL_K_BYTES:
+    case AL_K_STRING: {
         al_bytes_t b;
         memcpy(&b, p, sizeof(b));
         enc_le(e, b.len, 4);
@@ -582,8 +584,8 @@ static bool dec_arena(decoder *d, const al_type_desc_t *t, unsigned char *p)
     return true;
 }
 
-/* A62: u32 len, then len raw bytes. The capacity of the restored buffer is len. */
-static bool dec_bytes(decoder *d, unsigned char *p)
+/* u32 length, followed by that many bytes; strings additionally require valid UTF-8. */
+static bool dec_bytes(decoder *d, unsigned char *p, bool text)
 {
     uint32_t len;
     if (!dec_u32(d, &len, "truncated byte buffer length")) return false;
@@ -593,6 +595,8 @@ static bool dec_bytes(decoder *d, unsigned char *p)
         b.data = dec_alloc(d, len, 1);
         if (!b.data) return false;
         if (!dec_get(d, b.data, len, "truncated byte buffer")) return false;
+        if (text && al_utf8_valid_prefix(NULL, b.data, len, 0) != len)
+            return dec_invalid(d, "string is not well-formed UTF-8");
         b.len = b.cap = len;
     }
     memcpy(p, &b, sizeof(b));
@@ -617,7 +621,7 @@ static uint64_t min_wire_size(const al_type_desc_t *types, uint32_t type)
         uint64_t n = min_wire_size(types, t->elem);
         return t->count && n > UINT64_MAX / t->count ? UINT64_MAX : n * t->count;
     }
-    case AL_K_SEQ: case AL_K_BYTES: case AL_K_PAYLOAD_ENUM: return 4;
+    case AL_K_SEQ: case AL_K_BYTES: case AL_K_STRING: case AL_K_PAYLOAD_ENUM: return 4;
     case AL_K_ARENA: return 8;
     default: return 1; /* Option tag */
     }
@@ -694,7 +698,8 @@ static bool dec_value(decoder *d, uint32_t type, unsigned char *p)
     case AL_K_ARENA:
         return dec_arena(d, t, p);
     case AL_K_BYTES:
-        return dec_bytes(d, p);
+    case AL_K_STRING:
+        return dec_bytes(d, p, t->kind == AL_K_STRING);
     case AL_K_SEQ:
         return dec_seq(d, t, p);
     default: {

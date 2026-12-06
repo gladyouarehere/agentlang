@@ -67,18 +67,44 @@ static bool write_hex(al_json_t *j, const al_bytes_t *b, size_t skip, size_t tak
     return ok;
 }
 
+/* Find a code-point boundary without ever splitting its encoded bytes. */
+static size_t char_offset(const al_bytes_t *s, size_t i, size_t chars)
+{
+    while (i < s->len) {
+        if (!al_utf8_is_cont(s->data[i])) {
+            if (!chars) break;
+            --chars;
+        }
+        ++i;
+    }
+    return i;
+}
+
+static bool write_text(al_json_t *j, const al_bytes_t *s, size_t skip, size_t take, size_t chars)
+{
+    if (!take) return al_json_string_n(j, "", 0);
+    size_t start = skip ? char_offset(s, 0, skip) : 0;
+    size_t end = skip + take == chars ? s->len : char_offset(s, start, take);
+    return al_json_string_n(j, (const char *)s->data + start, end - start);
+}
+
 static bool write_value(writer *w, uint32_t type, const unsigned char *p, size_t depth)
 {
     const al_type_desc_t *t = &w->types[type];
     al_json_t *j = w->json;
-    size_t skip = 0, take = 0;
+    size_t skip = 0, take = 0, chars = 0;
     if (t->kind == AL_K_ARRAY) window(w, t->count, &skip, &take);
     if (t->kind == AL_K_ARENA) window(w, ((const al_arena_t *)p)->len, &skip, &take);
     if (t->kind == AL_K_BYTES || t->kind == AL_K_SEQ)
         window(w, ((const al_bytes_t *)p)->len, &skip, &take);
+    if (t->kind == AL_K_STRING) {
+        const al_bytes_t *s = (const al_bytes_t *)p;
+        chars = al_private_string_count(s->data, s->len);
+        window(w, chars, &skip, &take);
+    }
     if (t->kind == AL_K_PAYLOAD_ENUM && load_tag(p) >= t->count) return false;
     if (!depth && (t->kind == AL_K_STRUCT || t->kind == AL_K_ARRAY || t->kind == AL_K_ARENA ||
-                   t->kind == AL_K_BYTES || t->kind == AL_K_SEQ ||
+                   t->kind == AL_K_BYTES || t->kind == AL_K_SEQ || t->kind == AL_K_STRING ||
                    (t->kind == AL_K_OPTION && *p == 1) ||
                    (t->kind == AL_K_PAYLOAD_ENUM && active_payload(t, p) != UINT32_MAX))) {
         w->page->truncated = true;
@@ -157,6 +183,10 @@ static bool write_value(writer *w, uint32_t type, const unsigned char *p, size_t
         return al_json_object_begin(j) && al_json_key(j, "len") && al_json_u64(j, b->len) &&
                al_json_key(j, "hex") && write_hex(j, b, skip, take) && al_json_object_end(j);
     }
+    case AL_K_STRING:
+        return al_json_object_begin(j) && al_json_key(j, "chars") && al_json_u64(j, chars) &&
+               al_json_key(j, "text") && write_text(j, (const al_bytes_t *)p, skip, take, chars) &&
+               al_json_object_end(j);
     default: return false;
     }
 }
@@ -290,7 +320,8 @@ static bool walk(const al_type_desc_t *types, uint32_t type, const unsigned char
     if (t->is_copy) return true;
     switch (t->kind) {
     case AL_K_ARENA: return !arena || arena((const al_arena_t *)p, t->elem, user);
-    case AL_K_BYTES: return !bytes || bytes((const al_bytes_t *)p, user);
+    case AL_K_BYTES:
+    case AL_K_STRING: return !bytes || bytes((const al_bytes_t *)p, user);
     case AL_K_SEQ: {
         const al_seq_t *s = (const al_seq_t *)p;
         if (bytes && !bytes(s, user)) return false;
@@ -353,6 +384,7 @@ static bool clone_owned(const al_type_desc_t *types, uint32_t type, const unsign
     case AL_K_ARENA:
         return al_arena_clone_in(domain, (const al_arena_t *)src, (al_arena_t *)dst);
     case AL_K_BYTES:
+    case AL_K_STRING:
         return al_bytes_clone_in(domain, (const al_bytes_t *)src, (al_bytes_t *)dst);
     case AL_K_SEQ: {
         const al_seq_t *s = (const al_seq_t *)src;
@@ -468,10 +500,13 @@ static const char *invalid(const al_type_desc_t *types, uint32_t type, const uns
         if (reusable) return "incomplete free list";
         break;
     }
-    case AL_K_BYTES: {
+    case AL_K_BYTES:
+    case AL_K_STRING: {
         const al_bytes_t *b = (const al_bytes_t *)p;
         if (b->len > b->cap) return "byte length exceeds capacity";
         if ((b->cap != 0) != (b->data != NULL)) return "invalid byte buffer";
+        if (t->kind == AL_K_STRING && al_utf8_valid_prefix(NULL, b->data, b->len, 0) != b->len)
+            return "string is not well-formed UTF-8";
         break;
     }
     case AL_K_SEQ: {
@@ -595,12 +630,14 @@ const char *al_reflect_types_problem(const al_type_desc_t *types, uint32_t type_
     for (uint32_t i = 0; i < type_count; i++) {
         const al_type_desc_t *t = &types[i];
         const char *why = NULL;
-        if (t->kind < AL_K_BOOL || t->kind > AL_K_SEQ) why = "unknown type kind";
+        if (t->kind < AL_K_BOOL || t->kind > AL_K_STRING) why = "unknown type kind";
         else if (t->kind == AL_K_PAYLOAD_ENUM) why = payload_enum_problem(types, type_count, t);
         else if (t->kind == AL_K_SEQ) {
             has_seq = true;
             why = seq_problem(types, type_count, t);
-        }
+        } else if (t->kind == AL_K_STRING &&
+                 (t->size != sizeof(al_bytes_t) || t->align != _Alignof(al_bytes_t) || t->is_copy))
+            why = "string has an invalid layout";
         if (why) {
             *index_out = i;
             return why;

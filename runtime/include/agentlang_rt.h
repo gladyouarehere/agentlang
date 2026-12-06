@@ -68,9 +68,11 @@ enum {
     AL_K_ENUM, AL_K_STRUCT, AL_K_ARRAY, AL_K_OPTION, AL_K_HANDLE, AL_K_ARENA,
     AL_K_BYTES, /* A62 */
     AL_K_PAYLOAD_ENUM, /* u32 tag at 0; fields[i] per variant, type UINT32_MAX for a unit variant (DESIGN.md §10.6.3) */
-    AL_K_SEQ
+    AL_K_SEQ,
+    AL_K_STRING /* A79: an al_bytes_t whose bytes are well-formed UTF-8 (DESIGN.md §10.6.18) */
 };
-_Static_assert(AL_K_ARENA == 18 && AL_K_BYTES == 19 && AL_K_PAYLOAD_ENUM == 20 && AL_K_SEQ == 21,
+_Static_assert(AL_K_ARENA == 18 && AL_K_BYTES == 19 && AL_K_PAYLOAD_ENUM == 20 &&
+               AL_K_SEQ == 21 && AL_K_STRING == 22,
                "agentlang ABI 1 type kinds");
 
 enum { AL_UNIT_EVAL = 1, AL_UNIT_EXEC = 2 };
@@ -361,6 +363,422 @@ AL_PRIVATE_INLINE void al_arg_get(al_ctx_t *ctx, al_fnptr_t count, al_fnptr_t le
     *dst = (al_bytes_t){0};
     for (size_t j = 0; j < n; ++j)
         al_bytes_push(ctx, dst, ((uint8_t (*)(al_ctx_t *, size_t, size_t))byte)(ctx, i, j), site);
+}
+
+/* A79 UTF-8 text. Offsets are byte offsets, and a boundary is the end of the string
+ * or the start of a code point. Writers publish the new length only on success. */
+
+enum { AL_PRIVATE_STRING_CHUNK = 4096 };
+
+AL_PRIVATE_INLINE size_t al_private_string_chunk(size_t n)
+{
+    return n < AL_PRIVATE_STRING_CHUNK ? n : AL_PRIVATE_STRING_CHUNK;
+}
+
+/* Bound the combined work of the search's nested loops between safepoints. */
+AL_PRIVATE_INLINE void al_private_string_tick(al_ctx_t *ctx, uint32_t site, size_t *left)
+{
+    if (AL_PRIVATE_UNLIKELY(--*left == 0)) {
+        al_safepoint(ctx, site);
+        *left = AL_PRIVATE_STRING_CHUNK;
+    }
+}
+
+AL_PRIVATE_INLINE int al_private_string_memcmp(al_ctx_t *ctx, const uint8_t *a, const uint8_t *b,
+                                              size_t n, uint32_t site)
+{
+    while (n) {
+        size_t chunk = al_private_string_chunk(n);
+        al_safepoint(ctx, site);
+        int cmp = __builtin_memcmp(a, b, chunk);
+        if (cmp) return cmp;
+        a += chunk;
+        b += chunk;
+        n -= chunk;
+    }
+    return 0;
+}
+
+/* Decode the width of one scalar in p[0, n), n >= 1. On invalid input, return the
+ * length of the maximal ill-formed subpart (Unicode §3.9), at least 1. */
+AL_PRIVATE_INLINE size_t al_utf8_step(const uint8_t *p, size_t n, bool *ok)
+{
+    uint8_t c = p[0], lo = 0x80u, hi = 0xBFu;
+    size_t w;
+    *ok = false;
+    if (c < 0x80u) {
+        *ok = true;
+        return 1;
+    }
+    if (c >= 0xC2u && c <= 0xDFu) {
+        w = 2;
+    } else if (c >= 0xE0u && c <= 0xEFu) {
+        w = 3;
+        if (c == 0xE0u) lo = 0xA0u;
+        if (c == 0xEDu) hi = 0x9Fu;
+    } else if (c >= 0xF0u && c <= 0xF4u) {
+        w = 4;
+        if (c == 0xF0u) lo = 0x90u;
+        if (c == 0xF4u) hi = 0x8Fu;
+    } else {
+        return 1;
+    }
+    for (size_t k = 1; k < w; k++) {
+        if (k >= n || p[k] < lo || p[k] > hi) return k;
+        lo = 0x80u;
+        hi = 0xBFu;
+    }
+    *ok = true;
+    return w;
+}
+
+/* The length of the longest well-formed prefix of p[0, n). The host may omit polls. */
+AL_PRIVATE_INLINE size_t al_utf8_valid_prefix(al_ctx_t *ctx, const uint8_t *p, size_t n, uint32_t site)
+{
+    size_t i = 0;
+    while (i < n) {
+        /* A scalar starting before the cut may read up to three bytes past it. */
+        size_t end = i + al_private_string_chunk(n - i);
+        if (end < n) end -= 3;
+        if (ctx) al_safepoint(ctx, site);
+        while (i < end) {
+            if (p[i] < 0x80u) {
+                ++i;
+                continue;
+            }
+            bool ok;
+            size_t w = al_utf8_step(p + i, n - i, &ok);
+            if (!ok) return i;
+            i += w;
+        }
+    }
+    return n;
+}
+
+AL_PRIVATE_INLINE bool al_utf8_is_cont(uint8_t c) { return (c & 0xC0u) == 0x80u; }
+
+AL_PRIVATE_INLINE size_t al_utf8_lead_width(uint8_t c)
+{
+    return c < 0x80u ? 1u : c < 0xE0u ? 2u : c < 0xF0u ? 3u : 4u;
+}
+
+AL_PRIVATE_INLINE bool al_string_boundary(const al_bytes_t *s, size_t i)
+{
+    return i == s->len || (i < s->len && !al_utf8_is_cont(s->data[i]));
+}
+
+AL_PRIVATE_INLINE al_str_t al_string_view(const al_bytes_t *s)
+{
+    return (al_str_t){s->data ? (const char *)s->data : "", s->len};
+}
+
+/* Grow via the Bytes capacity schedule. Apply each successful growth to the
+ * header immediately: a subsequent OOM may keep that space, never new bytes. */
+AL_PRIVATE_INLINE void al_string_reserve(al_ctx_t *ctx, al_bytes_t *s, size_t extra, uint32_t site)
+{
+    if (AL_PRIVATE_UNLIKELY(extra > (size_t)(AL_BYTES_MAX - s->len)))
+        al_trap(ctx, AL_TRAP_OOM, site);
+    while (AL_PRIVATE_UNLIKELY((size_t)(s->cap - s->len) < extra)) {
+        al_bytes_t full = *s;
+        full.len = full.cap; /* bytes_grow acts on full buffers. */
+        al_safepoint(ctx, site);
+        ctx->api->bytes_grow(ctx, &full, site);
+        s->data = full.data;
+        s->cap = full.cap;
+    }
+}
+
+/* Append n bytes that are known to keep the string well-formed. */
+AL_PRIVATE_INLINE void al_string_push_raw(al_ctx_t *ctx, al_bytes_t *s, const void *p, size_t n,
+                                         uint32_t site)
+{
+    if (!n) return;
+    al_string_reserve(ctx, s, n, site);
+    uint8_t *dst = s->data + s->len;
+    const uint8_t *src = p;
+    for (size_t i = 0; i < n;) {
+        size_t chunk = al_private_string_chunk(n - i);
+        al_safepoint(ctx, site);
+        __builtin_memcpy(dst + i, src + i, chunk);
+        i += chunk;
+    }
+    s->len += (uint32_t)n;
+}
+
+/* A literal is well-formed UTF-8 by construction. */
+AL_PRIVATE_INLINE void al_string_push_str(al_ctx_t *ctx, al_bytes_t *s, al_str_t lit, uint32_t site)
+{
+    al_string_push_raw(ctx, s, lit.ptr, lit.len, site);
+}
+
+AL_PRIVATE_INLINE void al_string_append(al_ctx_t *ctx, al_bytes_t *s, const al_bytes_t *t, uint32_t site)
+{
+    al_string_push_raw(ctx, s, t->data, t->len, site);
+}
+
+AL_PRIVATE_INLINE void al_string_push_char(al_ctx_t *ctx, al_bytes_t *s, uint32_t c, uint32_t site)
+{
+    uint8_t buf[4];
+    size_t n;
+    if (AL_PRIVATE_UNLIKELY((c >= 0xD800u && c <= 0xDFFFu) || c > 0x10FFFFu))
+        al_trap(ctx, AL_TRAP_CAST_RANGE, site);
+    if (c < 0x80u) {
+        buf[0] = (uint8_t)c;
+        n = 1;
+    } else if (c < 0x800u) {
+        buf[0] = (uint8_t)(0xC0u | (c >> 6));
+        buf[1] = (uint8_t)(0x80u | (c & 0x3Fu));
+        n = 2;
+    } else if (c < 0x10000u) {
+        buf[0] = (uint8_t)(0xE0u | (c >> 12));
+        buf[1] = (uint8_t)(0x80u | ((c >> 6) & 0x3Fu));
+        buf[2] = (uint8_t)(0x80u | (c & 0x3Fu));
+        n = 3;
+    } else {
+        buf[0] = (uint8_t)(0xF0u | (c >> 18));
+        buf[1] = (uint8_t)(0x80u | ((c >> 12) & 0x3Fu));
+        buf[2] = (uint8_t)(0x80u | ((c >> 6) & 0x3Fu));
+        buf[3] = (uint8_t)(0x80u | (c & 0x3Fu));
+        n = 4;
+    }
+    al_string_push_raw(ctx, s, buf, n, site);
+}
+
+AL_PRIVATE_INLINE size_t al_string_len(const al_bytes_t *s) { return al_bytes_len(s); }
+
+/* Host-side reflection operates on the whole buffer without cell safepoints. */
+AL_PRIVATE_INLINE size_t al_private_string_count(const uint8_t *p, size_t n)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < n; i++) count += !al_utf8_is_cont(p[i]);
+    return count;
+}
+
+AL_PRIVATE_INLINE size_t al_string_char_count(al_ctx_t *ctx, const al_bytes_t *s, uint32_t site)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < s->len;) {
+        size_t chunk = al_private_string_chunk(s->len - i);
+        al_safepoint(ctx, site);
+        count += al_private_string_count(s->data + i, chunk);
+        i += chunk;
+    }
+    return count;
+}
+
+AL_PRIVATE_INLINE uint8_t al_string_byte(al_ctx_t *ctx, const al_bytes_t *s, size_t i, uint32_t site)
+{
+    return al_bytes_get(ctx, s, i, site);
+}
+
+/* TRAP_INDEX_OOB unless i starts a code point; its lead byte decides the width. */
+AL_PRIVATE_INLINE uint32_t al_string_char_at(al_ctx_t *ctx, const al_bytes_t *s, size_t i, uint32_t site)
+{
+    if (AL_PRIVATE_UNLIKELY(i >= s->len || al_utf8_is_cont(s->data[i])))
+        al_trap(ctx, AL_TRAP_INDEX_OOB, site);
+    const uint8_t *p = s->data + i;
+    uint32_t c = p[0];
+    switch (al_utf8_lead_width(p[0])) {
+    case 1: return c;
+    case 2: return ((c & 0x1Fu) << 6) | ((uint32_t)p[1] & 0x3Fu);
+    case 3: return ((c & 0x0Fu) << 12) | (((uint32_t)p[1] & 0x3Fu) << 6) | ((uint32_t)p[2] & 0x3Fu);
+    default:
+        return ((c & 0x07u) << 18) | (((uint32_t)p[1] & 0x3Fu) << 12) |
+               (((uint32_t)p[2] & 0x3Fu) << 6) | ((uint32_t)p[3] & 0x3Fu);
+    }
+}
+
+AL_PRIVATE_INLINE size_t al_string_next(al_ctx_t *ctx, const al_bytes_t *s, size_t i, uint32_t site)
+{
+    if (AL_PRIVATE_UNLIKELY(i >= s->len || al_utf8_is_cont(s->data[i])))
+        al_trap(ctx, AL_TRAP_INDEX_OOB, site);
+    return i + al_utf8_lead_width(s->data[i]);
+}
+
+/* A copy of bytes [start, end) into out, which owns nothing on entry. */
+AL_PRIVATE_INLINE void al_string_slice(al_ctx_t *ctx, const al_bytes_t *s, size_t start, size_t end,
+                                       al_bytes_t *out, uint32_t site)
+{
+    *out = (al_bytes_t){0};
+    if (AL_PRIVATE_UNLIKELY(start > end || !al_string_boundary(s, start) ||
+                            !al_string_boundary(s, end)))
+        al_trap(ctx, AL_TRAP_INDEX_OOB, site);
+    if (start != end) al_string_push_raw(ctx, out, s->data + start, end - start, site);
+}
+
+/* Crochemore-Perrin two-way search: the maximal suffix of x[0, m) under the byte order
+ * (reverse: the opposite order). Returns the index before the suffix (SIZE_MAX for the whole
+ * string) and its period in *period. Unsigned wraparound of SIZE_MAX + k is intended. */
+AL_PRIVATE_INLINE size_t al_private_max_suffix(al_ctx_t *ctx, const uint8_t *x, size_t m,
+                                             bool reverse, size_t *period, size_t *left, uint32_t site)
+{
+    size_t ip = SIZE_MAX, jp = 0, k = 1, p = 1;
+    while (jp + k < m) {
+        al_private_string_tick(ctx, site, left);
+        uint8_t a = x[ip + k], b = x[jp + k];
+        if (a == b) {
+            if (k == p) {
+                jp += p;
+                k = 1;
+            } else {
+                ++k;
+            }
+        } else if (reverse ? a < b : a > b) {
+            jp += k;
+            k = 1;
+            p = jp - ip;
+        } else {
+            ip = jp++;
+            k = p = 1;
+        }
+    }
+    *period = p;
+    return ip;
+}
+
+/* First occurrence of x[0, m) in h[0, n), 1 <= m <= n, in linear time and constant space. */
+AL_PRIVATE_INLINE bool al_private_two_way(al_ctx_t *ctx, const uint8_t *h, size_t n,
+                                         const uint8_t *x, size_t m, size_t *at, uint32_t site)
+{
+    size_t p, q, left = 1;
+    size_t ms = al_private_max_suffix(ctx, x, m, false, &p, &left, site);
+    size_t ms2 = al_private_max_suffix(ctx, x, m, true, &q, &left, site);
+    if (ms2 + 1u > ms + 1u) {
+        ms = ms2;
+        p = q;
+    }
+    /* Critical factorization x = x[0, ms + 1) x[ms + 1, m). */
+    size_t mem0;
+    if (ms == SIZE_MAX || al_private_string_memcmp(ctx, x, x + p, ms + 1u, site) == 0) {
+        mem0 = m - p;
+    } else {
+        mem0 = 0;
+        p = (ms > m - ms - 1u ? ms : m - ms - 1u) + 1u;
+    }
+    size_t pos = 0, mem = 0;
+    while (n - pos >= m) {
+        al_private_string_tick(ctx, site, &left);
+        const uint8_t *y = h + pos;
+        size_t k = ms + 1u > mem ? ms + 1u : mem;
+        while (k < m && x[k] == y[k]) {
+            al_private_string_tick(ctx, site, &left);
+            ++k;
+        }
+        if (k < m) {
+            pos += k - ms;
+            mem = 0;
+            continue;
+        }
+        k = ms + 1u;
+        while (k > mem && x[k - 1u] == y[k - 1u]) {
+            al_private_string_tick(ctx, site, &left);
+            --k;
+        }
+        if (k <= mem) {
+            *at = pos;
+            return true;
+        }
+        pos += p;
+        mem = mem0;
+    }
+    return false;
+}
+
+/* A nonempty well-formed p starts at a boundary in every byte match. An empty
+ * p finds the first boundary at or after from, including the end of t. */
+AL_PRIVATE_INLINE bool al_string_find(al_ctx_t *ctx, const al_bytes_t *t, const al_bytes_t *p,
+                                    size_t from, size_t *at, uint32_t site)
+{
+    size_t n = t->len, m = p->len;
+    if (from > n) return false;
+    if (!m) {
+        while (from < n && al_utf8_is_cont(t->data[from])) ++from;
+        *at = from;
+        return true;
+    }
+    if (m > n - from) return false;
+    size_t i;
+    if (!al_private_two_way(ctx, t->data + from, n - from, p->data, m, &i, site)) return false;
+    *at = from + i;
+    return true;
+}
+
+AL_PRIVATE_INLINE bool al_string_eq(al_ctx_t *ctx, const al_bytes_t *a, const al_bytes_t *b, uint32_t site)
+{
+    return a->len == b->len && al_private_string_memcmp(ctx, a->data, b->data, a->len, site) == 0;
+}
+
+AL_PRIVATE_INLINE int32_t al_string_cmp(al_ctx_t *ctx, const al_bytes_t *a, const al_bytes_t *b,
+                                       uint32_t site)
+{
+    size_t n = a->len < b->len ? a->len : b->len;
+    int r = al_private_string_memcmp(ctx, a->data, b->data, n, site);
+    if (r) return r < 0 ? -1 : 1;
+    return a->len < b->len ? -1 : a->len > b->len ? 1 : 0;
+}
+
+AL_PRIVATE_INLINE void al_string_clear(al_bytes_t *s) { al_bytes_clear(s); }
+
+AL_PRIVATE_INLINE bool al_string_push_utf8(al_ctx_t *ctx, al_bytes_t *s, const al_bytes_t *b, uint32_t site)
+{
+    size_t n = b->len;
+    if (al_utf8_valid_prefix(ctx, b->data, n, site) != n) return false;
+    al_string_push_raw(ctx, s, b->data, n, site);
+    return true;
+}
+
+/* Size the result before writing it so OOM leaves the string's bytes unchanged. */
+AL_PRIVATE_INLINE size_t al_string_push_utf8_lossy(al_ctx_t *ctx, al_bytes_t *s, const al_bytes_t *b,
+                                                   uint32_t site)
+{
+    size_t n = b->len, out = 0, bad = 0, left = 0;
+    for (size_t i = 0; i < n;) {
+        if (AL_PRIVATE_UNLIKELY(left < 4)) {
+            al_safepoint(ctx, site);
+            left = AL_PRIVATE_STRING_CHUNK;
+        }
+        bool ok;
+        size_t w = al_utf8_step(b->data + i, n - i, &ok);
+        out += ok ? w : 3u;
+        bad += !ok;
+        left -= w;
+        i += w;
+    }
+    if (!bad) {
+        al_string_push_raw(ctx, s, b->data, n, site);
+        return 0;
+    }
+    al_string_reserve(ctx, s, out, site);
+    uint8_t *d = s->data + s->len;
+    left = 0;
+    for (size_t i = 0; i < n;) {
+        if (AL_PRIVATE_UNLIKELY(left < 4)) {
+            al_safepoint(ctx, site);
+            left = AL_PRIVATE_STRING_CHUNK;
+        }
+        bool ok;
+        size_t w = al_utf8_step(b->data + i, n - i, &ok);
+        if (ok) {
+            __builtin_memcpy(d, b->data + i, w);
+            d += w;
+            left -= w;
+        } else {
+            d[0] = 0xEFu;
+            d[1] = 0xBFu;
+            d[2] = 0xBDu;
+            d += 3;
+            left -= 3;
+        }
+        i += w;
+    }
+    s->len += (uint32_t)out;
+    return bad;
+}
+
+AL_PRIVATE_INLINE void al_string_to_bytes(al_ctx_t *ctx, const al_bytes_t *s, al_bytes_t *out, uint32_t site)
+{
+    *out = (al_bytes_t){0};
+    al_string_push_raw(ctx, out, s->data, s->len, site);
 }
 
 

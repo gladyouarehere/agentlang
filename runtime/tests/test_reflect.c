@@ -724,7 +724,7 @@ static void payload_enums(void)
         assert(why && !strcmp(why, reason) && index == (at)); \
     } while (0)
     BAD_TYPES(bad[PE_U32].kind = 0, "unknown type kind", PE_U32);
-    BAD_TYPES(bad[PE_U32].kind = AL_K_SEQ + 1, "unknown type kind", PE_U32);
+    BAD_TYPES(bad[PE_U32].kind = AL_K_STRING + 1, "unknown type kind", PE_U32);
     BAD_TYPES(vf[1].type = PE_N, "payload enum variant has an unknown payload type", PE_JOBS);
     BAD_TYPES(bad[PE_JOBS].count = 0, "payload enum has no variant table", PE_JOBS);
     BAD_TYPES(bad[PE_JOBS].variants = NULL, "payload enum has no variant table", PE_JOBS);
