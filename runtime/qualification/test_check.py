@@ -205,7 +205,7 @@ class InterpretationTest(unittest.TestCase):
             del check.REVIEWED[(build, 0x1000)]
 
     def test_landing_jump_only_in_the_guards_jumpers(self):
-        # __builtin_longjmp in a sanitizer host: the load of %rsp ends the path.
+        # __builtin_longjmp in x86-64 hosts: the load of %rsp ends the path.
         jump = ['push   %rbp', 'mov    %rsp,%rbp', 'mov    0xa8(%rax),%rcx', 'mov    0x10(%rdx),%rsp',
                 'mov    %rax,%rbp', 'jmp    *%rcx']
         for name in check.LANDING_JUMPS:
@@ -283,8 +283,10 @@ class FakeHost:
             exe[name] = ['ret']
         exe.update(providers)
         # Platform imports: the provider functions no other function calls.
+        reserved = {'al_guard_trap', 'al_guard_stack_smash', *check.NATIVE}
         self.imports = sorted(name for name in providers
-                              if not any(f'<{name}>' in line for body in providers.values() for line in body))
+                              if name not in reserved
+                              and not any(f'<{name}>' in line for body in providers.values() for line in body))
         exe_image = image(exe)
         lib_image = image(libc)
         undefined = sorted({line.split('<')[1].split('@plt')[0]
@@ -437,6 +439,23 @@ class HostProfileTest(unittest.TestCase):
         evidence = host.qualify()
         self.assertIsNone(evidence['services_bytes']['arena_alloc'])
         self.assertEqual(evidence['code'], 'E_TARGET_UNSUPPORTED')
+
+    def test_builtin_landing_qualifies_without_reviewed_libc_edges(self):
+        # A host using __builtin_longjmp in al_guard_trap and al_guard_stack_smash
+        # qualifies with zero reviewed_edges regardless of libc's build ID.
+        jump = ['push   %rbp', 'mov    %rsp,%rbp', 'mov    0xa8(%rax),%rcx',
+                'mov    0xb0(%rax),%rsp', 'mov    %rdx,%rbp', 'jmp    *%rcx']
+        host = FakeHost({
+            'al_guard_trap': jump,
+            'al_guard_stack_smash': jump,
+            '__stack_chk_fail': ['call   <al_guard_stack_smash>', 'ud2'],
+        }, {'mmap': frame(0x10)})
+        evidence = host.qualify()
+        self.assertIsNone(evidence['code'], evidence)
+        self.assertEqual(evidence['reviewed_edges'], [])
+        self.assertEqual(len(evidence['landing_jumps']), 2)
+        self.assertTrue(any('<al_guard_trap+' in j for j in evidence['landing_jumps']))
+        self.assertTrue(any('<al_guard_stack_smash+' in j for j in evidence['landing_jumps']))
 
 
 if __name__ == '__main__':

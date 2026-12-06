@@ -37,9 +37,9 @@ DISPATCH = ('call_init', 'call_step', 'call_inv', 'call_migrate', 'call_destroy'
 # Entry points through which a frame registers a cancellation cleanup handler.
 CLEANUP = {'__pthread_register_cancel', '__pthread_register_cancel_defer', '_pthread_cleanup_push',
            '_pthread_cleanup_push_defer', '__pthread_cleanup_push', '__libc_cleanup_push_defer'}
-# The guard's functions that take the landing armed by al_guard_run. In a
-# sanitizer host they do so with __builtin_longjmp (include/agentlang_native.h):
-# a load of %rsp from memory, which ends the path like glibc's __longjmp.
+# The guard's functions that take the landing armed by al_guard_run with
+# __builtin_longjmp (include/agentlang_native.h): a load of %rsp from memory,
+# which ends the path like glibc's __longjmp without entering libc.
 LANDING_JUMPS = ('al_guard_trap', 'al_guard_stack_smash')
 # Entry points of sanitizer runtimes. The dispatcher's frame must not call
 # them: such a call (for example __asan_handle_no_return before its trap) runs

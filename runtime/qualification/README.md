@@ -76,11 +76,13 @@ To make every service boundable, the cell-reachable paths no longer reach unboun
 | Domain allocator | Each block is its own anonymous mapping: only libc `mmap`/`munmap`, which are bounded from libc's machine code. |
 | `memcpy`, `memmove`, `memset`, `memcmp`, `__stack_chk_fail` | Defined and exported by the host (`services.c`, `exports.list`). Bundles bind to them, not to libc IFUNC choices. A smashed canary in a guarded activation is a tier-2 SIGABRT fault of that activation. |
 | Dispatcher | Its stack check calls `al_guard_trap` directly. One entry function per descriptor function replaces the `switch`, whose jump table hid the edge into the cell. |
-| Trap | `al_guard_trap` → glibc `siglongjmp`, bounded from libc's machine code with the reviewed facts below. |
+| Trap | `al_guard_trap` and `al_guard_stack_smash` take the landing armed by `al_guard_run` with `__builtin_longjmp` (`include/agentlang_native.h`), staying out of glibc `siglongjmp`. |
 
 ### Reviewed facts
 
-The interpretation cannot derive three facts in glibc's `siglongjmp`. Each is recorded in `REVIEWED` for the libc build `d320029a…`; in any other build the edge stays unresolved and the profile is rejected.
+`check.py` accepts `__builtin_longjmp`'s load of `%rsp` only inside `al_guard_trap` and `al_guard_stack_smash` of the host executable (`LANDING_JUMPS`, kept out of line with `AL_LANDING_JUMPER`): the landing frame of `al_guard_run` is shallower than every running service, so nothing below the current `%rsp` is used afterwards. On x86-64 GCC and Clang, both release and sanitizer hosts use this landing path, so qualification requires **zero** glibc-build-ID-pinned `reviewed_edges` and does not break across glibc rebuilds.
+
+The `REVIEWED` table remains available for builds that link glibc's `siglongjmp`, where the interpretation cannot derive three facts without pinning one libc build ID:
 
 1. **`0x3e30d`, not taken.** The branch to `sigprocmask` runs only if the jump buffer saved the signal mask. `al_guard_run` arms its landing with `sigsetjmp(landing, 0)`, and that landing is the only buffer the closure jumps to.
 2. **`0x96a89`, dead call.** `__pthread_cleanup_upto` calls the cancellation cleanup handlers of the frames the jump discards. Those frames are cell code (no libc access) and services of this closure. The checker verifies that the closure reaches none of the cleanup-registration entry points (`CLEANUP`).
@@ -90,13 +92,13 @@ The interpretation cannot derive three facts in glibc's `siglongjmp`. Each is re
 
 A sanitizer build is qualified by the same checker against the same limits, with no reviewed fact of its own. Two things would make its closure unboundable: the instrumentation (checks that call into the sanitizer runtime's reporting) and the runtime's interceptors of `mmap`, `munmap`, `siglongjmp` and `_exit`, which call the real function through a pointer. So, in a sanitizer build only:
 
-- The host links its own copy of the runtime, compiled with `AL_SANITIZED_SERVICES` (`include/agentlang_native.h`). The closure's functions carry `AL_SERVICE` (`no_sanitize("address", "undefined")`); the allocator (`arena.c`, `domain.c`, with the inline helpers of `agentlang_rt.h` it instantiates) and `services.c` are compiled with `-fno-sanitize=all`. The rest of the host stays instrumented, and the unit tests keep linking the fully instrumented archive.
-- The guard arms and takes its landing with `__builtin_setjmp`/`__builtin_longjmp` (the mask is not saved, as with `sigsetjmp(landing, 0)`). The checker accepts the resulting load of `%rsp` only inside `al_guard_trap` and `al_guard_stack_smash` of the executable (`LANDING_JUMPS`, kept out of line): the landing frame of `al_guard_run` is shallower than every running service, the argument of reviewed fact 3.
+- The host links its own copy of the runtime, compiled with `AL_SANITIZED_SERVICES` (`include/agentlang_native.h`). The closure's functions carry `AL_SERVICE` (`no_sanitize("address", "undefined")`); the allocator (`arena.c`, `domain.c`, with the inline helpers of `agentlang_rt.h` it instantiates) and `services.c` are compiled with `-fno-sanitize=all`. The rest of the host stays instrumented, and the unit tests keep linking the fully instrumented archive (which retains `sigsetjmp`/`siglongjmp` so ASan's interceptor unpoisons instrumented test frames).
+- The guard arms and takes its landing with `__builtin_setjmp`/`__builtin_longjmp` (as in x86-64 release hosts; the mask is not saved, as with `sigsetjmp(landing, 0)`).
 - Domain blocks are mapped with `syscall(SYS_mmap, …)`/`syscall(SYS_munmap, …)`, which the sanitizer runtimes do not intercept, and `__stack_chk_fail` exits with `_Exit`, the same libc code as `_exit`.
 - `services.c` is linked and exported as in the release host, so bundles and the host bind `memcpy`, `memmove`, `memset`, `memcmp` and `__stack_chk_fail` to it rather than to the interceptors.
 - The dispatcher must not call a sanitizer runtime (`SANITIZER`): such a call (`__asan_handle_no_return` before the trap of its stack check) would run on the cell stack outside every bound. `al_guard_run` is therefore uninstrumented too.
 
-A release build expands every one of these macros to the plain libc spelling, so its machine code and build ID are unchanged. What the sanitizers do not see in this profile is the closure itself: allocator, providers, guard entry and exit, and the compiler services. Those are covered by the instrumented unit tests.
+A release build expands the syscall and `_Exit` macros to the plain libc spellings (`mmap`, `munmap`, `_exit`), while sharing `__builtin_setjmp`/`__builtin_longjmp` on x86-64 GCC/Clang. What the sanitizers do not see in this profile is the closure itself: allocator, providers, guard entry and exit, and the compiler services. Those are covered by the instrumented unit tests.
 
 ### What the record does not cover
 
