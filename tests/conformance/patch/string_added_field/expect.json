@@ -6,10 +6,10 @@
     "ok": true,
     "state_after": {
       "text": {
-        "chars": 7,
-        "text": "Grüße 🙂"
+        "chars": 8,
+        "text": "Grüße 🙂!"
       },
-      "ticks": 2
+      "ticks": 3
     }
   }
 }

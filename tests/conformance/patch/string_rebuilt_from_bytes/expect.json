@@ -6,10 +6,10 @@
     "ok": true,
     "state_after": {
       "data": {
-        "chars": 3,
-        "text": "hé�"
+        "chars": 4,
+        "text": "hé�é"
       },
-      "ticks": 102
+      "ticks": 103
     }
   }
 }
