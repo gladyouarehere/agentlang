@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 #define _GNU_SOURCE /* SO_PEERCRED, struct ucred and ppoll */
 #include "agentlang_rpc.h"
+#include "agentlang_resource.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -282,7 +283,7 @@ struct conn {
 struct al_rpc {
     al_host_t *host;
     char sidecar[DIR_MAX], socket[AL_RPC_PATH_MAX];
-    int listen_fd, wake[2];
+    int listen_fd, wake[2], cell_wake[2];
     bool bound, sidecar_written, thread_started, sync_ready;
     bool managed;
     uint32_t timeout_ms;
@@ -321,12 +322,21 @@ static void publish_pending(al_rpc_t *s) /* mu held */
     atomic_store_explicit(&s->pending, p, memory_order_release);
 }
 
+static void wake_cell(al_rpc_t *s)
+{
+    char byte = 1;
+    ssize_t n;
+    do n = write(s->cell_wake[1], &byte, 1);
+    while (n < 0 && errno == EINTR);
+}
+
 static void request_stop(al_rpc_t *s, unsigned reason)
 {
     pthread_mutex_lock(&s->mu);
     s->stop_pending |= reason;
     publish_pending(s);
     pthread_cond_signal(&s->cv);
+    wake_cell(s);
     pthread_mutex_unlock(&s->mu);
 }
 
@@ -593,6 +603,7 @@ static void handle_line(al_rpc_t *s, conn_t *c, const char *line, size_t len)
         s->queued++;
         publish_pending(s);
         pthread_cond_signal(&s->cv);
+        wake_cell(s);
     }
     pthread_mutex_unlock(&s->mu);
     if (closed) {
@@ -994,6 +1005,8 @@ static void release(al_rpc_t *s)
     if (s->sidecar_written) (void)unlink(s->sidecar);
     for (int i = 0; i < 2; i++)
         if (s->wake[i] >= 0) close(s->wake[i]);
+    for (int i = 0; i < 2; i++)
+        if (s->cell_wake[i] >= 0) close(s->cell_wake[i]);
     if (s->sync_ready) {
         pthread_cond_destroy(&s->cv);
         pthread_mutex_destroy(&s->mu);
@@ -1013,7 +1026,7 @@ al_rpc_t *al_rpc_start(al_host_t *host, const al_rpc_config_t *cfg, al_host_erro
     }
     s->host = host;
     s->managed = cfg->dir == NULL;
-    s->listen_fd = s->wake[0] = s->wake[1] = -1;
+    s->listen_fd = s->wake[0] = s->wake[1] = s->cell_wake[0] = s->cell_wake[1] = -1;
     s->timeout_ms = cfg->request_timeout_ms;
     s->after_tick = cfg->after_tick;
     atomic_init(&s->status, al_host_status(host));
@@ -1056,6 +1069,16 @@ al_rpc_t *al_rpc_start(al_host_t *host, const al_rpc_config_t *cfg, al_host_erro
     for (int i = 0; i < 2; i++) {
         if (!configure_fd(s->wake[i])) {
             env_error(err, "pipe_failed", NULL, errno, "cannot configure the wake-up pipe");
+            goto fail;
+        }
+    }
+    if (pipe(s->cell_wake) != 0) {
+        env_error(err, "pipe_failed", NULL, errno, "cannot create the cell wake-up pipe");
+        goto fail;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (!configure_fd(s->cell_wake[i])) {
+            env_error(err, "pipe_failed", NULL, errno, "cannot configure the cell wake-up pipe");
             goto fail;
         }
     }
@@ -1121,9 +1144,28 @@ static void wait_until(al_rpc_t *s, uint64_t deadline)
     pthread_mutex_unlock(&s->mu);
 }
 
+/* The wake pipe closes the race between checking the request queue and ppoll. */
+static void wait_for_poll(al_rpc_t *s, al_resources_t *resources)
+{
+    char bytes[128];
+    while (read(s->cell_wake[0], bytes, sizeof bytes) > 0) {}
+    if (atomic_load_explicit(&s->pending, memory_order_acquire)) return;
+    struct pollfd fds[AL_POLL_LIMIT + 1];
+    fds[0] = (struct pollfd){.fd = s->cell_wake[0], .events = POLLIN};
+    uint64_t deadline;
+    size_t count = 1 + al_resources_poll_fds(resources, fds + 1, &deadline);
+    uint64_t now = now_ns(), delay = deadline > now ? deadline - now : 0;
+    struct timespec ts = {.tv_sec = (time_t)(delay / NS_PER_SEC), .tv_nsec = (long)(delay % NS_PER_SEC)};
+    if (ppoll(fds, (nfds_t)count, &ts, NULL) < 0 && errno != EINTR) {
+        struct timespec pause = {0, 1000000};
+        nanosleep(&pause, NULL);
+    }
+}
+
 int al_rpc_run(al_rpc_t *s)
 {
     al_host_t *host = s->host;
+    al_resources_t *resources = al_host_resources(host);
     uint64_t period = (uint64_t)al_host_tick_ms(host) * NS_PER_MS;
     uint64_t next = now_ns();
     for (;;) {
@@ -1161,6 +1203,19 @@ int al_rpc_run(al_rpc_t *s)
                 continue;
         }
         uint64_t now = now_ns();
+        if (al_host_status(host) == AL_HOST_RUNNING && resources->poll.waiting) {
+            int ready = al_resources_poll_collect(resources, now);
+            if (ready > 0 || (ready < 0 && ready != -EINTR) || now >= resources->poll.wait_deadline_ns) {
+                resources->poll.waiting = false;
+                al_host_tick(host);
+                if (s->after_tick) s->after_tick(host);
+                atomic_store(&s->status, al_host_status(host));
+                next = now + period;
+            } else {
+                wait_for_poll(s, resources);
+            }
+            continue;
+        }
         if (now >= next) {
             al_host_tick(host);
             if (s->after_tick) s->after_tick(host);
@@ -1168,6 +1223,7 @@ int al_rpc_run(al_rpc_t *s)
             next += period;
             if (next <= now) next = now + period;
         }
+        if (resources->poll.waiting && al_host_status(host) == AL_HOST_RUNNING) continue;
         wait_until(s, next);
     }
 }

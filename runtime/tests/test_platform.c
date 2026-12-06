@@ -326,12 +326,38 @@ static void invoke_event_counters(al_ctx_t *ctx, const al_import_t *wanted, uint
     assert(!close_event(ctx, h) && add(ctx, h, 1) == -EBADF && take(ctx, h) == -EBADF);
 }
 
+static void invoke_poll(al_ctx_t *ctx, const al_import_t *wanted, uint32_t count) {
+    const char *const names[] = {"al_poll_watch_event", "al_poll_timer", "al_poll_cancel",
+                                 "al_poll_next", "al_poll_wait", "al_event_open",
+                                 "al_event_add", "al_event_close"};
+    al_fnptr_t funcs[sizeof names / sizeof names[0]];
+    for (size_t j = 0; j < sizeof funcs / sizeof funcs[0]; ++j) {
+        uint32_t i = 0;
+        while (i < count && strcmp(wanted[i].name, names[j]) != 0) ++i;
+        assert(i < count);
+        funcs[j] = ctx->imports[i];
+    }
+    int64_t (*watch)(al_ctx_t *, al_handle_t, uint64_t) = (int64_t (*)(al_ctx_t *, al_handle_t, uint64_t))funcs[0];
+    int64_t (*timer)(al_ctx_t *, uint64_t, uint32_t) = (int64_t (*)(al_ctx_t *, uint64_t, uint32_t))funcs[1];
+    bool (*cancel)(al_ctx_t *, uint64_t) = (bool (*)(al_ctx_t *, uint64_t))funcs[2];
+    int64_t (*next)(al_ctx_t *) = (int64_t (*)(al_ctx_t *))funcs[3];
+    void (*wait)(al_ctx_t *, uint32_t) = (void (*)(al_ctx_t *, uint32_t))funcs[4];
+    al_handle_t (*open_event)(al_ctx_t *) = (al_handle_t (*)(al_ctx_t *))funcs[5];
+    int64_t (*add)(al_ctx_t *, al_handle_t, uint64_t) = (int64_t (*)(al_ctx_t *, al_handle_t, uint64_t))funcs[6];
+    bool (*close_event)(al_ctx_t *, al_handle_t) = (bool (*)(al_ctx_t *, al_handle_t))funcs[7];
+    al_handle_t h = open_event(ctx);
+    assert(watch(ctx, h, 7) == 0 && timer(ctx, 5, 0) == 0 && add(ctx, h, 1) == 0);
+    assert(next(ctx) == 5 && next(ctx) == 7 && next(ctx) == 0);
+    assert(timer(ctx, 8, 1000) == 0 && cancel(ctx, 8));
+    wait(ctx, 1000);
+    assert(close_event(ctx, h));
+}
+
 static void shuffled_imports(void) {
     size_t count = 0;
     const al_platform_import_t *registry = al_platform_imports(&count);
-    enum { SLOTS = 32 };
-    assert(count <= SLOTS);
-    const char *const grants[] = {"args", "clock", "event", "log", "sound", "stderr", "stdin", "stdout"};
+    assert(count > 0 && count <= UINT32_MAX);
+    const char *const grants[] = {"args", "clock", "event", "log", "poll", "sound", "stderr", "stdin", "stdout"};
     size_t cap_count;
     const char *const *caps = al_platform_caps(&cap_count);
     assert(cap_count == sizeof grants / sizeof grants[0]);
@@ -343,7 +369,7 @@ static void shuffled_imports(void) {
     int out[2];
     assert(pipe(out) == 0 && fcntl(out[0], F_SETFL, O_NONBLOCK) == 0);
     al_platform_set_output_fd(out[1]);
-    uint32_t perm[SLOTS];
+    uint32_t perm[count];
     for (uint32_t i = 0; i < count; ++i) perm[i] = i;
     uint64_t state = UINT64_C(0x2545f4914f6cdd1d);
     al_platform_clock_refresh();
@@ -359,8 +385,8 @@ static void shuffled_imports(void) {
                 perm[i] = perm[j]; perm[j] = t;
             }
         }
-        al_import_t wanted[SLOTS];
-        al_fnptr_t slots[SLOTS] = {0};
+        al_import_t wanted[count];
+        al_fnptr_t slots[count];
         for (uint32_t i = 0; i < count; ++i)
             wanted[i] = (al_import_t){registry[perm[i]].name, registry[perm[i]].sig, registry[perm[i]].cap};
         al_platform_error_t err = {0};
@@ -374,10 +400,11 @@ static void shuffled_imports(void) {
         for (uint32_t k = 0; k < count; ++k) {
             const uint32_t i = (uint32_t)((count + (uint32_t)round - k) % count);
             if (!registry[perm[i]].run_once && strncmp(wanted[i].name, "al_event_", 9) != 0 &&
-                strncmp(wanted[i].name, "al_sound_", 9) != 0)
+                strncmp(wanted[i].name, "al_sound_", 9) != 0 && strncmp(wanted[i].name, "al_poll_", 8) != 0)
                 invoke_resolved(&ctx, i, wanted[i].name, &expected);
         }
         invoke_event_counters(&ctx, wanted, (uint32_t)count);
+        invoke_poll(&ctx, wanted, (uint32_t)count);
         al_platform_log_flush();
         assert(got.calls == 3 && expected.calls == 3);
         for (size_t r = 0; r < got.calls; ++r)

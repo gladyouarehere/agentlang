@@ -1263,7 +1263,7 @@ static bool run_trial(al_host_t *host, trial_t *t, al_host_error_t *err, uint64_
     al_host_event_t ev = {.kind = AL_HOST_EV_ACTIVATE, .gen = gen};
     emit(host, &ev);
 
-    host->resources.trial = true;
+    al_resources_begin(&host->resources);
     uint32_t ran = 0;
     double dt = nominal_dt(host);
     for (; ran < t->probation; ran++) {
