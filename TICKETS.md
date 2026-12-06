@@ -16,7 +16,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-2221a1](.tickets/tk-2221a1.md) | open | medium | task | Parse and serve a bounded HTTP request in agentlang |  |
 | [tk-44a000](.tickets/tk-44a000.md) | open | medium | task | Publish a Linux guide from install to live edits |  |
 | [tk-469599](.tickets/tk-469599.md) | open | medium | task | Launch a child process with arguments and pipes |  |
-| [tk-556bd6](.tickets/tk-556bd6.md) | open | medium | task | Look up text keys in maps and sets |  |
 | [tk-64cf92](.tickets/tk-64cf92.md) | open | medium | task | Qualify the Linux language 1.0 release |  |
 | [tk-7e3303](.tickets/tk-7e3303.md) | open | medium | task | Accept and serve multiple loopback TCP clients |  |
 | [tk-990623](.tickets/tk-990623.md) | open | medium | task | Ship a word-count tool written in agentlang |  |
@@ -241,6 +240,7 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-29800d](.tickets/tk-29800d.md) | cancelled | medium | task | Implement symbolic list and tree processing |  |
 | [tk-46b6af](.tickets/tk-46b6af.md) | done | medium | task | Locate and correct a source error from the terminal |  |
 | [tk-4efdc1](.tickets/tk-4efdc1.md) | done | medium | task | Pass callable values with owned captured data |  |
+| [tk-556bd6](.tickets/tk-556bd6.md) | done | medium | task | Look up text keys in maps and sets |  |
 | [tk-5a6d09](.tickets/tk-5a6d09.md) | done | medium | task | Read stdin and write binary-safe stdout and stderr |  |
 | [tk-62c2b7](.tickets/tk-62c2b7.md) | done | medium | task | Read command-line arguments and return an exit status |  |
 | [tk-68832a](.tickets/tk-68832a.md) | done | medium | task | Import named libraries across local projects |  |
