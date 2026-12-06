@@ -8,7 +8,6 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 
 | Ticket | Status | Priority | Type | Title | Claim |
 | --- | --- | --- | --- | --- | --- |
-| [tk-18cbf9](.tickets/tk-18cbf9.md) | open | high | task | Store, build and search UTF-8 strings |  |
 | [tk-544f6c](.tickets/tk-544f6c.md) | open | high | task | Play and change a game while it runs |  |
 | [tk-dd9165](.tickets/tk-dd9165.md) | open | high | task | Change a running HTTP service under traffic |  |
 | [tk-4aec06](.tickets/tk-4aec06.md) | open | high | bug | bench&#95;host.c does not build after the al&#95;platform&#95;resolve signature change (tk-5a6d09) |  |
@@ -153,11 +152,12 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-db06b8](.tickets/tk-db06b8.md) | done | high | bug | Oracle treats an unchanged same-IR program source as store reinitialization |  |
 | [tk-80a49a](.tickets/tk-80a49a.md) | done | high | bug | Unclean cold-restart gate never cuts after an acknowledged operator approval |  |
 | [tk-0d4ad9](.tickets/tk-0d4ad9.md) | done | high | task | Edit a running program in a local interactive session |  |
+| [tk-18cbf9](.tickets/tk-18cbf9.md) | done | high | task | Store, build and search UTF-8 strings |  |
 | [tk-6c8180](.tickets/tk-6c8180.md) | done | high | task | Store and grow a byte buffer in live state |  |
 | [tk-d9d7e5](.tickets/tk-d9d7e5.md) | done | high | task | Carry data in enum variants and match exhaustively |  |
 | [tk-e51804](.tickets/tk-e51804.md) | done | high | task | Install and uninstall the Linux toolchain locally |  |
-| [tk-73f187](.tickets/tk-73f187.md) | done | high | bug | Link the event provider into compiler and benchmark test hosts |  |
 | [tk-f7efe2](.tickets/tk-f7efe2.md) | done | high | bug | Host stack qualification fails with the current glibc build, so the bench latency phase cannot run |  |
+| [tk-73f187](.tickets/tk-73f187.md) | done | high | bug | Link the event provider into compiler and benchmark test hosts |  |
 | [tk-f05768](.tickets/tk-f05768.md) | done | medium | task | &#91;P7&#93; agentlang apply: derive the patch from an edited full source |  |
 | [tk-fe5ae0](.tickets/tk-fe5ae0.md) | done | medium | task | &#91;P8&#93; Benchmark suite: steady-state overhead, patch latency &#38; snapshot cost |  |
 | [tk-2def7c](.tickets/tk-2def7c.md) | done | medium | idea | Specify and check the ownership and quiescence theorem for a small language core |  |
