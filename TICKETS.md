@@ -12,6 +12,9 @@ Snapshot of the ticket list. Lease status is checked when this file is refreshed
 | [tk-3cd2e8](.tickets/tk-3cd2e8.md) | open | medium | idea | Run ordinary project functions during a build and reuse their results in a live program |  |
 | [tk-41e2a7](.tickets/tk-41e2a7.md) | open | medium | idea | Inspect declared fields at compile time to generate a typed property editor |  |
 | [tk-dde641](.tickets/tk-dde641.md) | open | medium | bug | Game input-to-visible tail reaches &#126;65 ms under concurrent load and can miss the 50 ms p95 budget |  |
+| [tk-3cf5ae](.tickets/tk-3cf5ae.md) | open | medium | idea | Explain generated declarations at their source before a live edit |  |
+| [tk-89eb7d](.tickets/tk-89eb7d.md) | open | medium | idea | Compare binary I/O and text processing across languages on a shared corpus |  |
+| [tk-b8d307](.tickets/tk-b8d307.md) | open | medium | idea | Attribute the gaps in the Sieve, Queens and Mandelbrot comparisons |  |
 
 ## Closed tickets
 
