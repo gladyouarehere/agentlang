@@ -1,5 +1,56 @@
 # Release verification
 
+## Linux language 1.0 release — qualified
+
+**Decision: the Linux language 1.0 applications of [`DESIGN.md` §10.6](../../DESIGN.md#106-linux-language-10-acceptance) (A60) are release-qualified on candidate `85f8c8dd716bd818b7371acb8e8f1476c447dd6e`, on the one recorded x86-64 Linux/glibc workstation below.** The qualifying run is the third complete run of `sh tests/e2e/linux-language/release.sh` on that candidate; all 16 gates passed. The two earlier runs on the same candidate each failed one gate, the application budgets, for the different reasons listed under [Attempts](#attempts-on-85f8c8d). Every other gate passed in all three runs. The candidate is `origin/main` at `dc578d9` plus the two tk-64cf92 commits that add `release.sh` and the [rejected-edit case](../e2e/linux-language/rejected-edit.sh). It was recorded on the [release ticket](../../.tickets/tk-64cf92.md) before the first run. The later commit that adds this record changes only documentation. Product version remains 0.6.0 (`compiler/Cargo.toml`); this record qualifies a revision, not a version number. Runtime ABI remains 1.
+
+**Prerequisites.** All predecessors of tk-64cf92 are `done` and integrated in the candidate: guide (tk-44a000), tuned budgets (tk-01c8e4), interactive recovery (tk-037869), derived command registration (tk-df4f0f), child processes (tk-469599), native provider packaging (tk-ffbe81), generic algorithms (tk-238334) and owned callables (tk-4efdc1). The candidate also contains the fixes found while preparing the release: provider build outputs are ignored (tk-7d6a15), and `guide.sh` finds the checkout root under the E2E runner (tk-5f176c), which had made `make test` fail on every host with Xvfb.
+
+**What the gates exercise.** The application gates use the toolchain installed by the documented `make install` into a fresh prefix, not the build tree.
+
+| Gate on `85f8c8d` (run 3) | Observed result |
+|---|---|
+| `preflight` | x86-64 Linux, glibc 2.44, unprivileged UID; Rust, C compiler, make, Python, binutils, pkg-config, Xvfb, SDL2, X11, XTest and PulseAudio development files present; bubblewrap available. |
+| `clean_before`, `clean_after` | `git status --porcelain --untracked-files=all` empty before the first and after the last gate. Every run started with `make clean` and no `build/` or provider build directory. |
+| `install` | `make install PREFIX=<fresh prefix>`: CLI `dc7532f267d8…`, production host `20bbb02db9ce…` (SHA-256), the host byte-identical to the one in the [benchmark reference](../../bench/linux-application-reference.json). |
+| `first_program` | A file containing only `println("Hello, world!");` in a fresh directory, with a fresh `HOME`, `PATH` limited to the prefix and system directories, no agentlang variables and the checkout hidden by bubblewrap: exactly `Hello, world!\n`, exit 0. With `--json`: exactly one envelope on stdout, `exit_status` 0, `host` the installed host, the program line on stderr. |
+| `guide` | `guide.sh` sources the [README walkthrough](../../README.md#install) blocks with a fresh home and prefix: install, `E_UNKNOWN_NAME` at `hello.al:1:1` and its correction, the packaged word counter outside the checkout (stdin, file, missing file exit 1), an HTTP request to the detached server, then the game on a private Xvfb display: three key presses reach the target, the speed patch applies with player, score, window and sound handles unchanged, and the next press moves two squares; the captured scoring PCM matches. |
+| `package` | `package.sh` with the installed CLI: two applications packaged against one versioned library, a major-version mismatch refused (`E_LIBRARY_VERSION`), the source fixture deleted, then both packages rebuilt offline with identical IR and bundle hashes and run from a separate clean prefix with the checkout hidden; a damaged package input is `E_PACKAGE`. |
+| `game` | `game.sh` with the installed toolchain: recorded keyboard input, pixel oracle, collision, score and PCM; live movement edit, state migration and a rejected patch in the same window. |
+| `server` | `server.sh` with the installed toolchain: under continuous loopback traffic and with one client holding a partial request, the handler patch (no migration) and then the counter migration apply. PID, start time, listener and the held stream are unchanged; the migration trap of `bad-migration.al` is refused with the prior generation answering. Run 3: 33 requests, migration at request 21. The held client then received the new response. |
+| `rejected_edit` | `rejected-edit.sh` with the installed toolchain: under the same traffic and held client, a handler that returns `42` for `Bytes` is refused with exit 1 and `E_TYPE_MISMATCH` located at `ill-typed.al:3`. Generation, IR hash, PID, listener and held stream stay unchanged and every response is still `ok`. The corrected handler then applies in the same process. Run 3: 21 requests. |
+| `budgets` | `perf.sh`: all 7 budgets met on the recorded reference machine (every machine condition of the reference equal). See the table below. |
+| `make_test` | 515 Cargo tests passed, 0 failed, 0 ignored (61 result groups). E2E `9 passed, 0 failed, 0 skipped`, including the 36 Linux-language scripts and `tune.sh` against the reference; patch-queue model 4,202 states; quick benchmark completed. |
+| `make_asan` | Sanitizer host profile qualified; E2E with the ASan/UBSan host `9 passed, 0 failed, 0 skipped`. |
+| `evidence` | `check_evidence.py`: 576 references, 0 unresolved; 99 planned keys, 0 mismatches; 150 `E_`, 4 `W_`, 15 `TRAP_` names, none without a test mention. |
+
+| Budget ([protocol](../../bench/LINUX-APPLICATIONS.md)) | Target | Run 3 |
+|---|---:|---:|
+| Game input-to-visible p95 | ≤ 50 ms | 16.91 ms (median 15.43, max 17.69, 24 samples) |
+| HTTP server median throughput | ≥ 100 req/s | 18,294 req/s |
+| HTTP request p95 | ≤ 100 ms | 0.15 ms |
+| CLI startup p95 | ≤ 100 ms | 1.91 ms |
+| Word-count elapsed p95 | ≤ 3000 ms | 12.62 ms |
+| Word-count peak RSS | ≤ 131072 KiB | 30,836 KiB |
+| Handler edit to visible response p95 | ≤ 3000 ms | 302.09 ms |
+
+**Platform.** Linux 7.3.6 x86-64 (desktop session: Hyprland with XWayland), Intel Core Ultra 7 255H (16 logical CPUs), glibc 2.44, GCC 16.2.1, Clang 23.1.5, Rust/Cargo 1.100.1, Python 3.14.10, GNU Make 4.4.1, bubblewrap 0.13.1, SDL2 2.32.74, libX11 1.8.14, libXtst 1.2.6, libpulse-simple 17.0. One OS account (UID 1000, not root); each install used a fresh `HOME` and prefix. The full machine-readable record, with every gate's summary, is printed by `release.sh` and written to `build/release-linux-1.0/record.json`.
+
+### Attempts on `85f8c8d`
+
+| Run (UTC) | Result | Failed gate and observation |
+|---|---|---|
+| 1, 07:27–07:40 | 15/16 | `budgets`: game input-to-visible p95 63.81 ms (median 16.00, max 66.25): two of 24 samples near 65 ms. Load average about 6 from concurrent agent builds; `perf.sh` pins all benchmark processes to one CPU. All other budgets met. `tune.sh` inside `make test` of the same run met all 7 budgets. Five standalone `perf.sh` runs afterwards (load about 2): game p95 16.2–16.4 ms, max ≤ 16.8 ms, all budgets met. [tk-dde641](../../.tickets/tk-dde641.md). |
+| 2, 07:41–07:53 | 15/16 | `budgets`: the benchmark aborted before measuring: `game window not found` on Xvfb display `:0`, although the provider reported the window open. The desktop's XWayland socket `/tmp/.X11-unix/X0` was missing, so every Xvfb started with `-displayfd` selected display 0. `game.sh` and `tune.sh` in the same run passed. [tk-a1cf85](../../.tickets/tk-a1cf85.md). |
+| 3, 07:54–08:05 | 16/16 | — (the qualifying run above) |
+
+### Limits of the Linux 1.0 qualification
+
+- **One workstation, one account.** The "clean profile" is a fresh `HOME` and user-owned prefix on the recorded machine, with the checkout hidden by bubblewrap for outside-checkout runs. No freshly imaged OS, other distribution, CPU, libc build or compiler is qualified. The host must still pass its native-stack qualification on any other profile.
+- **Budgets are not robust to load.** The game p95 budget missed once under concurrent load (run 1), and the benchmark's private display can collide with the desktop's `:0` (run 2). Both are open tickets, not met guarantees under those conditions. The budgets describe this software on this machine, not other desktops, GPUs or production traffic.
+- **The applications are examples.** The HTTP server is a loopback example with at most two connections and no request bodies. The game runs on Xvfb with captured PCM in the gates; audible playback and a physical display are covered only by the guide's manual instructions and the separate `sound-playback.sh` case.
+- **Earlier limits stand.** The managed two-principal boundary, disk-backed recovery and their limits are those of the v0.2.0–v0.6.0 records below; this release did not rerun `make test-managed` or the reboot fixture. The separate compile-time execution idea (tk-3cd2e8) has no bearing on this decision.
+
 ## v0.6.0 release — qualified
 
 **Decision: v0.6.0 is release-qualified for the disk-backed cold restart of [`DESIGN.md` §10.5](../../DESIGN.md#105-v06-disk-backed-cold-restart) (A58) only, on the one recorded x86-64 QEMU guest, ext4 filesystem and virtual-disk combination below.** Every gate ran on candidate `946f1e4574aa46131a5e10507162f13613e39647` in a clean linked worktree. `git status --porcelain` was empty before and after every gate. The candidate was recorded on the release ticket before the first gate started. The later commit that adds this record changes only documentation. Product version 0.6.0 (`compiler/Cargo.toml`, `compiler/Cargo.lock`, `bench/latency/Cargo.lock`, set on the candidate before testing). Runtime ABI remains 1 and managed wire remains 2. The checkpoint, cell-journal and control-ledger formats are unchanged. Since the v0.5.0 candidate, product code changed only through the [post-v0.5 audit fixes](#v05-post-release-audit): the managed client, `prepare` and the qualification checker, with no change under `runtime/src/`. v0.6 itself adds test equipment under `tests/reboot/` and documentation. The production host is byte-identical to the v0.5.0 host. This is no physical power-loss claim.
