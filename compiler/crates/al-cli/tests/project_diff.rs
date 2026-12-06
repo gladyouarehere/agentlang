@@ -402,3 +402,52 @@ fn apply_does_not_overwrite_its_input_files() {
         "--dry-run", "--migrate", "migration.al", "--emit-patch", "review.al"], 0);
     assert_eq!(fs::read_to_string(t.0.join("review.al")).unwrap(), expected["text"].as_str().unwrap());
 }
+
+#[test]
+fn payload_enum_migration_scaffolds_removed_and_widened_variants() {
+    let t = Tmp::new("payload-enum-migrate");
+    let base = "enum Job { Waiting, Running(u64), Failed(u32) }
+        struct State { job: Job }
+        cell work_queue { state: State; }
+        fn work_queue.init() -> State { return State { job: Job::Running(1u64) }; }
+        fn work_queue.step(inout _s: State, _dt: f64) -> void {}";
+    let removed = "enum Job { Waiting, Failed(u32) }
+        struct State { job: Job }
+        cell work_queue { state: State; }
+        fn work_queue.init() -> State { return State { job: Job::Waiting }; }
+        fn work_queue.step(inout _s: State, _dt: f64) -> void {}";
+    let gained = "enum Job { Waiting(u32), Running(u64), Failed(u32) }
+        struct State { job: Job }
+        cell work_queue { state: State; }
+        fn work_queue.init() -> State { return State { job: Job::Waiting(0u32) }; }
+        fn work_queue.step(inout _s: State, _dt: f64) -> void {}";
+    t.write("base.al", base);
+    t.write("removed.al", removed);
+    t.write("gained.al", gained);
+    let base_hash = t.json(&["check", "base.al"], 0)["result"]["ir_hash"].as_str().unwrap().to_string();
+    scripted_host(&t, "base.al");
+
+    for (edited_file, placeholder, fill, mig_file) in [
+        ("removed.al", "// Variant Running(u64) was removed; return a Job value.", "return Job::Waiting;", "m_removed.al"),
+        ("gained.al", "// Variant Waiting now carries a u32 payload; return a Job value.", "return Job::Waiting(0u32);", "m_gained.al"),
+    ] {
+        let diff_err = t.json(&["diff", "base.al", edited_file], 1);
+        let diff_diag = diff_err["diagnostics"].as_array().unwrap().iter()
+            .find(|d| d["code"] == "E_MIGRATE_UNDERIVABLE").expect("missing payload enum migration diagnostic");
+        let scaffold = diff_diag["fixes"][0]["replacement"].as_str().unwrap();
+        assert!(scaffold.contains("migrate Job#") && scaffold.contains("match old {"), "{scaffold}");
+        assert!(scaffold.contains("::Waiting =>") && scaffold.contains("::Running(x) =>") && scaffold.contains("::Failed(x) =>"), "{scaffold}");
+
+        let apply_err = t.json(&["apply", "work_queue", edited_file, "--base", &base_hash, "--dry-run"], 1);
+        let apply_diag = apply_err["diagnostics"].as_array().unwrap().iter()
+            .find(|d| d["code"] == "E_MIGRATE_UNDERIVABLE").expect("missing apply migration diagnostic");
+        assert_eq!(apply_diag["fixes"][0]["replacement"].as_str(), Some(scaffold));
+
+        t.write(mig_file, &edit(scaffold, placeholder, fill));
+        let result = t.diff(&["base.al", edited_file, "--migrate", mig_file], 0);
+        let plan = result["migration"]["plan"].as_array().unwrap();
+        assert!(plan.iter().any(|step| step["from_type"] == "Job" && step["kind"] == "user"), "{plan:?}");
+        assert_eq!(plan.last().unwrap()["kind"], "derived-struct", "{plan:?}");
+        agrees_with_apply(&t, &result, edited_file, None, Some(mig_file));
+    }
+}
